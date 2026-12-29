@@ -155,7 +155,7 @@ describe('resolveBindSelections', () => {
       interfaces,
     );
     expect(resolved.addresses).toEqual([]);
-    expect(resolved.label).toContain('not currently available');
+    expect(resolved.label).toContain('not connected');
   });
 
   const addressesOf = (selection: WebRemoteBindSelection, available = interfaces) =>

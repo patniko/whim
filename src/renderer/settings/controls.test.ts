@@ -286,6 +286,19 @@ describe('remote web access', () => {
     expect($('#web-remote-status').textContent).toContain('on this computer');
   });
 
+  it('lists a network by its IPv6 address only when it has no other', async () => {
+    const other = { address: 'fd00::1', family: 'IPv6' as const, internal: false, scope: 'private' as const };
+    const { controller } = fixture('remote', {
+      getWebRemoteState: vi.fn().mockResolvedValue({
+        ...webState,
+        interfaces: [...webState.interfaces, { ...other, name: 'en0', label: 'en0 again' }, { ...other, name: 'en7', label: 'en7' }],
+      }),
+    });
+    await controller.refresh();
+    expect(network('en7')).toBeTruthy();
+    expect($('#web-remote-interface-list').textContent).not.toContain('en0 again');
+  });
+
   it('shows a refused value beside its field, and Cancel brings back what is stored', async () => {
     const { controller, raw } = fixture('remote', {
       setWebRemoteConfig: vi.fn().mockResolvedValue({ error: 'Choose a port between 1024 and 65535.', field: 'port' }),

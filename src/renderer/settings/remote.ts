@@ -85,8 +85,10 @@ export function mountRemoteAccess(ctx: SettingsContext, isActive: () => boolean)
       labels.set(key, { label, scope });
     };
     const bindings = new Map(state.bindings.map(binding => [selectionKey(binding.selection), binding]));
+    const withIPv4 = new Set(state.interfaces.filter(({ family }) => family === 'IPv4').map(({ name }) => name));
     for (const { name, address, family, scope, label } of state.interfaces) {
-      if (family !== 'IPv4') continue;
+      // The same network under a second, much longer address would only be in the way.
+      if (family === 'IPv6' && withIPv4.has(name)) continue;
       offer(scope === 'loopback' ? { kind: 'address', address } : { kind: 'interface', interfaceName: name, family }, label, scope);
     }
     for (const binding of state.bindings) offer(binding.selection, binding.label, binding.scope);
@@ -102,7 +104,7 @@ export function mountRemoteAccess(ctx: SettingsContext, isActive: () => boolean)
         binding ? el('span', {
           className: `web-remote-binding-state web-remote-binding-${binding.state}`,
           textContent: binding.state === 'listening'
-            ? `${BINDING_STATES.listening} on ${binding.addresses.map(address => `${address}:${state.port}`).join(', ')}`
+            ? `${BINDING_STATES.listening} on ${binding.addresses.map(address => `${address.includes(':') ? `[${address}]` : address}:${state.port}`).join(', ')}`
             : `${BINDING_STATES[binding.state]}${binding.detail ? `: ${binding.detail}` : ''}`,
         }) : null);
     }));

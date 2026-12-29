@@ -31,11 +31,16 @@ export interface ResolvedBindSelection {
 }
 
 const SCOPE_LABELS: Record<InterfaceScope, string> = {
-  loopback: 'Loopback',
-  private: 'Private LAN',
-  vpn: 'VPN / tunnel',
-  public: 'Public',
+  loopback: 'This computer',
+  private: 'Local network',
+  vpn: 'VPN or tunnel',
+  public: 'Public address',
 };
+
+/** "Local network (192.168.1.5, en0)" */
+function describeNetwork(scope: InterfaceScope, ...details: string[]): string {
+  return `${SCOPE_LABELS[scope]} (${details.join(', ')})`;
+}
 
 /**
  * Interface-name prefixes that conventionally indicate a tunnel device across
@@ -107,7 +112,7 @@ export function listWebRemoteInterfaces(): WebRemoteInterface[] {
         family,
         internal: entry.internal,
         scope,
-        label: `${name} (${entry.address}, ${SCOPE_LABELS[scope]})`,
+        label: scope === 'loopback' ? describeNetwork(scope, entry.address) : describeNetwork(scope, entry.address, name),
       });
     }
   }
@@ -226,7 +231,7 @@ export function resolveBindSelections(
         selection,
         addresses: [address],
         scope: 'public' as InterfaceScope,
-        label: `All ${selection.family} interfaces (${address})`,
+        label: `All networks (${address})`,
       };
     }
 
@@ -240,7 +245,7 @@ export function resolveBindSelections(
         selection,
         addresses: available ? [selection.address] : [],
         scope,
-        label: iface?.label ?? `${selection.address} (${SCOPE_LABELS[scope]})`,
+        label: iface?.label ?? describeNetwork(scope, selection.address),
       };
     }
 
@@ -253,8 +258,8 @@ export function resolveBindSelections(
       addresses: matches.map((entry) => entry.address),
       scope,
       label: matches.length > 0
-        ? `${selection.interfaceName} (${matches.map((m) => m.address).join(', ')}, ${SCOPE_LABELS[scope]})`
-        : `${selection.interfaceName} (${selection.family}, not currently available)`,
+        ? describeNetwork(scope, ...matches.map((m) => m.address), selection.interfaceName)
+        : `${selection.interfaceName} (${selection.family}, not connected)`,
     };
   });
 }
