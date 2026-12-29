@@ -1,17 +1,12 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { webFetchHandler } from './web-fetch';
 
 const originalFetch = globalThis.fetch;
 
-function mockFetch(response: { ok: boolean; status?: number; statusText?: string; headers?: Record<string, string>; body?: string }) {
-  const headers = new Map(Object.entries(response.headers || {}));
-  globalThis.fetch = vi.fn().mockResolvedValue({
-    ok: response.ok,
-    status: response.status ?? (response.ok ? 200 : 500),
-    statusText: response.statusText ?? (response.ok ? 'OK' : 'Internal Server Error'),
-    headers: { get: (name: string) => headers.get(name.toLowerCase()) ?? null },
-    text: vi.fn().mockResolvedValue(response.body ?? ''),
-  });
+function mockFetch({ ok, body = '', status = ok ? 200 : 500, statusText = 'OK', headers }: {
+  ok: boolean; status?: number; statusText?: string; headers?: Record<string, string>; body?: string;
+}) {
+  globalThis.fetch = vi.fn().mockResolvedValue(new Response(body, { status, statusText, headers }));
 }
 
 describe('webFetchHandler', () => {
@@ -129,6 +124,34 @@ describe('webFetchHandler', () => {
 
     const result = await webFetchHandler({ url: 'https://example.com/huge' });
     expect(result).toContain('too large');
+  });
+
+  it('stops reading a response that never ends', async () => {
+    const cancel = vi.fn();
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response(new ReadableStream({
+      pull: controller => controller.enqueue(new Uint8Array(1024 * 1024)),
+      cancel,
+    })));
+
+    expect(await webFetchHandler({ url: 'https://example.com/endless' })).toContain('too large');
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  it('times out when a server stops sending halfway', async () => {
+    vi.useFakeTimers();
+    try {
+      globalThis.fetch = vi.fn(async (_url, init) => new Response(new ReadableStream({
+        start: controller => {
+          controller.enqueue(new TextEncoder().encode('half of it'));
+          init!.signal!.addEventListener('abort', () => controller.error(init!.signal!.reason));
+        },
+      })));
+      const result = webFetchHandler({ url: 'https://example.com/stalled' });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await result).toContain('timed out');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('caps maxLength at 100000', async () => {

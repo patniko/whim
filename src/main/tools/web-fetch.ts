@@ -58,32 +58,24 @@ export async function webFetchHandler(args: WebFetchArgs): Promise<string> {
     return `Error: Only http and https URLs are supported.`;
   }
 
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-
     const response = await fetch(url, {
       signal: controller.signal,
       headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; IntentBot/1.0)',
+        'User-Agent': 'Mozilla/5.0 (compatible; whim)',
         Accept: 'text/html, application/xhtml+xml, text/plain, */*',
       },
       redirect: 'follow',
     });
-
-    clearTimeout(timeout);
 
     if (!response.ok) {
       return `Error: HTTP ${response.status} ${response.statusText}`;
     }
 
     const contentType = response.headers.get('content-type') || '';
-    const contentLength = parseInt(response.headers.get('content-length') || '0', 10);
-    if (contentLength > MAX_RESPONSE_BYTES) {
-      return `Error: Response too large (${contentLength} bytes). Max ${MAX_RESPONSE_BYTES} bytes.`;
-    }
-
-    const body = await response.text();
+    const body = await readBody(response);
 
     // Non-HTML: return as-is (truncated)
     const isHtml = contentType.includes('html');
@@ -98,7 +90,24 @@ export async function webFetchHandler(args: WebFetchArgs): Promise<string> {
       return `Error: Request timed out after ${FETCH_TIMEOUT_MS / 1000}s.`;
     }
     return `Error: ${err.message || 'Failed to fetch URL'}`;
+  } finally {
+    clearTimeout(timeout);
   }
+}
+
+/** Read a response as text, stopping once it grows past the limit whatever its headers claim. */
+async function readBody(response: Response): Promise<string> {
+  const tooLarge = () => new Error(`Response too large. Max ${MAX_RESPONSE_BYTES} bytes.`);
+  if (Number(response.headers.get('content-length')) > MAX_RESPONSE_BYTES) throw tooLarge();
+  const decoder = new TextDecoder();
+  let text = '';
+  let bytes = 0;
+  for await (const chunk of response.body ?? []) {
+    bytes += chunk.byteLength;
+    if (bytes > MAX_RESPONSE_BYTES) throw tooLarge();
+    text += decoder.decode(chunk, { stream: true });
+  }
+  return text + decoder.decode();
 }
 
 function extractReadableContent(html: string, url: string, maxLength: number): string {
