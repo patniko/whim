@@ -9,7 +9,7 @@ describe('legacy collection refresh wiring', () => {
     expect(app).not.toContain('scheduleAgentSpacesRefresh');
     expect(app).not.toContain('scheduleAgentListRefresh');
     expect(app).not.toContain('animateRefinement');
-    expect(app.match(/installIpcBridge\(bridgeApi/g)).toHaveLength(1);
+    expect(app.match(/installIpcBridge\(whimAPI/g)).toHaveLength(1);
   });
 
   it('keeps legacy mirrors and intentional canvas/interaction subscribers', () => {

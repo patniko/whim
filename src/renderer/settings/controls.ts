@@ -176,7 +176,7 @@ export function mountSettings(host: SettingsHost) {
 
   async function loadPersonas(): Promise<void> {
     const generation = host.getWorkspaceGeneration();
-    await host.loadPersonasSnapshot(host.bridgeApi, { force: true });
+    await host.loadPersonasSnapshot(host.whimAPI, { force: true });
     host.personas = [...host.personaStore.getState().personas];
     try {
       personaModels = await host.whimAPI.listModels();
@@ -690,7 +690,7 @@ export function mountSettings(host: SettingsHost) {
       // Adopt the persisted list. Main-side validation normalizes fields and
       // silently drops incomplete entries (e.g. an untouched "+ Add" draft), so
       // keeping the optimistic array would leave ghost rows in the sidebar.
-      await host.loadPersonasSnapshot(host.bridgeApi, { force: true, invalidate: true });
+      await host.loadPersonasSnapshot(host.whimAPI, { force: true, invalidate: true });
       host.personas = [...host.personaStore.getState().personas];
       renderAgentsSidebar();
       // Show animated save confirmation
@@ -714,7 +714,7 @@ export function mountSettings(host: SettingsHost) {
       if (isDefault) return;
       host.personas = host.personas.filter((p) => p.id !== persona.id);
       await host.whimAPI.savePersonas(host.personas);
-      await host.loadPersonasSnapshot(host.bridgeApi, { force: true, invalidate: true });
+      await host.loadPersonasSnapshot(host.whimAPI, { force: true, invalidate: true });
       host.personas = [...host.personaStore.getState().personas];
       selectedAgentId = null;
       renderAgentsSidebar();
@@ -768,7 +768,7 @@ export function mountSettings(host: SettingsHost) {
       }
       const policy = personaPolicyApi.getPolicy();
       const result = await host.whimAPI.openSandboxConfigPreview(policy);
-      if (result?.ok) {
+      if ('path' in result) {
         errorEl.textContent = `Opened ${result.path}`;
         errorEl.style.color = "#2d8a3a";
         errorEl.classList.remove("hidden");
@@ -777,7 +777,7 @@ export function mountSettings(host: SettingsHost) {
           errorEl.style.color = "";
         }, 2500);
       } else {
-        errorEl.textContent = result?.error || "Failed to open config preview";
+        errorEl.textContent = result.error;
         errorEl.classList.remove("hidden");
       }
     });
@@ -1540,7 +1540,7 @@ export function mountSettings(host: SettingsHost) {
 
   async function loadAutoHideSetting(): Promise<void> {
     if (!autoHideSidePaneCb) return;
-    const val = await host.bridgeApi.getSetting("auto_hide_side_pane");
+    const val = await host.whimAPI.getSetting("auto_hide_side_pane");
     autoHideSidePaneCb.checked = val !== false; // default true
   }
 
@@ -1554,7 +1554,7 @@ export function mountSettings(host: SettingsHost) {
 
   async function loadAutoRemoteSetting(): Promise<void> {
     if (!autoRemoteCb) return;
-    const val = await host.bridgeApi.getSetting("remoteAutoEnable");
+    const val = await host.whimAPI.getSetting("remoteAutoEnable");
     autoRemoteCb.checked = val === true || val === "true";
   }
 
@@ -2089,11 +2089,11 @@ export function mountSettings(host: SettingsHost) {
 
   async function loadUpdateSettings(): Promise<void> {
     if (autoDownloadUpdatesCb) {
-      const val = await host.bridgeApi.getSetting("auto_download_updates");
+      const val = await host.whimAPI.getSetting("auto_download_updates");
       autoDownloadUpdatesCb.checked = val !== false; // default true
     }
     try {
-      renderUpdateSettings(await host.bridgeApi.getUpdateState());
+      renderUpdateSettings(await host.whimAPI.getUpdateState());
     } catch {
       /* updater not ready yet — the live subscription will fill this in */
     }
@@ -2103,13 +2103,13 @@ export function mountSettings(host: SettingsHost) {
     updateCheckBtn.addEventListener("click", () => {
       if (updateLineEl) updateLineEl.textContent = "Checking for updates…";
       updateCheckBtn.disabled = true;
-      host.bridgeApi.checkForUpdate();
+      host.whimAPI.checkForUpdate();
     });
   }
 
   if (updateOpenLogBtn) {
     updateOpenLogBtn.addEventListener("click", async () => {
-      const res = await host.bridgeApi.openUpdateLog();
+      const res = await host.whimAPI.openUpdateLog();
       if (res && "error" in res && updateLineEl) {
         updateLineEl.textContent = `Couldn't open log: ${res.error}`;
         updateLineEl.classList.add("update-settings-line--error");
@@ -2124,7 +2124,7 @@ export function mountSettings(host: SettingsHost) {
   }
 
   // Live-update the Updates panel as the main process broadcasts state changes.
-  host.bridgeApi.onUpdateStateChanged((state) => {
+  host.whimAPI.onUpdateStateChanged((state) => {
     renderUpdateSettings(state);
   });
 
@@ -2335,7 +2335,7 @@ export function mountSettings(host: SettingsHost) {
 
   async function saveHotkeyAndStop(key: string, accel: string): Promise<void> {
     const result = await host.whimAPI.setHotkey(key, accel);
-    if (result.error) {
+    if ("error" in result) {
       setHotkeyFeedback(key, result.error);
     } else {
       clearHotkeyFeedback();

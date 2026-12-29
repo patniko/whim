@@ -150,6 +150,10 @@ export function registerAgentHandlers(): void {
     const { listAgentsPage } = await import('../agent-service');
     return listAgentsPage(request);
   });
+  registerIpcHandler('agent:pending-interactions', async () => {
+    const { listPendingInteractions } = await import('../agent-service');
+    return listPendingInteractions();
+  });
   registerIpcHandler('agent:get', async (_event, agentId) => {
     const { getAgentDetail } = await import('../agent-service');
     return getAgentDetail(agentId);

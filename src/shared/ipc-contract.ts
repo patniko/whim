@@ -99,8 +99,11 @@ export interface AgentListAllItem extends AgentListItem {
 
 export interface CanvasCommit {
   sha: string;
+  shortSha: string;
   message: string;
   date: string;
+  relativeDate: string;
+  filesChanged: string[];
 }
 
 export interface GitSyncStatus {
@@ -505,8 +508,15 @@ export interface IpcCommands {
   // ── Canvas ───────────────────────────────────────────────
   'canvas:read': { args: [spaceId: string]; result: { content: string; error?: string } };
   'canvas:has-content': { args: [spaceId: string]; result: { hasContent: boolean } };
-  'canvas:write': { args: [spaceId: string, content: string]; result: CanvasSaveResult };
-  'canvas:close': { args: [spaceId: string, content: string]; result: CanvasSaveResult };
+  /**
+   * `base` is the exact text this editor last loaded or saved. When the file
+   * has moved on since, both sets of edits are merged against it, so several
+   * editors can have the same document open. If the result carries `content`,
+   * the editor must show it; either way the stored text is its next `base`.
+   */
+  'canvas:write': { args: [spaceId: string, content: string, base?: string]; result: CanvasSaveResult };
+  /** As `canvas:write`, then releases the document. `null` means nothing to save. */
+  'canvas:close': { args: [spaceId: string, content: string | null, base?: string]; result: CanvasSaveResult };
   'canvas:paste-file': { args: [spaceId: string, filename: string, dataArray: number[]]; result: { path: string } | { error: string } };
   'canvas:resolve-attachment': { args: [spaceId: string, relativePath: string]; result: { path: string; mimeType: string } | { error: string } };
   'canvas:fetch-link-meta': { args: [url: string]; result: LinkPreviewMeta };
@@ -517,8 +527,8 @@ export interface IpcCommands {
   // ── Canvas child pages ────────────────────────────────────
   'canvas:create-page': { args: [spaceId: string, pageName: string]; result: { success: boolean; page: string; error?: string } };
   'canvas:read-page': { args: [spaceId: string, pageName: string]; result: { content: string; error?: string } };
-  'canvas:write-page': { args: [spaceId: string, pageName: string, content: string]; result: CanvasSaveResult };
-  'canvas:close-page': { args: [spaceId: string, pageName: string, content: string]; result: CanvasSaveResult };
+  'canvas:write-page': { args: [spaceId: string, pageName: string, content: string, base?: string]; result: CanvasSaveResult };
+  'canvas:close-page': { args: [spaceId: string, pageName: string, content: string | null, base?: string]; result: CanvasSaveResult };
   'canvas:list-pages': { args: [spaceId: string]; result: { pages: string[]; error?: string } };
   'canvas:open-link': { args: [spaceId: string, url: string]; result: { action: 'canvas' | 'external' | 'none'; error?: string } };
   /** What a link refers to, without opening it — see main/canvas/link-target.ts. */
@@ -562,6 +572,7 @@ export interface IpcCommands {
   };
   'agent:list-all': { args: []; result: AgentListAllItem[] };
   'agent:list-page': { args: [request?: AgentPageRequest]; result: AgentPage };
+  'agent:pending-interactions': { args: []; result: AgentPendingInteractions };
   'agent:get': { args: [agentId: string]; result: AgentListAllItem | null };
   'agent:history-page': { args: [agentId: string, request?: PageRequest]; result: ChatHistoryPage };
   'agent:delete-session': { args: [agentId: string]; result: { ok: true } };
@@ -638,6 +649,8 @@ export interface IpcMessages {
   'window:renderer-ready': { args: [] };
   'lifecycle:flush-result': { args: [result: EditorFlushResult] };
   'window:hide': { args: [] };
+  /** The renderer's reply to `window:request-hide` when it wants to stay open. */
+  'window:keep-open': { args: [] };
   'window:expand': { args: [] };
   'window:collapse': { args: [] };
   'window:set-pinned': { args: [pinned: boolean] };
@@ -659,6 +672,14 @@ export interface IpcMessages {
  */
 export type WindowToggleSource = 'hotkey' | 'tray' | 'startup' | 'other';
 
+/** Prompts that agents are blocked on, in the shape of the events that announced them. */
+export interface AgentPendingInteractions {
+  approvals: Array<IpcEvents['agent:approval-needed']>;
+  userInputs: Array<IpcEvents['agent:user-input-requested']>;
+  elicitations: Array<IpcEvents['agent:elicitation-requested']>;
+  sandboxBlocks: Array<IpcEvents['agent:sandbox-blocked']>;
+}
+
 export interface IpcEvents {
   'lifecycle:flush-request': EditorFlushRequest;
   'lifecycle:flush-released': string;
@@ -677,11 +698,21 @@ export interface IpcEvents {
   'profiles:changed': ProfilesState;
   'workspace:git-sync-changed': GitSyncStatus;
   'agent:status-changed': { agentId: string; status: string; summary?: string; spaceId?: string; threadId?: string | null };
-  'agent:approval-needed': { agentId: string; requestId: string; permissionKind: string; intention?: string; path?: string; spaceId?: string; threadId?: string | null };
+  'agent:approval-needed': {
+    agentId: string;
+    requestId: string;
+    permissionKind: string;
+    intention?: string;
+    path?: string;
+    /** Exactly what is being approved: the full command, URL, path, or MCP server, tool and arguments. */
+    detail?: string;
+    spaceId?: string;
+    threadId?: string | null;
+  };
   'agent:approval-resolved': { agentId: string; requestId: string; approved: boolean; spaceId?: string; threadId?: string | null };
   'agent:user-input-requested': { agentId: string; requestId: string; question: string; choices?: string[]; allowFreeform?: boolean; spaceId?: string; threadId?: string | null };
   'agent:user-input-resolved': { agentId: string; requestId: string; answer: string; wasFreeform: boolean; spaceId?: string; threadId?: string | null };
-  'agent:elicitation-requested': { agentId: string; requestId: string; message: string; requestedSchema?: ElicitationSchema; mode?: 'form' | 'url'; elicitationSource?: string; spaceId?: string; threadId?: string | null };
+  'agent:elicitation-requested': { agentId: string; requestId: string; message: string; requestedSchema?: ElicitationSchema; mode?: 'form' | 'url'; url?: string; elicitationSource?: string; spaceId?: string; threadId?: string | null };
   'agent:elicitation-resolved': { agentId: string; requestId: string; action: 'accept' | 'decline' | 'cancel'; content?: Record<string, ElicitationFieldValue>; spaceId?: string; threadId?: string | null };
   'agent:sandbox-blocked': {
     agentId: string;
@@ -705,7 +736,7 @@ export interface IpcEvents {
   'agent:sandbox-resolved': {
     agentId: string;
     requestId: string;
-    decision: 'allow-once' | 'allow-for-session' | 'disable';
+    decision: 'allow-once' | 'allow-for-session' | 'disable' | 'deny';
     spaceId?: string;
     threadId?: string | null;
   };

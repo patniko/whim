@@ -5,6 +5,7 @@ import type { AgentNotifier } from './agent-notifier';
 import type { AgentPersistence } from './agent-persistence';
 import type { AgentRecord } from './agent-registry';
 import type { PendingCanvasInteraction } from '../../shared/types';
+import type { AgentPendingInteractions } from '../../shared/ipc-contract';
 import { markScheduledInteractionBlocked } from '../services/scheduled-result';
 import {
   checkPathScope,
@@ -98,6 +99,10 @@ export class InteractionBroker {
    * hand a fresh canvas a complete snapshot of in-flight prompts.
    */
   private pendingCanvasInteractions = new Map<string, PendingCanvasInteraction>();
+  /** Announcements of every open prompt, for windows that open after it was raised. */
+  private pendingAnnouncements = new Map<string, {
+    [List in keyof AgentPendingInteractions]: { list: List; payload: AgentPendingInteractions[List][number] }
+  }[keyof AgentPendingInteractions]>();
 
   constructor(
     private notifier: AgentNotifier,
@@ -147,6 +152,7 @@ export class InteractionBroker {
       });
     }
 
+    this.pendingAnnouncements.set(requestId, { list: 'sandboxBlocks', payload });
     this.notifier.notifyRenderer('agent:sandbox-blocked', payload);
     this.notifier.notifyRenderer(`chat:event:${record.agentId}`, {
       type: 'sandbox.blocked',
@@ -182,6 +188,7 @@ export class InteractionBroker {
       this.sandboxBlockCallbacks.delete(requestId);
       this.interactionContexts.delete(requestId);
       this.pendingCanvasInteractions.delete(requestId);
+      this.pendingAnnouncements.delete(requestId);
       cb({ decision });
     } else {
       console.warn(`[InteractionBroker] No sandbox-block callback for requestId=${requestId}`);
@@ -537,7 +544,7 @@ export class InteractionBroker {
       }
       (await this.persistence.updateStatus(record));
 
-      this.notifier.notifyRenderer('agent:approval-needed', {
+      const approval = {
         agentId: record.agentId,
         requestId,
         permissionKind: request.kind,
@@ -545,7 +552,9 @@ export class InteractionBroker {
         path,
         spaceId: record.spaceId,
         threadId: record.commentContext?.threadId,
-      });
+      };
+      this.pendingAnnouncements.set(requestId, { list: 'approvals', payload: approval });
+      this.notifier.notifyRenderer('agent:approval-needed', approval);
 
       this.notifier.notifyRenderer(`chat:event:${record.agentId}`, {
         type: 'approval.needed',
@@ -633,13 +642,15 @@ export class InteractionBroker {
       choices: request.choices,
       allowFreeform: request.allowFreeform,
     });
-    this.notifier.notifyRenderer('agent:user-input-requested', {
+    const userInput = {
       ...context,
       requestId,
       question: request.question,
       choices: request.choices,
       allowFreeform: request.allowFreeform,
-    });
+    };
+    this.pendingAnnouncements.set(requestId, { list: 'userInputs', payload: userInput });
+    this.notifier.notifyRenderer('agent:user-input-requested', userInput);
 
     this.notifier.showUserInputNotification({
       agentId,
@@ -684,7 +695,7 @@ export class InteractionBroker {
           elicitationSource: context.elicitationSource,
         });
       }
-      this.notifier.notifyRenderer('agent:elicitation-requested', {
+      const elicitation = {
         agentId: record.agentId,
         requestId,
         message: context.message,
@@ -693,7 +704,9 @@ export class InteractionBroker {
         elicitationSource: context.elicitationSource,
         spaceId: record.spaceId,
         threadId: record.commentContext?.threadId,
-      });
+      };
+      this.pendingAnnouncements.set(requestId, { list: 'elicitations', payload: elicitation });
+      this.notifier.notifyRenderer('agent:elicitation-requested', elicitation);
 
       this.notifier.showElicitationNotification({
         agentId: record.agentId,
@@ -738,6 +751,7 @@ export class InteractionBroker {
     });
     this.interactionContexts.delete(requestId);
     this.pendingCanvasInteractions.delete(requestId);
+    this.pendingAnnouncements.delete(requestId);
   }
 
   respondToUserInput(agentId: string, requestId: string, answer: string, wasFreeform: boolean): void {
@@ -763,6 +777,7 @@ export class InteractionBroker {
     });
     this.interactionContexts.delete(requestId);
     this.pendingCanvasInteractions.delete(requestId);
+    this.pendingAnnouncements.delete(requestId);
   }
 
   respondToElicitation(agentId: string, requestId: string, action: 'accept' | 'decline' | 'cancel', content?: Record<string, unknown>): void {
@@ -788,6 +803,7 @@ export class InteractionBroker {
     });
     this.interactionContexts.delete(requestId);
     this.pendingCanvasInteractions.delete(requestId);
+    this.pendingAnnouncements.delete(requestId);
   }
 
   /** Deny and clean up all pending approval callbacks for a given agent. */
@@ -799,6 +815,7 @@ export class InteractionBroker {
         cb(false);
       }
       this.pendingCanvasInteractions.delete(requestId);
+      this.pendingAnnouncements.delete(requestId);
     }
     record.pendingApprovals.clear();
     record.pendingApprovalId = null;
@@ -834,6 +851,9 @@ export class InteractionBroker {
     for (const [requestId, interaction] of this.pendingCanvasInteractions.entries()) {
       if (interaction.agentId === record.agentId) this.pendingCanvasInteractions.delete(requestId);
     }
+    for (const [requestId, { payload }] of this.pendingAnnouncements) {
+      if (payload.agentId === record.agentId) this.pendingAnnouncements.delete(requestId);
+    }
   }
 
   /**
@@ -847,5 +867,14 @@ export class InteractionBroker {
       if (interaction.agentId === agentId) out.push(interaction);
     }
     return out;
+  }
+
+  /** Every prompt still waiting for the user, across all agents. */
+  listPendingInteractions(): AgentPendingInteractions {
+    const pending: AgentPendingInteractions = { approvals: [], userInputs: [], elicitations: [], sandboxBlocks: [] };
+    for (const { list, payload } of this.pendingAnnouncements.values()) {
+      (pending[list] as Array<typeof payload>).push(payload);
+    }
+    return pending;
   }
 }

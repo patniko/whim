@@ -64,6 +64,7 @@ export const WEB_ACCESS: Record<IpcCommandChannel, WebAccess> = {
   'activity:list-page': 'allow',
   'agent:list-page': 'allow',
   'agent:get': 'allow',
+  'agent:pending-interactions': 'allow',
   'agent:history-page': 'allow',
   'space:update': 'allow',
   'space:delete': 'allow',

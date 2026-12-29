@@ -17,7 +17,7 @@ import {
 import { generateTintColor, isValidTint, hueOf } from './lib/tint';
 import { parseFrontmatter } from '../shared/frontmatter';
 import { deriveMarkdownTitle, ensureMarkdownH1Title } from '../shared/markdown-title';
-import type { CanvasSaveResult, CopilotAuthState, GitHubSignInMethod, GitHubSignInProgress, GitHubSignInResult, WindowToggleSource } from '../shared/ipc-contract';
+import type { CanvasCommit, CanvasSaveResult, CopilotAuthState, GitHubSignInMethod, GitHubSignInProgress, GitHubSignInResult, WindowToggleSource } from '../shared/ipc-contract';
 import type { ScheduleOptions } from '../shared/skill-schedule';
 import { createSchedulePicker, formatScheduleDate } from './scheduled-skills';
 import { mountGitHubAccount } from './github-account';
@@ -175,216 +175,6 @@ export interface WebRemoteState {
   devices: WebRemoteDevice[];
 }
 
-interface FolderCommit {
-  sha: string;
-  shortSha: string;
-  message: string;
-  date: string;
-  relativeDate: string;
-  filesChanged: string[];
-}
-
-interface WhimAPI {
-  setCanvasAlwaysOnTop(pinned: boolean): void;
-  getCanvasAlwaysOnTop(): Promise<boolean>;
-  create(input: { body: string }): Promise<Space>;
-  list(): Promise<Space[]>;
-  update(id: string, updates: Record<string, unknown>): Promise<Space>;
-  delete(id: string): Promise<boolean>;
-  dismissRecurrence(id: string): Promise<boolean>;
-  transcribe(audioData: number[]): Promise<string>;
-  getSetting(key: string): Promise<string | null>;
-  setSetting(key: string, value: string): Promise<string | null | undefined>;
-  getWebRemoteState(): Promise<WebRemoteState>;
-  setWebRemoteEnabled(enabled: boolean): Promise<WebRemoteState>;
-  setWebRemoteConfig(config: {
-    port?: number;
-    selections?: WebRemoteBindSelection[];
-    tlsMode?: WebRemoteTlsMode;
-    tlsCertPath?: string;
-    tlsKeyPath?: string;
-    allowedHosts?: string[];
-  }): Promise<WebRemoteState | { error: string }>;
-  regenerateWebRemoteToken(): Promise<WebRemoteState>;
-  revokeWebRemoteDevice(deviceId: string): Promise<WebRemoteState>;
-  listWebRemoteInterfaces(): Promise<WebRemoteInterface[]>;
-  getHotkeys(): Promise<Record<string, string>>;
-  setHotkey(key: string, accelerator: string): Promise<{ ok?: boolean; error?: string }>;
-  resetHotkeys(key?: string): Promise<{ ok?: boolean; hotkeys?: Record<string, string> }>;
-  getToggleShortcutStatus(): Promise<{ accelerator: string; registered: boolean }>;
-  getAuthState(): Promise<CopilotAuthState>;
-  signInToGitHub(method: GitHubSignInMethod): Promise<GitHubSignInResult>;
-  cancelGitHubSignIn(): Promise<{ ok: true }>;
-  signOutOfGitHub(): Promise<CopilotAuthState>;
-  onAuthChanged(callback: (state: CopilotAuthState) => void): () => void;
-  onSignInProgress(callback: (progress: GitHubSignInProgress) => void): () => void;
-  listModels(): Promise<{ id: string; name?: string }[]>;
-  listModelsDetailed(): Promise<{ models: { id: string; name?: string }[]; error: string | null }>;
-  listPersonas(): Promise<AgentPersona[]>;
-  savePersonas(personas: AgentPersona[]): Promise<{ ok?: boolean; error?: string }>;
-  listDiscoveredMcp(): Promise<DiscoveredMcpServer[]>;
-  listCustomMcp(): Promise<CustomMcpServer[]>;
-  saveCustomMcp(servers: CustomMcpServer[]): Promise<{ ok?: boolean; error?: string }>;
-  listCliTools(): Promise<CliToolDefinition[]>;
-  saveCliTools(tools: CliToolDefinition[]): Promise<{ ok?: boolean; error?: string }>;
-  getSandboxDefaultPolicy(): Promise<SandboxPolicy>;
-  saveSandboxDefaultPolicy(policy: SandboxPolicy): Promise<{ ok?: boolean; policy?: SandboxPolicy; error?: string }>;
-  openSandboxConfigPreview(policy: SandboxPolicy): Promise<{ ok?: boolean; path?: string; error?: string }>;
-  resolveSandboxBlock(agentId: string, requestId: string, decision: 'allow-once' | 'allow-for-session' | 'disable'): Promise<{ ok?: boolean; error?: string }>;
-  disableSandbox(agentId: string): Promise<{ ok?: boolean; error?: string }>;
-  listEvents(limit?: number): Promise<any[]>;
-  resolveDate(dateText: string): Promise<{ due_at: string; due_at_utc: string | null }>;
-  classifyInput(text: string): Promise<{ type: 'space' | 'query'; query_answer?: string }>;
-  launchSession(spaceId: string): Promise<{ success: boolean; error?: string; sessionId?: string }>;
-  getActiveSessions(): Promise<string[]>;
-  selectWorkspace(): Promise<{ selected: boolean; path: string | null }>;
-  clearWorkspace(): Promise<{ ok: boolean }>;
-  onWorkspaceChanged(callback: (path: string | null) => void): void;
-  listProfiles(): Promise<ProfilesState>;
-  addProfile(): Promise<{ added: boolean; profileId: string | null }>;
-  activateProfile(id: string): Promise<{ ok: boolean; error?: string }>;
-  cycleProfile(): Promise<{ ok: boolean; profileId?: string }>;
-  updateProfile(id: string, patch: { name?: string | null; tint?: string | null }): Promise<{ ok: boolean }>;
-  removeProfile(id: string): Promise<{ ok: boolean }>;
-  onProfilesChanged(callback: (state: ProfilesState) => void): void;
-  gitSyncStatus(): Promise<{ available: boolean; branch: string | null; ahead: number; behind: number; unavailableReason?: string }>;
-  gitPush(): Promise<{ ok: true } | { error: string }>;
-  gitPull(): Promise<{ ok: true } | { error: string; conflict?: boolean }>;
-  onGitSyncChanged(callback: (status: { available: boolean; branch: string | null; ahead: number; behind: number; unavailableReason?: string }) => void): void;
-  readCanvas(spaceId: string): Promise<{ content: string; error?: string }>;
-  writeCanvas(spaceId: string, content: string): Promise<CanvasSaveResult>;
-  closeCanvas(spaceId: string, content: string): Promise<CanvasSaveResult>;
-  canvasHistory(spaceId: string): Promise<{ commits: FolderCommit[]; error?: string }>;
-  canvasRestore(spaceId: string, sha: string): Promise<{ success: boolean; error?: string }>;
-  canvasPreviewVersion(spaceId: string, sha: string): Promise<{ content: string; error?: string }>;
-  searchSpaces(query: string): Promise<Space[]>;
-  listSpacePage(request?: import('../shared/paging').SpacePageRequest): Promise<import('../shared/paging').SpacePage>;
-  getSpace(id: string): Promise<import('../shared/types').Space | null>;
-  unarchive(id: string): Promise<Space | null>;
-  summarizeTitle(canvasContent: string): Promise<{ title: string | null }>;
-  pasteFile(spaceId: string, filename: string, dataArray: number[]): Promise<{ success?: boolean; relativePath?: string; filename?: string; error?: string }>;
-  openSpaceFolder(spaceId: string): Promise<void>;
-  getCanvasAgentState(spaceId: string): Promise<CanvasAgentStateSnapshot[]>;
-  exportCanvas(spaceId: string, format: ExportFormat): Promise<{ path: string } | { error: string }>;
-  shareCanvas(spaceId: string, format: ExportFormat): Promise<{ ok: true; method: 'os-share' | 'reveal' } | { error: string }>;
-  exportCanvasToDestination(spaceId: string, destinationId: string, format?: ExportFormat): Promise<{ path: string } | { error: string }>;
-  listExportDestinations(): Promise<ExportDestination[]>;
-  saveExportDestinations(destinations: ExportDestination[]): Promise<{ ok: true; destinations: ExportDestination[] } | { error: string }>;
-  selectFolder(options?: { title?: string }): Promise<{ path: string } | { canceled: true }>;
-  listAgents(spaceId: string): Promise<any[]>;
-  quickLaunchAgent(prompt: string, personaHandle?: string): Promise<{ agentId?: string; sessionId?: string; error?: string }>;
-  listAllAgents(): Promise<any[]>;
-  getAgent(agentId: string): Promise<import('../shared/ipc-contract').AgentListAllItem | null>;
-  deleteAgentSession(agentId: string): Promise<{ ok?: boolean; error?: string }>;
-  setAgentYolo(agentId: string, enabled: boolean): Promise<{ ok?: boolean; error?: string }>;
-  launchCloudAgent(spaceId: string, prompt: string): Promise<{ agentId?: string; sessionId?: string; jobId?: string; error?: string }>;
-  getCloudJobStatus(agentId: string): Promise<any>;
-  launchCliSession(): Promise<{ agentId?: string; sessionId?: string; error?: string }>;
-  getAgentHistory(agentId: string): Promise<{ events?: any[]; error?: string }>;
-  openAgentCli(agentId: string): Promise<{ error?: string }>;
-  onChatEvent(agentId: string, callback: (event: any) => void): () => void;
-  launchAgent(spaceId: string, selectedText: string, anchor: any, options?: { repo?: string; model?: string }): Promise<any>;
-  launchDocumentAgent(spaceId: string, options?: { personaHandle?: string | null; promptOverride?: string }): Promise<{ agentId: string; sessionId: string } | { error: string }>;
-  launchCommentAgent(spaceId: string, commentBody: string, quotedText: string, anchor: any, personaHandle: string, threadId: string | null): Promise<{ agentId?: string; sessionId?: string; error?: string }>;
-  approveAgent(agentId: string, requestId: string, approved: boolean): Promise<void>;
-  respondUserInput(agentId: string, requestId: string, answer: string, wasFreeform: boolean): Promise<void>;
-  respondElicitation(agentId: string, requestId: string, action: 'accept' | 'decline' | 'cancel', content?: Record<string, unknown>): Promise<void>;
-  abortAgent(agentId: string): Promise<void>;
-  hideWindow(): void;
-  expandWindow(): void;
-  collapseWindow(): void;
-  getPinned(): Promise<boolean>;
-  setPinned(pinned: boolean): void;
-  onPinnedChanged(callback: (pinned: boolean) => void): void;
-  openCanvasWindow(target: { kind: string; id: string; title: string }): void;
-  openNewCanvasWindow(target: { kind: string; id: string; title: string }): void;
-  onLoadCanvasTarget(callback: (target: { kind: string; id: string; title: string }) => void): void;
-  onCanvasWindowClosed(callback: () => void): void;
-  updateCanvasWindowTitle(title: string): void;
-  notifyCanvasThemeChanged(theme: string): void;
-  onCanvasThemeChanged(callback: (theme: string) => void): void;
-  onFontChanged(callback: (font: string) => void): void;
-  listInstalledFonts(): Promise<string[]>;
-  onCanvasRequestHide(callback: () => void): void;
-  canvasHideReady(): void;
-  openAgentChatInPanel(data: { agentId: string; agentPrompt: string; agentStatus: string; agentSource?: 'sdk' | 'cli'; spaceId?: string }): void;
-  onOpenAgentChatInPanel(callback: (data: { agentId: string; agentPrompt: string; agentStatus: string; agentSource?: 'sdk' | 'cli'; spaceId?: string }) => void): void;
-  openPersonaSandboxEditor(personaHandle: string): void;
-  onOpenPersonaSandboxEditor(callback: (data: { personaHandle: string }) => void): void;
-  createPage(spaceId: string, pageName: string): Promise<{ success: boolean; page: string; error?: string }>;
-  readPage(spaceId: string, pageName: string): Promise<{ content: string; error?: string }>;
-  writePage(spaceId: string, pageName: string, content: string): Promise<CanvasSaveResult>;
-  closePage(spaceId: string, pageName: string, content: string): Promise<CanvasSaveResult>;
-  listPages(spaceId: string): Promise<{ pages: string[]; error?: string }>;
-  openPageWindow(target: { kind: 'page'; spaceId: string; page: string; title: string }): void;
-  openSettingsWindow(): void;
-  onSettingsRefresh(callback: () => void): void;
-  onHotkeysChanged(callback: () => void): void;
-  onWindowShown(callback: (data: { side: 'left' | 'right'; expanded: boolean; source?: WindowToggleSource }) => void): void;
-  onWindowToggle(callback: (data: { source?: WindowToggleSource }) => void): void;
-  onRequestHide(callback: () => void): void;
-  onWorkspaceCommitted(callback: () => void): void;
-  onSpaceProcessed(callback: (id: string) => void): void;
-  onSpaceTitleUpdated(callback: (data: { spaceId: string; title: string }) => void): void;
-  onSpaceDeleted(callback: (data: { spaceId: string }) => void): void;
-  onRecurrenceResult(callback: (spaceId: string, result: RecurrenceResult) => void): void;
-  onRecurrenceApplied(callback: (spaceId: string) => void): void;
-  onRecallHint(callback: (spaceId: string, match: RecallMatch) => void): void;
-  onAgentStatusChanged(callback: (data: any) => void): void;
-  onAgentApprovalNeeded(callback: (data: any) => void): void;
-  onAgentApprovalResolved(callback: (data: { agentId: string; requestId: string; approved: boolean; spaceId?: string; threadId?: string | null }) => void): void;
-  onAgentUserInputRequested(callback: (data: { agentId: string; requestId: string; question: string; choices?: string[]; allowFreeform?: boolean; spaceId?: string; threadId?: string | null }) => void): void;
-  onAgentUserInputResolved(callback: (data: { agentId: string; requestId: string; answer: string; wasFreeform: boolean; spaceId?: string; threadId?: string | null }) => void): void;
-  onAgentElicitationRequested(callback: (data: { agentId: string; requestId: string; message: string; requestedSchema?: any; mode?: 'form' | 'url'; elicitationSource?: string; spaceId?: string; threadId?: string | null }) => void): void;
-  onAgentElicitationResolved(callback: (data: { agentId: string; requestId: string; action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown>; spaceId?: string; threadId?: string | null }) => void): void;
-  onAgentSandboxBlocked(callback: (data: {
-    agentId: string;
-    requestId: string;
-    source: 'permission' | 'pre-tool' | 'post-tool-shell';
-    kind: 'read' | 'write' | 'shell' | 'mcp' | 'url' | 'web-fetch';
-    toolName?: string;
-    target: string;
-    intention?: string;
-    allowedDecisions?: Array<'allow-once' | 'allow-for-session' | 'disable'>;
-    layer?: string;
-    personaHandle?: string;
-    spaceId?: string;
-    threadId?: string | null;
-  }) => void): void;
-  onAgentSandboxResolved(callback: (data: { agentId: string; requestId: string; decision: 'allow-once' | 'allow-for-session' | 'disable'; spaceId?: string; threadId?: string | null }) => void): void;
-  onAgentCompleted(callback: (data: any) => void): void;
-  onAgentYoloChanged(callback: (data: { agentId: string; enabled: boolean }) => void): void;
-  onAgentRemoteChanged(callback: (data: { agentId: string; enabled: boolean; remoteSteerable: boolean; url?: string }) => void): void;
-  enableRemote(agentId: string): Promise<{ enabled?: boolean; remoteSteerable?: boolean; url?: string; error?: string }>;
-  disableRemote(agentId: string): Promise<{ ok?: boolean; error?: string }>;
-  setAppRemote(enabled: boolean): Promise<{ ok: boolean; enabled: boolean; agents: Array<{ agentId: string; url?: string }> } | { error: string }>;
-  getAppRemoteStatus(): Promise<{ enabled: boolean; agents: Array<{ agentId: string; url?: string }> }>;
-  onAppRemoteChanged(callback: (data: { enabled: boolean; agents: Array<{ agentId: string; url?: string }> }) => void): void;  onNotificationApprovalClicked(callback: (data: { agentId: string }) => void): void;
-  onAgentPresenceStarted(callback: (data: { agentId: string; spaceId: string; persona: { name: string; handle: string; color?: string; imageUrl?: string }; anchor: { prefix?: string; suffix?: string }; threadId?: string }) => void): void;
-  onAgentPresenceEnded(callback: (data: { agentId: string; spaceId: string }) => void): void;
-  onAgentReplyReady(callback: (data: { agentId: string; spaceId: string; threadId: string | null; body: string }) => void): void;
-  onCanvasContentUpdated(callback: (data: { spaceId: string; content: string }) => void): () => void;
-  openPath(folderPath: string): Promise<void>;
-  openExternal(url: string): Promise<{ ok: true }>;
-  // ── Skills ──────────────────────────────────────────────
-  listSkills(): Promise<any[]>;
-  readSkill(skillId: string): Promise<{ frontmatter: Record<string, unknown>; body: string } | { error: string }>;
-  writeSkill(skillId: string, frontmatter: Record<string, unknown>, body: string): Promise<{ success: boolean } | { error: string }>;
-  createSkill(name: string): Promise<any>;
-  createSkillFromPrompt(description: string): Promise<{ agentId?: string; sessionId?: string; error?: string }>;
-  deleteSkill(skillId: string): Promise<boolean>;
-  openSkillFolder(skillId: string): Promise<void>;
-  createSpaceFromSkill(skillId: string): Promise<any>;
-  launchSkill(skillId: string): Promise<any>;
-  invokeSkill(input: SkillInvocationInput): Promise<SkillInvocationResult | { error: string }>;
-  setSkillSchedule(skillId: string, frequency: string, time: string, day: number | null, options?: ScheduleOptions): Promise<SharedSkill | { error: string }>;
-  listSkillScheduleSources(): Promise<{ name: string }[] | { error: string }>;
-  clearSkillSchedule(skillId: string): Promise<{ success: boolean } | { error: string }>;
-  onSkillsChanged(callback: () => void): void;
-  // ── Platform ─────────────────────────────────────────────
-  getPlatform(): string;
-}
-
 interface Attachment {
   type: 'url' | 'file';
   name: string;
@@ -467,13 +257,8 @@ import {
 import { mountLists } from './views/mount';
 import { isWebRemote } from './transport-mode';
 import { shouldStartHidden, shouldHideWindow, shouldPopOutCanvas, shouldCloseWindowOnCanvasClose } from './window-chrome';
-import type { WhimAPI as PreloadWhimAPI } from '../shared/whim-api';
-import type { Skill as SharedSkill, CanvasAgentStateSnapshot, ExportFormat, ExportDestination, SkillInvocationInput, SkillInvocationResult, UpdateState } from '../shared/types';
-
-// The local `interface WhimAPI` declared near the top of this file shadows the
-// preload's structural type; the IPC bridge accepts the preload version. Cast
-// once via `bridgeApi` to avoid noisy `as unknown as ...` at every call site.
-const bridgeApi = whimAPI as unknown as PreloadWhimAPI;
+import type { WhimAPI } from '../shared/whim-api';
+import type { Skill as SharedSkill, CanvasAgentStateSnapshot, CanvasTarget, ExportFormat, ExportDestination, SkillInvocationInput, SkillInvocationResult, UpdateState } from '../shared/types';
 
 const recordingIndicator = document.getElementById('recording-indicator') as HTMLDivElement;
 const waveformCanvas = document.getElementById('waveform-canvas') as HTMLCanvasElement;
@@ -894,7 +679,7 @@ function setFilter(filter: typeof currentFilter): void {
   if (filter === currentFilter) return;
   currentFilter = filter;
   spaceStore.setFilter(filter);
-  void loadSpacesSnapshot(bridgeApi, { invalidate: true }).catch(error => {
+  void loadSpacesSnapshot(whimAPI, { invalidate: true }).catch(error => {
     console.error('[lists] Failed to change page:', error);
     showStatus('Could not load spaces. Try switching tabs again.');
   });
@@ -1798,7 +1583,7 @@ async function maybeRefreshPersonas(): Promise<void> {
   mentionPersonasReloadAt = now;
   mentionPersonasReloadInflight = true;
   try {
-    await loadPersonasSnapshot(bridgeApi);
+    await loadPersonasSnapshot(whimAPI);
     const fresh = personaStore.getState().personas;
     const changed = fresh.length !== personas.length
       || fresh.some((p, i) => p.handle !== personas[i]?.handle);
@@ -1823,7 +1608,7 @@ async function maybeRefreshSkills(): Promise<void> {
   mentionSkillsReloadAt = now;
   mentionSkillsReloadInflight = true;
   try {
-    await loadSkillsSnapshot(bridgeApi);
+    await loadSkillsSnapshot(whimAPI);
     const fresh = skillStore.getState().skills;
     const changed = fresh.length !== cachedSkills.length
       || fresh.some((skill, i) => skill.id !== cachedSkills[i]?.id || skill.updated_at !== cachedSkills[i]?.updated_at);
@@ -1939,7 +1724,7 @@ descInput.addEventListener('input', () => {
     if (currentFilter === 'agents') renderAgentsList();
     else if (currentFilter === 'skills') renderSkillsList();
     else render();
-    void loadSpacesSnapshot(bridgeApi, { invalidate: true, cursor: undefined }).catch(error => showStatus(String(error), true));
+    void loadSpacesSnapshot(whimAPI, { invalidate: true, cursor: undefined }).catch(error => showStatus(String(error), true));
     return;
   }
 
@@ -1952,7 +1737,7 @@ descInput.addEventListener('input', () => {
       renderSkillsList(query);
     } else {
       try {
-        await loadSpacesSnapshot(bridgeApi, { invalidate: true, cursor: undefined });
+        await loadSpacesSnapshot(whimAPI, { invalidate: true, cursor: undefined });
       } catch (error) {
         if (generation === getWorkspaceGeneration() && query === activeSearchQuery) showStatus(String(error), true);
         return;
@@ -1995,7 +1780,7 @@ function exitSearchMode(): void {
   spaceStore.setSearchResults(null);
   activeSearchQuery = '';
   spaceStore.setActiveSearchQuery('');
-  void loadSpacesSnapshot(bridgeApi, { invalidate: true, cursor: undefined }).catch(error => showStatus(String(error), true));
+  void loadSpacesSnapshot(whimAPI, { invalidate: true, cursor: undefined }).catch(error => showStatus(String(error), true));
   selectedIndex = -1;
   inputHints.classList.remove('hidden');
   updatePromptHint();
@@ -2144,7 +1929,7 @@ function insertSpaceOptimistically(space: Space): void {
 async function loadSpaces(): Promise<void> {
   // Mutation callers invalidate an older flight; window/show readers use the
   // bridge's shared hydration path without creating another refresh owner.
-  await refreshSpaceActivity(bridgeApi);
+  await refreshSpaceActivity(whimAPI);
 }
 
 function render(): void {
@@ -2191,7 +1976,7 @@ async function renderHistoryView(): Promise<void> {
   // React owns the History view DOM (HistoryView component reads spaces from
   // spaceStore and events from historyStore). We still fetch events here so
   // the store is populated for the React tree.
-  await loadHistorySnapshot(bridgeApi);
+  await loadHistorySnapshot(whimAPI);
 }
 
 function renderAgentSummary(_agents: Array<{ status: string; createdAt?: string }>): void {
@@ -2340,12 +2125,12 @@ type SkillData = SharedSkill;
 let cachedSkills: SkillData[] = [];
 
 async function loadSkills(): Promise<SkillData[]> {
-  await loadSkillsSnapshot(bridgeApi, { force: isCanvasMode });
+  await loadSkillsSnapshot(whimAPI, { force: isCanvasMode });
   return [...skillStore.getState().skills];
 }
 
 async function readCanvasPersonas(): Promise<AgentPersona[]> {
-  await loadPersonasSnapshot(bridgeApi, { force: true });
+  await loadPersonasSnapshot(whimAPI, { force: true });
   return [...personaStore.getState().personas];
 }
 
@@ -2650,7 +2435,7 @@ async function renderAgentsList(filterQuery?: string): Promise<void> {
   // agents into the store and keep legacy module-level state
   // (renderedAgents, agentApprovals, agentYoloState) in sync for the
   // remaining non-list callers in this file.
-  await loadAgentsSnapshot(bridgeApi, { invalidate: true });
+  await loadAgentsSnapshot(whimAPI, { invalidate: true });
   const allAgents = agentStore.getState().agents;
 
   // Bail if user switched away from agents while loading.
@@ -2753,7 +2538,7 @@ async function submitCapture(): Promise<void> {
     showStatus('Select a workspace first; capture text has been kept.', true);
     return;
   }
-  if (text && await waitForCaptureStorage(bridgeApi, () => generation === getWorkspaceGeneration()) !== 'ready') return;
+  if (text && await waitForCaptureStorage(whimAPI, () => generation === getWorkspaceGeneration()) !== 'ready') return;
 
   if (text && await invokeSkillFromPrompt(descInput.value.trim())) {
     return;
@@ -3143,7 +2928,7 @@ function findConflict(accel: string, excludeKey: string): string | null {
 async function loadHotkeys(): Promise<void> {
   try {
     const hotkeys = await whimAPI.getHotkeys();
-    currentHotkeys = hotkeys as Record<string, string>;
+    currentHotkeys = { ...hotkeys };
   } catch {
     currentHotkeys = { ...DEFAULT_HOTKEYS };
   }
@@ -3201,7 +2986,7 @@ async function editDate(spaceId: string): Promise<void> {
     if (dateText) {
       badge.textContent = '📅 resolving...';
       const resolved = await whimAPI.resolveDate(dateText);
-      await whimAPI.update(spaceId, { due_at: resolved.due_at, due_at_utc: resolved.due_at_utc });
+      await whimAPI.update(spaceId, { due_at: resolved?.due_at ?? null, due_at_utc: resolved?.due_at_utc ?? null });
     } else {
       // Clear the date
       await whimAPI.update(spaceId, { due_at: null, due_at_utc: null });
@@ -3442,7 +3227,7 @@ timelineBack.addEventListener('click', hideTimeline);
 
 async function loadTimeline(): Promise<void> {
   const generation = getWorkspaceGeneration();
-  await loadHistorySnapshot(bridgeApi);
+  await loadHistorySnapshot(whimAPI);
   if (generation !== getWorkspaceGeneration()) return;
   const events = historyStore.getState().events;
 
@@ -3526,7 +3311,7 @@ async function deleteSpace(id: string): Promise<void> {
 
 // @ts-ignore - called from onclick in HTML
 async function unarchiveIntent(id: string): Promise<void> {
-  const result = await restoreSpace(bridgeApi, id);
+  const result = await restoreSpace(whimAPI, id);
   if (result) {
     showStatus('✓ Restored to Spaces');
     setTimeout(hideStatus, 2000);
@@ -3738,7 +3523,7 @@ function launchMentionedAgents(targetSpaceId: string, event: MentionEvent): void
       targetSpaceId,
       event.commentBody,
       event.quote,
-      event.anchor,
+      { quote: event.quote, ...event.anchor },
       handle,
       event.threadId,
     ).then((result: any) => {
@@ -3768,7 +3553,7 @@ function launchInlineMention(targetSpaceId: string, handle: string, lineMarkdown
     targetSpaceId,
     lineMarkdown,
     lineMarkdown,
-    inlineMentionAnchor(handle, lineMarkdown),
+    { quote: lineMarkdown, ...inlineMentionAnchor(handle, lineMarkdown) },
     handle,
     null,
   ).then((result: any) => {
@@ -3840,7 +3625,7 @@ function toggleShareMenu(): void {
 }
 
 async function renderShareDestinations(): Promise<void> {
-  const destinations = await bridgeApi.listExportDestinations();
+  const destinations = await whimAPI.listExportDestinations();
   canvasShareDestinations.innerHTML = '';
   if (!destinations || destinations.length === 0) {
     const empty = document.createElement('div');
@@ -3873,7 +3658,7 @@ async function shareCanvasAs(format: ExportFormat): Promise<void> {
   try {
     // Flush pending edits so the export reflects the latest content.
     if (canvasDirty) { try { await saveCanvasEditor(); } catch { /* fall back to on-disk content */ } }
-    const result = await bridgeApi.shareCanvas(id, format);
+    const result = await whimAPI.shareCanvas(id, format);
     if ('error' in result) {
       flashCanvasStatus(`Share failed: ${result.error}`);
     } else if (result.method === 'reveal') {
@@ -3896,7 +3681,7 @@ async function saveCanvasToDestination(destinationId: string): Promise<void> {
   try {
     // Flush pending edits so the export reflects the latest content.
     if (canvasDirty) { try { await saveCanvasEditor(); } catch { /* fall back to on-disk content */ } }
-    const result = await bridgeApi.exportCanvasToDestination(id, destinationId);
+    const result = await whimAPI.exportCanvasToDestination(id, destinationId);
     flashCanvasStatus('error' in result ? `Save failed: ${result.error}` : 'Saved to folder');
   } finally {
     shareInFlight = false;
@@ -4691,7 +4476,7 @@ function closeHistoryPanel(): void {
   }
 }
 
-function createHistoryItem(commit: FolderCommit): HTMLElement {
+function createHistoryItem(commit: CanvasCommit): HTMLElement {
   const item = document.createElement('div');
   item.className = 'history-item';
   item.dataset.sha = commit.sha;
@@ -4778,7 +4563,7 @@ function createHistoryItem(commit: FolderCommit): HTMLElement {
   return item;
 }
 
-async function enterPreview(commit: FolderCommit): Promise<void> {
+async function enterPreview(commit: CanvasCommit): Promise<void> {
   if (!canvasSpaceId) return;
 
   // Save current content before first preview
@@ -4960,15 +4745,6 @@ modeToggleRaw.addEventListener('click', () => {
  * save-then-swap sequence, so it lives in one place rather than being
  * reimplemented on the side that came second.
  */
-export type CanvasTarget = {
-  kind: string;
-  id: string;
-  title: string;
-  spaceId?: string;
-  page?: string;
-  filePath?: string;
-};
-
 async function saveAndUnmountCurrent(): Promise<boolean> {
   canvasRoot.inert = true;
   try {
@@ -5019,9 +4795,9 @@ async function openCanvasTarget(target: CanvasTarget): Promise<void> {
     await loadSkills();
     await openSkillEditor(target.id);
   } else if (target.kind === 'page') {
-    await openPage(target.spaceId!, target.page!);
+    await openPage(target.spaceId, target.page);
   } else if (target.kind === 'file') {
-    await openWorkspaceFile(target.filePath!, target.title);
+    await openWorkspaceFile(target.filePath, target.title);
   } else {
     // Populate space data so openCanvas() can find it
     const targetTitle = target.title?.trim();
@@ -5718,7 +5494,7 @@ whimAPI.onAgentSandboxBlocked((data: any) => {
   updateWorkersBadge();
 });
 
-whimAPI.onAgentSandboxResolved((data: { agentId: string; requestId: string; decision: 'allow-once' | 'allow-for-session' | 'disable'; spaceId?: string; threadId?: string | null }) => {
+whimAPI.onAgentSandboxResolved((data) => {
   agentStore.clearSandboxBlock(data.agentId, data.requestId);
   markCanvasAgentInteractionResolved('sandbox_block', data.agentId, data.requestId, { decision: data.decision });
   updateWorkersBadge();
@@ -5778,7 +5554,7 @@ async function flushLocalDrafts(): Promise<void> {
   if (!result.success) throw new Error(result.error ? describeCanvasSaveError(result.error) : 'Editor could not save; local text retained.');
 }
 
-installSaveLifecycle(bridgeApi, flushLocalDrafts, error => {
+installSaveLifecycle(whimAPI, flushLocalDrafts, error => {
   showStatus(error, true);
   canvasSaveStatus.textContent = error;
 }, locked => { document.body.inert = locked; });
@@ -6190,7 +5966,7 @@ function startTourHotkeyRecording(): void {
 
     stop();
     const result = await whimAPI.setHotkey('toggleWindow', accel);
-    if (result.error) {
+    if ('error' in result) {
       setTourHint(`⚠ ${result.error}`, true);
       renderTour();
       return;
@@ -6565,7 +6341,7 @@ function mountReactLists(): void {
         onDelete: (id) => (window as any).deleteSpace?.(id),
         onFocus: (id) => (window as any).setFocus?.(id),
         onOpenArtifact: (spaceId, artifactId) => {
-          void openCanvasArtifactAndReconcile(bridgeApi, spaceId, artifactId);
+          void openCanvasArtifactAndReconcile(whimAPI, spaceId, artifactId);
         },
         onAgentClick: (agentId, selectedText, status, source, spaceId) =>
           (window as any).openAgentChat?.(agentId, selectedText, status, source, spaceId),
@@ -6724,7 +6500,7 @@ personaStore.subscribe(() => {
   }
 });
 
-installIpcBridge(bridgeApi, {
+installIpcBridge(whimAPI, {
   isListVisible: () => !isCanvasMode && !isSettingsMode && !document.hidden
     && !settingsModalOpen && !tourActive
     && (windowVisualState === 'visible' || windowVisualState === 'sliding-in'),
@@ -6759,16 +6535,16 @@ whimAPI.getSetting('workspace_root').then(async ws => {
     // they render empty states while no workspace is configured.
     mountReactLists();
   } else if (!isSettingsMode && !isCanvasMode) {
-    const readiness = await waitForCaptureStorage(bridgeApi, () => bootWorkspaceGeneration === getWorkspaceGeneration());
+    const readiness = await waitForCaptureStorage(whimAPI, () => bootWorkspaceGeneration === getWorkspaceGeneration());
     if (readiness === 'superseded') {
       finishCaptureTiming(false);
       return;
     }
     finishCaptureTiming();
     // Capture is usable before collection hydration and optional services.
-    await loadSpacesSnapshot(bridgeApi);
+    await loadSpacesSnapshot(whimAPI);
     refreshGitSync();
-    void loadCanvasArtifactsSnapshot(bridgeApi);
+    void loadCanvasArtifactsSnapshot(whimAPI);
   }
 }).catch((err) => {
   // Last line of defence. Everything above is now individually guarded, but
@@ -6784,7 +6560,7 @@ whimAPI.getSetting('workspace_root').then(async ws => {
 // Load personas in the main window so the @-mention dropdown on the Workers
 // tab has data.  (Settings popout has its own loadPersonas() call.)
 if (!isCanvasMode && !isSettingsMode) {
-  void loadPersonasSnapshot(bridgeApi);
+  void loadPersonasSnapshot(whimAPI);
 }
 
 // Refresh the space list when the canvas popout window is closed
@@ -6988,7 +6764,7 @@ if (isSettingsMode) {
 
 // ES modules and their static dependencies may finish after navigation events.
 // Native target delivery waits until all shell subscriptions are installed.
-bridgeApi.rendererReady();
+whimAPI.rendererReady();
 
 export interface SettingsHost {
   settingsOverlay: HTMLDivElement;
@@ -7006,7 +6782,6 @@ export interface SettingsHost {
   updateWorkspaceDisplay: typeof updateWorkspaceDisplay;
   getWorkspaceGeneration: typeof getWorkspaceGeneration;
   loadPersonasSnapshot: typeof loadPersonasSnapshot;
-  bridgeApi: typeof bridgeApi;
   personas: typeof personas;
   personaStore: typeof personaStore;
   ensureDefaultAgent: typeof ensureDefaultAgent;
@@ -7045,7 +6820,6 @@ function settingsHost(): SettingsHost {
     get updateWorkspaceDisplay() { return updateWorkspaceDisplay; },
     get getWorkspaceGeneration() { return getWorkspaceGeneration; },
     get loadPersonasSnapshot() { return loadPersonasSnapshot; },
-    get bridgeApi() { return bridgeApi; },
     get personas() { return personas; },
     set personas(value) { personas = value; },
     get personaStore() { return personaStore; },

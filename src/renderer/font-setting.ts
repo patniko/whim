@@ -46,7 +46,10 @@ export async function initFontSetting(
     return picker.initFontSetting({
       ...api,
       getSetting: key => key === 'font' ? readInitial() : api.getSetting(key),
-      onFontChanged: listener => { listeners.add(listener); },
+      onFontChanged: listener => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
     }, true);
   }
   sync(await readInitial());

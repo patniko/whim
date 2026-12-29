@@ -12,7 +12,7 @@ interface SandboxBlockTileProps {
   layer?: string;
   personaHandle?: string;
   responded: boolean;
-  decision?: 'allow-once' | 'allow-for-session' | 'disable';
+  decision?: 'allow-once' | 'allow-for-session' | 'disable' | 'deny';
   onResolve: (
     agentId: string,
     requestId: string,
@@ -27,10 +27,11 @@ const DECISION_LABELS: Record<'allow-once' | 'allow-for-session' | 'disable', st
   'disable': 'Disable sandbox',
 };
 
-const RESOLVED_LABELS: Record<'allow-once' | 'allow-for-session' | 'disable', string> = {
+const RESOLVED_LABELS: Record<NonNullable<SandboxBlockTileProps['decision']>, string> = {
   'allow-once': '✓ Allowed once',
   'allow-for-session': '✓ Allowed for session',
   'disable': '🔓 Sandbox disabled',
+  'deny': '✗ Blocked',
 };
 
 /**

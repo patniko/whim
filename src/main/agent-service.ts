@@ -1,6 +1,7 @@
 import { AgentAnchor, AgentSession, CanvasAgent, CanvasAgentStateSnapshot } from '../shared/types';
 import { SubagentTracker } from './subagent-service';
 import { AgentRegistry } from './agents/agent-registry';
+import type { AgentPendingInteractions } from '../shared/ipc-contract';
 import type { AgentRecord } from './agents/agent-registry';
 import { AgentNotifier } from './agents/agent-notifier';
 import { AgentPersistence } from './agents/agent-persistence';
@@ -594,7 +595,11 @@ function snapshotAgent(row: AgentSummaryRow, preview: boolean): AgentListSnapsho
     };
   }
 
-  export async function getAgentDetail(agentId: string): Promise<AgentListSnapshot | null> {
+  export function listPendingInteractions(): AgentPendingInteractions {
+  return broker.listPendingInteractions();
+}
+
+export async function getAgentDetail(agentId: string): Promise<AgentListSnapshot | null> {
     const live = registry.get(agentId);
     const row = live?.ephemeral ? ephemeralRow(live) : isInitialized() ? await getAgentSession(agentId) : null;
     return row ? snapshotAgent(row, false) : null;

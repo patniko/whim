@@ -25,7 +25,6 @@ function fixture() {
     getUpdateState: vi.fn().mockResolvedValue({ status: 'idle' }),
   };
   const settingsAPI: Partial<SettingsHost['whimAPI']> = raw;
-  const bridgeAPI: Partial<SettingsHost['bridgeApi']> = raw;
   const tracked = trackSettingWrites(settingsAPI as SettingsHost['whimAPI']);
   const settingsOverlay = document.createElement('div');
   document.body.append(settingsOverlay);
@@ -38,7 +37,6 @@ function fixture() {
   settingsOverlay.addEventListener('change', changed, true);
   const host: Partial<SettingsHost> = {
     settingsOverlay, settingsDrafts, settingWrites: tracked, whimAPI: tracked.api,
-    bridgeApi: bridgeAPI as SettingsHost['bridgeApi'],
     currentWorkspacePath: null,
     closeSettings: vi.fn(), hideSettings: vi.fn(), showStatus: vi.fn(),
     updateWorkspaceDisplay: vi.fn(), loadThemeSetting: vi.fn().mockResolvedValue(undefined),

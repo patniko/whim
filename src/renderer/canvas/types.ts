@@ -113,7 +113,7 @@ export type CanvasAgentInteraction =
       layer?: string;
       personaHandle?: string;
       responded?: boolean;
-      decision?: 'allow-once' | 'allow-for-session' | 'disable';
+      decision?: 'allow-once' | 'allow-for-session' | 'disable' | 'deny';
     };
 
 /** Host-provided regex highlight. Not serialized back to markdown. */

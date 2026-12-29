@@ -32,6 +32,7 @@ import { hasDisplayableFrontmatter, serializeFrontmatter, tryParseFrontmatter } 
 import { deriveMarkdownTitle } from '../../shared/markdown-title';
 import { isWebRemote } from '../transport-mode';
 import type { CanvasLinkTarget } from '../../shared/ipc-contract';
+import type { CanvasTarget } from '../../shared/types';
 
 declare const whimAPI: {
   writeCanvas(spaceId: string, content: string): Promise<CanvasSaveResult>;
@@ -64,16 +65,6 @@ export interface CanvasSaveResult {
   error?: string;
 }
 
-/** A canvas to navigate to in this window. Mirrors the desktop's window target. */
-export interface CanvasTargetRequest {
-  kind: string;
-  id: string;
-  title: string;
-  spaceId?: string;
-  page?: string;
-  filePath?: string;
-}
-
 /**
  * Route a whim:// resource click.
  *
@@ -88,7 +79,7 @@ export interface CanvasTargetRequest {
  * to something, and deserves to know it is not reachable from here.
  */
 export function openWhimResource(url: string, notify?: (message: string) => void): void {
-  const openInline = (globalThis as { openCanvasTarget?: (t: CanvasTargetRequest) => void })
+  const openInline = (globalThis as { openCanvasTarget?: (t: CanvasTarget) => void })
     .openCanvasTarget;
 
   if (url.startsWith('whim://space/')) {
@@ -121,7 +112,7 @@ export function openWhimResource(url: string, notify?: (message: string) => void
     if (parts.length >= 2) {
       const [spaceId, ...rest] = parts;
       const page = rest.join('/');
-      if (openInline) openInline({ kind: 'page', id: spaceId, spaceId, page, title: page });
+      if (openInline) openInline({ kind: 'page', spaceId, page, title: page });
       else whimAPI.openPageWindow({ kind: 'page', spaceId, page, title: page });
     }
   }
@@ -805,10 +796,10 @@ export const MarkdownCanvas = forwardRef<MarkdownCanvasHandle, MarkdownCanvasPro
           return;
         }
         if (target.kind === 'canvas') {
-          const openInline = (globalThis as { openCanvasTarget?: (t: CanvasTargetRequest) => void })
+          const openInline = (globalThis as { openCanvasTarget?: (t: CanvasTarget) => void })
             .openCanvasTarget;
           const title = target.filePath.split('/').pop() ?? target.filePath;
-          if (openInline) openInline({ kind: 'file', id: target.filePath, filePath: target.filePath, title });
+          if (openInline) openInline({ kind: 'file', filePath: target.filePath, title });
           return;
         }
         if (target.kind === 'file') {

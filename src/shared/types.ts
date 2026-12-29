@@ -182,8 +182,8 @@ export interface AgentChatEvent {
 
 export interface AgentAnchor {
   quote: string;
-  prefix: string;
-  suffix: string;
+  prefix?: string;
+  suffix?: string;
 }
 
 export interface LinkPreviewMeta {
@@ -256,7 +256,8 @@ export interface RecallMatch {
 export type CanvasTarget =
   | { kind: 'space'; id: string; title: string }
   | { kind: 'skill'; id: string; title: string }
-  | { kind: 'page'; spaceId: string; page: string; title: string };
+  | { kind: 'page'; spaceId: string; page: string; title: string }
+  | { kind: 'file'; filePath: string; title: string };
 
 // ── Canvas export / sharing ─────────────────────────────
 
