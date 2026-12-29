@@ -89,6 +89,14 @@ describe('skill files', () => {
     expect(fs.readFileSync(skill.filePath, 'utf8')).toBe(`${authored}Ask first.\r\n`);
   });
 
+  it('saves text without repeating settings whim cannot read', async () => {
+    const broken = '---\nname: Triage\ndescription: Use when: asked\n---\nSteps.\n';
+    fs.writeFileSync(skill.filePath, broken);
+    const { frontmatter, body } = await call('skill:read', skill.id) as { frontmatter: Record<string, unknown>; body: string };
+    await call('skill:write', skill.id, frontmatter, `${body}Ask first.\n`);
+    expect(fs.readFileSync(skill.filePath, 'utf8')).toBe(`${broken}Ask first.\n`);
+  });
+
   it('keeps the skill and its schedule when its folder cannot be deleted', async () => {
     vi.spyOn(console, 'error').mockImplementationOnce(() => {});
     await call('skill:set-schedule', skill.id, 'daily', '09:00', null, options);

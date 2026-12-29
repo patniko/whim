@@ -9,7 +9,7 @@ import {
 } from '../storage';
 import { rememberCanvasEditorContent, writeEditorFileWithMergeAsync } from '../services/canvas-editor-state';
 import { getConfigValue } from '../config';
-import { parseFrontmatter, serializeFrontmatter, splitFrontmatter } from '../../shared/frontmatter';
+import { parseFrontmatter, serializeFrontmatter, splitFrontmatter, tryParseFrontmatter } from '../../shared/frontmatter';
 import { getSkillsDir } from '../skill-watcher';
 import { pickEmoji } from '../emoji-picker';
 import { localTimeZone, validateScheduleOptions } from '../services/skill-schedule-store';
@@ -113,10 +113,10 @@ export function registerSkillHandlers(): void {
 
     try {
       const current = await readSkillDocument(workspace, skill.filePath);
-      const block = splitFrontmatter(current)?.block;
+      const settings = tryParseFrontmatter(current)?.frontmatter;
       // Keep the author's own formatting and comments unless a setting really changed.
-      const content = block !== undefined && sameSettings(parseFrontmatter(current).frontmatter, frontmatter)
-        ? block + body
+      const content = settings && sameSettings(settings, frontmatter)
+        ? (splitFrontmatter(current)?.block ?? '') + body
         : serializeFrontmatter(frontmatter as SkillFrontmatter, body);
       return await writeEditorFileWithMergeAsync(`__skill__${skillId}`, skill.filePath, content, async (merged, expected) => {
         await writeDocument({ filePath: skill.filePath, root: workspace, content: merged, expected });
