@@ -244,7 +244,7 @@ function CanvasWorkers({ spaceId, documentId, start }: {
   useWhimEvents(({ channel }) => { if (channel.startsWith('agent:')) list.refresh(); });
   const waiting = prompts.filter(({ agentId }) => list.page?.items.some((worker) => worker.agentId === agentId));
   return (
-    <div className="stack">
+    <Workers list={list} prompts={waiting}>
       <WorkerForm draft={`worker-on:${documentId}`} placeholder="What should be done on this canvas?"
         hint="To point at a part of the text, choose Edit and select it first."
         start={async (task, agent) => {
@@ -252,8 +252,7 @@ function CanvasWorkers({ spaceId, documentId, start }: {
           list.refresh();
           return result;
         }} />
-      <Workers list={list} prompts={waiting} />
-    </div>
+    </Workers>
   );
 }
 

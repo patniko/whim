@@ -29,7 +29,7 @@ export function WorkersView({ list }: { list: List<AgentPage> }) {
   const { client, prompts } = useWhim();
   const [starting, setStarting] = useState(false);
   return (
-    <div className="stack">
+    <Workers list={list} prompts={prompts}>
       {starting ? (
         <WorkerForm draft="worker" placeholder="What should be done?" onCancel={() => setStarting(false)}
           start={async (task, agent) => {
@@ -41,23 +41,23 @@ export function WorkersView({ list }: { list: List<AgentPage> }) {
             return result;
           }} />
       ) : <button onClick={() => setStarting(true)}>New worker</button>}
-      <Workers list={list} prompts={prompts} />
-    </div>
+    </Workers>
   );
 }
 
-/** Workers, after everything they are waiting for. */
-export function Workers({ list, prompts }: { list: List<AgentPage>; prompts: Prompt[] }) {
+/** Workers. What they are waiting for comes first, then the way to start one. */
+export function Workers({ list, prompts, children }: { list: List<AgentPage>; prompts: Prompt[]; children: React.ReactNode }) {
   const titleOf = ({ agentId }: Prompt) => {
     const worker = list.page?.items.find((item) => item.agentId === agentId);
     return worker ? workerTitle(worker) : 'Open worker';
   };
   return (
-    <>
+    <div className="stack">
       {prompts.map((prompt) => <PromptCard key={prompt.requestId} prompt={prompt} workerTitle={titleOf(prompt)} />)}
+      {children}
       <Rows list={list} what="workers" rowId={workerId} render={(worker) => <WorkerCard worker={worker} onChanged={list.refresh} />}
         empty={<Empty title="No workers yet" detail="Start one to get something done for you." />} />
-    </>
+    </div>
   );
 }
 
