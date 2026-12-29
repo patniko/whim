@@ -134,7 +134,7 @@ These agents come with whim. Change them or add your own under **Settings → Ag
 | `@artifact` | Researches a question and gives you a [report](./canvas-artifacts.md) |
 | `@dev` | Changes code, on a branch in a separate Git worktree |
 | `@pr` | Hands the job to the Copilot cloud agent, which opens a pull request on GitHub |
-| `@cloud` | Works in a temporary cloud sandbox instead of on your computer |
+| `@cloud` | Works on a temporary machine at GitHub instead of on your computer, and keeps going while whim is closed |
 | `@secret-agent` | Keeps no history of the conversation |
 | `@sandbox` | Shows how the [sandbox](./sandbox.md) works |
 
@@ -154,12 +154,13 @@ chat, where you can:
 A chat follows new messages until you scroll up, and starts again when you scroll back to the end.
 
 **Remote control** (the phone button) gives you a link and a QR code to follow and steer a worker from GitHub, wherever you
-are. It's off unless you turn it on.
+are. It's off until you turn it on, and off again after whim restarts.
 
 ### Permissions
 
-A worker asks before it runs a command, changes files outside its folder, or does something else that could matter. If whim
-is hidden you get a notification, and can often answer right there.
+A worker asks before it runs a command, changes a file, or does something else that could matter. It reads files and public
+web pages without asking. If whim is hidden you get a notification, and can often answer right there. When you say no, the
+worker stops and waits for you to tell it what to do instead.
 
 - **Yolo mode** (the flame) approves everything for one worker without asking. Use it only for work you'd trust without
   looking.

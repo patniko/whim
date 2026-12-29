@@ -45,13 +45,12 @@ flowchart LR
 `src/shared/ipc-contract.ts` lists every command and event with its types. To add a command:
 
 1. Describe it in `ipc-contract.ts`.
-2. Handle it with `registerIpcHandler` in `src/main/ipc/`.
+2. Handle it with `registerIpcHandler` in `src/main/ipc/`, which checks the types.
 3. Add a method to `src/shared/whim-api.ts`, which the preload script and the browser both use.
-4. Decide in `src/shared/web-access.ts` whether a browser may use it. Nothing is reachable until it's classified, and a test
-   fails for anything that isn't.
+4. Decide in `src/shared/web-access.ts` whether a browser may use it. Nothing compiles until you have.
 
 There is one handler per command, whoever calls it. Errors that a user can act on are returned as `{ error }` in plain words,
-and shown as they are.
+and shown as they are. `notifyAllWindows` sends an event to every window and browser.
 
 **The open workspace.** A command belongs to the workspace that was open when it was called (`workspace-context.ts`). While
 workspaces are switched, commands that need one are refused, and anything still running for the old one can't touch the new
@@ -85,9 +84,11 @@ A space's canvas, its pages, skills and other Markdown files are all *documents*
 
 - **Where it runs.** On this computer, in a cloud sandbox with the same SDK, or as a job for the Copilot cloud agent
   (`cloud-agent.ts`), which is polled until its pull request is there.
+- **How it's set up.** The runtime forgets an agent's sandbox, tools and instructions when it loads a session again. So a new
+  session and one that continues both go through `openSession` in `agents/session-config.ts`.
 - **What it may do.** Every request for permission, question or form goes through `agents/interaction-broker.ts`. It applies
-  the sandbox and yolo mode, shows the request wherever the user is, and takes it back once it's answered anywhere.
-  [Sandbox](./sandbox.md) explains the limits.
+  yolo mode, shows the request wherever the user is, and takes it back once it's answered anywhere. The runtime enforces the
+  [sandbox](./sandbox.md).
 - **What it did.** Events are stored as they arrive, so a chat can be read page by page and continued after a restart.
 
 ### The Copilot runtime
@@ -122,6 +123,8 @@ due, one catch-up run at most, and records each step so that an interrupted run 
 `main.ts` shows the pane first and lets everything else follow, so that no failure there can keep whim from opening.
 `open-workspace.ts` opens, switches and closes workspaces, one at a time. If the new one can't be opened, whim goes back to
 the old one.
+
+whim's pages only run scripts of their own (`page-policy.ts`), since they show text that agents and websites wrote.
 
 Before a window, a workspace or whim closes, `lifecycle.ts` asks every window involved to save. If one can't, nothing closes
 until the user decides. After that each step has a time limit, so quitting always ends.

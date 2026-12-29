@@ -44,8 +44,8 @@ Each entry:
 - Expected: Cloud/remote sync should default to off; user should explicitly opt in.
 - Actual: Remote sync appears to default to on, syncing all sessions to the cloud silently.
 - Repro steps: Fresh/default client install or config, check sync setting default and observe sessions appearing in cloud store.
-- Notes: Privacy-sensitive — user didn't realize this was happening.
-- Status: unprocessed
+- Notes: Privacy-sensitive — user didn't realize this was happening. The Copilot CLI uploads its sessions by default, also when whim opened it. whim now turns that off, and shares a worker only when remote control is on.
+- Status: fixed
 
 ## [2026-09-15] Regression: unpinned canvas stays on top when side panel is pinned
 - Area: canvas windows / side panel window management
