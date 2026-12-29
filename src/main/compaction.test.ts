@@ -12,7 +12,6 @@ import {
   closeDatabase,
   getDatabase,
   createSpace,
-  createCanvasAgent,
   createAgentSession,
   createSubagentRecord,
   createSubagentToolCall,
@@ -25,10 +24,11 @@ import {
   compactOldSegments,
   LOCK_FILENAME,
 } from './compaction';
+import { appendEvent } from './eventlog';
 import { SNAPSHOT_FILENAME, segmentFilename } from './log-store';
 import { INLINE_THRESHOLD } from './subagent-content-store';
 import { removeFolder } from './fixtures/real-workers.mjs';
-import type { CanvasAgent, AgentSession } from '../shared/types';
+import type { AgentSession } from '../shared/types';
 
 let tmpDir: string;
 let dbPath: string;
@@ -170,7 +170,8 @@ describe('compactOldSegments', () => {
   it('extended snapshot payload covers canvas_agents, agent_sessions, subagents, tool calls', () => {
     initDatabase(dbPath, logRoot);
     const space = createSpace({ body: 'Carrier' });
-    const canvasAgent: CanvasAgent = {
+    // Only logs of older versions have these.
+    appendEvent(logRoot, 'canvas_agent.created', {
       id: 'ca-1',
       space_id: space.id,
       selected_text: 'snippet',
@@ -179,8 +180,7 @@ describe('compactOldSegments', () => {
       status: 'completed',
       created_at: '2024-01-01T00:00:00.000Z',
       updated_at: '2024-01-01T00:00:00.000Z',
-    };
-    createCanvasAgent(canvasAgent);
+    });
 
     const session: AgentSession = {
       id: 'as-1',

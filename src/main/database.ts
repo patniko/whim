@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import Database from 'better-sqlite3';
 import { v4 as uuidv4 } from 'uuid';
-import { Space, Attachment, CanvasAgent, AgentSession, AgentChatEvent, CreateSpaceInput, Skill } from '../shared/types';
+import { Space, Attachment, AgentSession, AgentChatEvent, CreateSpaceInput, Skill } from '../shared/types';
 import { appendEvent as appendLogEvent, prepareSegments, replayLog, type AppendReceipt, type ReplayResult } from './eventlog';
 import { repairLog } from './compaction';
 import { createPersistenceSchema } from './persistence-schema';
@@ -68,7 +68,7 @@ function acknowledgeAppliedEvent(): void {
   pendingAppend = undefined;
 }
 
-function requireUpdateTarget(table: 'spaces' | 'canvas_agents' | 'agent_sessions' | 'subagent_records', id: string): void {
+function requireUpdateTarget(table: 'spaces' | 'agent_sessions' | 'subagent_records', id: string): void {
   if (!db.prepare(`SELECT 1 FROM ${table} WHERE id = ?`).get(id)) {
     throw new Error(`Cannot durably update missing ${table} row`);
   }
@@ -655,53 +655,6 @@ export function hasActiveAgentForSpace(spaceId: string): boolean {
      LIMIT 1`
   ).get(spaceId, `__page__${spaceId}/`, `__page__${spaceId}0`);
   return !!row;
-}
-
-// ── Canvas Agents ─────────────────────────────────────────
-
-export function createCanvasAgent(agent: CanvasAgent): void {
-  appendEvent(logRoot, 'canvas_agent.created', {
-    id: agent.id,
-    space_id: agent.space_id,
-    selected_text: agent.selected_text,
-    session_id: agent.session_id,
-    pid: agent.pid,
-    status: agent.status,
-    created_at: agent.created_at,
-    updated_at: agent.updated_at,
-  });
-
-  db.prepare(
-    `INSERT INTO canvas_agents (id, space_id, selected_text, session_id, pid, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(agent.id, agent.space_id, agent.selected_text, agent.session_id, agent.pid, agent.status, agent.created_at, agent.updated_at);
-  acknowledgeAppliedEvent();
-}
-
-export function updateCanvasAgentStatus(id: string, status: 'running' | 'waiting-approval' | 'completed' | 'failed', pid?: number | null): void {
-  // Quick/comment agents own a session but no canvas-agent projection.
-  if (!db.prepare('SELECT 1 FROM canvas_agents WHERE id = ?').get(id) &&
-      db.prepare('SELECT 1 FROM agent_sessions WHERE id = ?').get(id)) return;
-  requireUpdateTarget('canvas_agents', id);
-  const now = new Date().toISOString();
-  appendEvent(logRoot, 'canvas_agent.updated', { id, status, pid: pid ?? null, pid_provided: pid !== undefined, updated_at: now });
-  const updates: any[] = [status, now];
-  let sql = 'UPDATE canvas_agents SET status = ?, updated_at = ?';
-  if (pid !== undefined) {
-    sql += ', pid = ?';
-    updates.push(pid);
-  }
-  sql += ' WHERE id = ?';
-  updates.push(id);
-  db.prepare(sql).run(...updates);
-  acknowledgeAppliedEvent();
-}
-
-export function listAllRunningAgents(): CanvasAgent[] {
-  return db.prepare(
-    `SELECT id, space_id, selected_text, session_id, pid, status, created_at, updated_at
-     FROM canvas_agents WHERE status = 'running'`
-  ).all() as CanvasAgent[];
 }
 
 // ── Agent Sessions (central registry) ─────────────────────

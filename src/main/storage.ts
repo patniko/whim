@@ -283,7 +283,6 @@ export const {
   getSpaceSummary,
   assignSpaceFolder, logSpaceEvent, deleteSpace,
   updateCanvasContent, getLatestSpaceForSkill, hasActiveAgentForSpace,
-  createCanvasAgent, updateCanvasAgentStatus, listAllRunningAgents,
   createAgentSession, updateAgentSessionStatus, updateAgentSessionCcaResult,
   updateAgentSessionYolo, updateAgentSessionModel, getAgentSession, listAgentSessions, updateAgentSessionId,
   deleteAgentSession, appendAgentChatEvent, listAgentChatEvents,

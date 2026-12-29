@@ -35,9 +35,6 @@ import {
   invalidateCanvasMetadata,
   updateCanvasContent,
   logSpaceEvent,
-  createCanvasAgent,
-  updateCanvasAgentStatus,
-  listAllRunningAgents,
   createAgentSession,
   updateAgentSessionStatus,
   updateAgentSessionCcaResult,
@@ -58,7 +55,7 @@ import {
 import { appendEvent } from './eventlog';
 import { readCanvas } from './workspace';
 import { removeFolder } from './fixtures/real-workers.mjs';
-import type { CanvasAgent, AgentSession, Attachment } from '../shared/types';
+import type { AgentSession, Attachment } from '../shared/types';
 
 let testDir: string;
 
@@ -91,21 +88,6 @@ const rowsOf = (table: string) => getDatabase().prepare(`SELECT * FROM ${table} 
 
 function makeIntent(body = 'Test space body') {
   return createSpace({ body });
-}
-
-function makeCanvasAgent(spaceId: string, overrides: Partial<CanvasAgent> = {}): CanvasAgent {
-  const now = new Date().toISOString();
-  return {
-    id: `agent-${Date.now()}`,
-    space_id: spaceId,
-    selected_text: 'some text',
-    session_id: 'sess-1',
-    pid: null,
-    status: 'running',
-    created_at: now,
-    updated_at: now,
-    ...overrides,
-  };
 }
 
 function makeAgentSession(overrides: Partial<AgentSession> = {}): AgentSession {
@@ -383,66 +365,6 @@ describe('database', () => {
       expect(row.canvas_content).toBe('# New canvas content\nBody');
       expect(row.description).toBe('New canvas content');
       expect(result).toEqual({ title: 'New canvas content', titleChanged: true });
-    });
-  });
-
-  // ── Canvas Agents ──────────────────────────────────────
-
-  describe('Canvas Agents', () => {
-    it('creates and lists canvas agents for an space', () => {
-      const space = makeIntent();
-      const agent = makeCanvasAgent(space.id, { id: 'ca-1', session_id: 'sess-100' });
-      createCanvasAgent(agent);
-
-      expect(appendEvent).toHaveBeenCalledWith(
-        expect.any(String),
-        'canvas_agent.created',
-        expect.objectContaining({ id: 'ca-1' }),
-      );
-
-      const agents = rowsOf('canvas_agents');
-      expect(agents).toHaveLength(1);
-      expect(agents[0].id).toBe('ca-1');
-      expect(agents[0].session_id).toBe('sess-100');
-    });
-
-    it('updateCanvasAgentStatus updates status', () => {
-      const space = makeIntent();
-      const agent = makeCanvasAgent(space.id, { id: 'ca-2' });
-      createCanvasAgent(agent);
-
-      updateCanvasAgentStatus('ca-2', 'completed');
-
-      const agents = rowsOf('canvas_agents');
-      expect(agents[0].status).toBe('completed');
-      expect(appendEvent).toHaveBeenCalledWith(
-        expect.any(String),
-        'canvas_agent.updated',
-        expect.objectContaining({ id: 'ca-2', status: 'completed' }),
-      );
-    });
-
-    it('updateCanvasAgentStatus updates pid when provided', () => {
-      const space = makeIntent();
-      const agent = makeCanvasAgent(space.id, { id: 'ca-3' });
-      createCanvasAgent(agent);
-
-      updateCanvasAgentStatus('ca-3', 'running', 12345);
-
-      const agents = rowsOf('canvas_agents');
-      expect(agents[0].pid).toBe(12345);
-    });
-
-    it('listAllRunningAgents returns only running agents', () => {
-      const space = makeIntent();
-      const running = makeCanvasAgent(space.id, { id: 'ca-running', status: 'running' });
-      const completed = makeCanvasAgent(space.id, { id: 'ca-done', status: 'completed' });
-      createCanvasAgent(running);
-      createCanvasAgent(completed);
-
-      const result = listAllRunningAgents();
-      expect(result).toHaveLength(1);
-      expect(result[0].id).toBe('ca-running');
     });
   });
 

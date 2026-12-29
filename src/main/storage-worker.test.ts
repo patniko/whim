@@ -13,7 +13,7 @@ import {
   writeDocument, syncCanvasContent, compactOldSegments,
   listSpaceSummaries, moveSpaceFolder,
   withStorageBarrier, createSubagentRecord, createSubagentToolCall, listSubagentToolCalls,
-  createAgentSession, updateCanvasAgentStatus, updateAgentSessionStatus, getAgentSession,
+  createAgentSession, updateAgentSessionStatus, getAgentSession,
   createSkillDocument, deleteSkillDirectory, describeSkills, readDocument,
   openRuntimeHistory, appendRuntimeHistory, queryRuntimeHistory, listAgentChatEvents,
   saveSkillSchedule,
@@ -209,14 +209,13 @@ describe('sole persistence worker', () => {
       summary: '', working_dir: workspace, source: 'sdk', persona_handle: null,
       quoted_text: null, run_location: 'local', created_at: now, updated_at: now,
     });
-    await updateCanvasAgentStatus('quick', 'completed');
     await updateAgentSessionStatus('quick', 'completed', 'Done');
     appendEvent(path.join(workspace, '.whim', 'events'), 'canvas_agent.updated', {
       id: 'quick', status: 'completed', updated_at: now,
     });
     await applyIncomingChanges();
     expect((await getAgentSession('quick'))?.status).toBe('completed');
-    await expect(updateCanvasAgentStatus('missing', 'failed')).rejects.toThrow('missing');
+    await expect(updateAgentSessionStatus('missing', 'failed')).rejects.toThrow('missing');
   });
 
   it('reconciles unopened and archived canvases after external file edits', { timeout: 60_000 }, async () => {

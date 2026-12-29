@@ -27,17 +27,6 @@ export interface Attachment {
   mimeType?: string;
 }
 
-export interface CanvasAgent {
-  id: string;
-  space_id: string;
-  selected_text: string;
-  session_id: string;
-  pid: number | null;
-  status: 'running' | 'waiting-approval' | 'completed' | 'failed';
-  created_at: string;
-  updated_at: string;
-}
-
 export interface AgentSession {
   id: string;
   session_id: string;

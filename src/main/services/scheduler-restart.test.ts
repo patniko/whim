@@ -25,7 +25,6 @@ vi.mock('../storage', async () => ({
     if (!row) throw new Error(`Missing agent session: ${id}`);
     state.sessions.set(id, { ...row, status, summary, updated_at: new Date().toISOString() });
   },
-  listAllRunningAgents: async () => [],
 }));
 vi.mock('../config', () => ({ getConfigValue: () => state.workspace }));
 vi.mock('../notify', () => ({ notifyAllWindows: vi.fn() }));

@@ -23,13 +23,11 @@ import {
   deleteSpace,
   assignSpaceFolder,
   logSpaceEvent,
-  createCanvasAgent,
-  updateCanvasAgentStatus,
   createAgentSession,
   updateAgentSessionStatus,
   getAgentSession,
 } from './database';
-import type { CanvasAgent, AgentSession } from '../shared/types';
+import type { AgentSession } from '../shared/types';
 
 let testDir: string;
 let dbPath: string;
@@ -48,21 +46,6 @@ function rebuild() {
 }
 
 const rowsOf = (table: string) => getDatabase().prepare(`SELECT * FROM ${table} ORDER BY rowid`).all() as any[];
-
-function makeCanvasAgent(spaceId: string, overrides: Partial<CanvasAgent> = {}): CanvasAgent {
-  const now = new Date().toISOString();
-  return {
-    id: `agent-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    space_id: spaceId,
-    selected_text: 'some selected text',
-    session_id: 'sess-1',
-    pid: null,
-    status: 'running',
-    created_at: now,
-    updated_at: now,
-    ...overrides,
-  };
-}
 
 function makeAgentSession(overrides: Partial<AgentSession> = {}): AgentSession {
   const now = new Date().toISOString();
@@ -194,33 +177,7 @@ describe('Event log ↔ Database integration', () => {
     });
   });
 
-  // ── 5. Canvas agent lifecycle via events ──────────────────
-  describe('canvas agent lifecycle via events', () => {
-    it('canvas agent survives rebuild with correct final status', () => {
-      const space = createSpace({ body: 'Agent test' });
-      const agent = makeCanvasAgent(space.id);
-      createCanvasAgent(agent);
-
-      // Verify pre-rebuild
-      const agentsBefore = rowsOf('canvas_agents');
-      expect(agentsBefore).toHaveLength(1);
-      expect(agentsBefore[0].status).toBe('running');
-
-      // Update status
-      updateCanvasAgentStatus(agent.id, 'completed');
-
-      rebuild();
-
-      const agentsAfter = rowsOf('canvas_agents');
-      expect(agentsAfter).toHaveLength(1);
-      expect(agentsAfter[0].id).toBe(agent.id);
-      expect(agentsAfter[0].status).toBe('completed');
-      expect(agentsAfter[0].space_id).toBe(space.id);
-      expect(agentsAfter[0].selected_text).toBe('some selected text');
-    });
-  });
-
-  // ── 6. Agent session lifecycle via events ─────────────────
+  // ── 5. Agent session lifecycle via events ─────────────────
   describe('agent session lifecycle via events', () => {
     it('agent session state matches after rebuild', () => {
       const space = createSpace({ body: 'Session test' });
@@ -245,7 +202,7 @@ describe('Event log ↔ Database integration', () => {
     });
   });
 
-  // ── 7. Space events survive rebuild ──────────────────────
+  // ── 6. Space events survive rebuild ──────────────────────
   describe('space events survive rebuild', () => {
     it('logSpaceEvent entries are present after rebuild', () => {
       const space = createSpace({ body: 'Event test' });
@@ -278,7 +235,7 @@ describe('Event log ↔ Database integration', () => {
     });
   });
 
-  // ── 8. Folder assignment survives rebuild ─────────────────
+  // ── 7. Folder assignment survives rebuild ─────────────────
   describe('folder assignment survives rebuild', () => {
     it('assigned folder is set after rebuild', () => {
       const space = createSpace({ body: 'Folder test' });
