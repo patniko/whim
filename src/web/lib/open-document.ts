@@ -25,6 +25,7 @@ export class OpenDocument {
   /** Stored text that arrived but hasn't been taken over yet. Only the newest matters. */
   private incoming: { stored: string; seq: number } | null = null;
   private queue: Promise<unknown> = Promise.resolve();
+  private released = false;
 
   static async open(client: Client, id: string, onChange: () => void): Promise<OpenDocument> {
     const { stored, seq } = await read(client, id);
@@ -45,7 +46,7 @@ export class OpenDocument {
   }
 
   get unsaved(): boolean {
-    return this.text !== this.base;
+    return !this.released && this.text !== this.base;
   }
 
   edit(body: string): void {
@@ -95,8 +96,9 @@ export class OpenDocument {
     });
   }
 
-  /** Let go of the document. Anything that isn't stored is dropped. */
+  /** Let go of the document. Anything that isn't stored is dropped, also when a save is under way. */
   release(): void {
+    this.released = true;
     this.client.invoke('canvas:close', this.id, null).catch(() => { /* nothing depends on it */ });
   }
 

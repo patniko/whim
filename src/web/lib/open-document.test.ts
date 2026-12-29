@@ -149,6 +149,20 @@ describe('OpenDocument', () => {
     expect(whim.stored).toBe('new');
   });
 
+  it('stores nothing more once it is released', async () => {
+    const whim = new Whim('old');
+    const { doc } = await open(whim);
+    whim.invokeAt.mockImplementationOnce(async (...args) => {
+      const result = await whim.answer(...args);
+      doc.edit('typed while saving');
+      doc.release();
+      return { result, seq: whim.seq };
+    });
+    doc.edit('sent already');
+    await doc.save();
+    expect(whim.writes).toEqual(['sent already']);
+  });
+
   it('catches up after missed updates', async () => {
     const whim = new Whim('old');
     const { doc } = await open(whim);
