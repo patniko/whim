@@ -2350,7 +2350,7 @@ let historyPanelOpen = false;
 
 async function openHistoryPanel(): Promise<void> {
   const doc = documents.current();
-  if (doc?.target.kind !== 'space') return;
+  if (doc?.target.kind !== 'space' && doc?.target.kind !== 'page') return;
   if (!historyPanelOpen) {
     historyPanelOpen = true;
     closeCanvasChatPane();
@@ -2408,28 +2408,40 @@ function closeHistoryPanel(): void {
   leavePreview();
 }
 
+function versionDate({ date }: CanvasCommit): string {
+  return new Date(date).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+/** What there is to say about a version besides its time. whim's own commit messages are for Git. */
+function versionNote({ message }: CanvasCommit): string {
+  if (message.startsWith('space: restore')) return 'restored from an earlier version';
+  if (message.startsWith('space: merge')) return 'combined with another computer';
+  return message.startsWith('space: ') ? '' : message;
+}
+
 function createHistoryItem(commit: CanvasCommit): HTMLElement {
   const item = document.createElement('div');
   item.className = 'history-item';
   item.dataset.sha = commit.sha;
 
-  item.append(textElement('div', 'history-item-meta', commit.relativeDate), textElement('div', 'history-item-message', commit.message));
-  const files = commit.filesChanged.map(file => file.split('/').pop()).join(', ');
-  if (files) item.append(textElement('div', 'history-item-files', files));
+  const note = versionNote(commit);
+  item.append(
+    textElement('div', 'history-item-date', versionDate(commit)),
+    textElement('div', 'history-item-note', note ? `${commit.relativeDate} · ${note}` : commit.relativeDate),
+  );
 
   const actions = document.createElement('div');
   actions.className = 'history-item-actions';
-  const button = (className: string, label: string, run: (button: HTMLButtonElement) => void): void => {
+  const button = (label: string, run: (button: HTMLButtonElement) => void): void => {
     const control = document.createElement('button');
     control.type = 'button';
-    control.className = className;
     control.textContent = label;
-    control.setAttribute('aria-label', `${label} the version from ${commit.relativeDate}`);
+    control.setAttribute('aria-label', `${label} the version of ${versionDate(commit)}`);
     control.addEventListener('click', (e) => { e.stopPropagation(); run(control); });
     actions.append(control);
   };
-  button('history-view-btn', 'View', () => enterPreview(commit));
-  button('history-restore-btn', 'Restore', control => restoreVersion(commit, control));
+  button('View', () => enterPreview(commit));
+  button('Restore', control => restoreVersion(commit, control));
   item.append(actions);
 
   // Clicking the item itself also triggers preview
@@ -2445,7 +2457,7 @@ function markPreviewedVersion(): void {
 
 function showPreviewing(commit: CanvasCommit | null): void {
   previewing = commit;
-  canvasPreviewLabel.textContent = commit ? `Viewing the version from ${commit.relativeDate}` : '';
+  canvasPreviewLabel.textContent = commit ? `Viewing the version of ${versionDate(commit)}` : '';
   canvasPreviewBanner.classList.toggle('hidden', !commit);
   canvasView.classList.toggle('previewing', !!commit);
   markPreviewedVersion();
@@ -2498,7 +2510,7 @@ function restoreVersion(commit: CanvasCommit, button: HTMLButtonElement): void {
       const restored = await whimAPI.canvasRestore(doc.id, commit.sha);
       if (!restored.success) throw new Error(describeError(restored.error, { fallback }));
       await showCurrentVersion(doc);
-      showStatus(`Restored the version from ${commit.relativeDate}.`);
+      showStatus(`Restored the version of ${versionDate(commit)}.`);
     } finally {
       button.disabled = false;
       canvasRoot.inert = false;
@@ -2508,7 +2520,7 @@ function restoreVersion(commit: CanvasCommit, button: HTMLButtonElement): void {
 
 element('canvas-preview-back').addEventListener('click', leavePreview);
 canvasPreviewRestore.addEventListener('click', () => { if (previewing) restoreVersion(previewing, canvasPreviewRestore); });
-onCanvasAction('canvas-history-btn', ['space'], () => void openHistoryPanel());
+onCanvasAction('canvas-history-btn', ['space', 'page'], () => void openHistoryPanel());
 element('canvas-history-close').addEventListener('click', closeHistoryPanel);
 
 // Refresh history panel when a new auto-commit happens

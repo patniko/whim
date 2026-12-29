@@ -882,18 +882,18 @@ export async function getDocumentHistory(workspaceRoot: string, filePath: string
   try {
     raw = await runGitOutput(workspaceRoot, [
       '-c', 'core.quotepath=off', 'log', `--max-count=${limit}`, '--name-status', '-M100%',
-      `--format=${SEPARATOR}%n%H%n%h%n%s%n%aI%n%ar`,
+      `--format=${SEPARATOR}%n%H%n%s%n%aI%n%ar`,
       '--', ...bothPlaces(workspaceRoot, filePath).map(file => `:(literal)${file}`),
     ]);
   } catch {
     return [];
   }
   return raw.split(`${SEPARATOR}\n`).flatMap(block => {
-    const [sha, shortSha, message, date, relativeDate, ...rest] = block.split('\n');
+    const [sha, message, date, relativeDate, ...rest] = block.split('\n');
     const changes = rest.filter(line => line !== '');
     // Moving to or from the archive isn't a new version.
     if (!changes.length || changes.every(change => change.startsWith('R100'))) return [];
-    return [{ sha, shortSha, message, date, relativeDate, filesChanged: changes.map(change => change.split('\t').pop()!) }];
+    return [{ sha, message, date, relativeDate }];
   });
 }
 

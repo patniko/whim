@@ -89,11 +89,9 @@ export interface AgentListAllItem extends AgentListItem {
 
 export interface CanvasCommit {
   sha: string;
-  shortSha: string;
   message: string;
   date: string;
   relativeDate: string;
-  filesChanged: string[];
 }
 
 export interface GitSyncStatus {

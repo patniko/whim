@@ -185,7 +185,7 @@ function usualAnswers(): Record<string, Answer> {
     'canvas:list-pages': () => ({ pages: [] }),
     'canvas:history': () => ({
       commits: Object.keys(versions).map((sha): CanvasCommit =>
-        ({ sha, shortSha: sha, message: `Save ${sha}`, date: now, relativeDate: `${sha} ago`, filesChanged: ['canvas.md'] })),
+        ({ sha, message: `Save ${sha}`, date: now, relativeDate: `${sha} ago` })),
     }),
     'canvas:preview-version': (_id: string, sha: string) => ({ content: versions[sha] }),
     'canvas:restore': (id: string, sha: string) => {
@@ -428,7 +428,7 @@ describe('version history', () => {
     await openSpace('plan');
     await click('#canvas-history-btn');
   });
-  const version = (sha: string, action: string) => click(`.history-item[data-sha="${sha}"] .history-${action}-btn`);
+  const version = (sha: string, action: string) => click(`.history-item[data-sha="${sha}"] button:nth-of-type(${action === 'view' ? 1 : 2})`);
 
   it('shows an earlier version without ever saving it', async () => {
     await version('monday', 'view');

@@ -191,7 +191,7 @@ async function open(dir: string): Promise<void> {
     await withWorkspaceContext(() => initDatabase(getDbPath(dir), getLogRoot(dir)));
     opened = dir;
     // Without Git there is no history, but everything else works.
-    if (isNew) void startHistory(dir);
+    if (isNew) void withWorkspaceContext(() => startHistory(dir));
   } catch (error) {
     await closeDatabase().catch(() => {}); // The first error says why.
     throw error;
