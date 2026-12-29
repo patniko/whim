@@ -9,7 +9,7 @@ if (!appPath) {
 const { CopilotClient, RuntimeConnection } = require(require.resolve('@microsoft/copilot-sdk', { paths: [appPath] }));
 const { getBundledSdkRuntimePaths } = require(path.join(appPath, 'dist/main/copilot-runtime-path'));
 const { startRuntimeClient } = require(path.join(appPath, 'dist/main/sdk-runtime-start'));
-const { InMemoryFsProvider } = require(path.join(appPath, 'dist/main/agents/in-memory-fs-provider'));
+const { EPHEMERAL_STATE_PATH, createEphemeralSessionFs } = require(path.join(appPath, 'dist/main/agents/ephemeral-session-fs'));
 const runtime = getBundledSdkRuntimePaths(appPath);
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'whim-sdk-smoke-'));
 
@@ -64,7 +64,13 @@ async function main() {
       const ephemeral = new CopilotClient({
         ...options,
         runtime: RuntimeConnection.forInProcess({ baseDirectory: path.join(directory, `${iteration}-ephemeral`) }),
-        sessionFs: { initialCwd: '/', sessionStatePath: '/.session-state', conventions: 'posix' },
+        // The same as startEphemeralClient() in src/main/ai.ts.
+        sessionFs: {
+          initialCwd: path.resolve('/'),
+          sessionStatePath: EPHEMERAL_STATE_PATH,
+          conventions: process.platform === 'win32' ? 'windows' : 'posix',
+          capabilities: { binary: true },
+        },
       });
       try {
         await startRuntimeClient(client, runtime.executable);
@@ -74,8 +80,8 @@ async function main() {
         await client.ping('whim-package-smoke');
         const session = await ephemeral.createSession({
           ...offlineSession,
-          workingDirectory: '/',
-          state: { createSessionFsProvider: () => new InMemoryFsProvider() },
+          workingDirectory: path.resolve('/'),
+          state: { createSessionFsProvider: () => createEphemeralSessionFs() },
         });
         await session.disconnect();
         const ephemeralErrors = await ephemeral.stop();
