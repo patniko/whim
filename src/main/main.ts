@@ -4,7 +4,7 @@ import './app-paths';
 import { app, BrowserWindow, dialog, globalShortcut, session, protocol, net, powerMonitor, systemPreferences } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
-import { loadConfig, getConfigValue, setConfigValue, getResolvedHotkeys } from './config';
+import { loadConfig, getConfigValue, setConfigValue, getResolvedHotkeys, takeDamagedConfigCopy } from './config';
 import { initDatabase, closeDatabase, mergeSessionIds, syncCanvasContent, initWorkspace, withWorkspaceContext, getStorageReadiness } from './storage';
 import { startStorageMaintenance, stopStorageMaintenance } from './storage-maintenance';
 import { getDbPath, getLogRoot, drainGitOperations, commitNow } from './workspace';
@@ -160,6 +160,14 @@ app.whenReady().then(async () => {
   // Load local config and initialize workspace if configured
   const config = loadConfig();
   const workspace = config.workspace;
+  const damagedConfig = takeDamagedConfigCopy();
+  if (damagedConfig) {
+    void dialog.showMessageBox({
+      type: 'warning',
+      message: 'whim could not read its settings',
+      detail: `The settings file was damaged, so whim started with defaults. Your notes are not affected.\n\nThe damaged file was kept at:\n${damagedConfig}`,
+    }).catch(error => console.error('[main] Could not show the settings warning:', error));
+  }
 
   if (workspace && !fs.existsSync(workspace)) {
     // Workspace path configured but directory missing — clear it

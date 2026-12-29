@@ -1,5 +1,5 @@
+import type { IpcMainInvokeEvent } from 'electron';
 import { registerIpcHandler } from './registry';
-import { globalShortcut } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
 import { setAIModel, listAvailableModels, listModelsDetailed, previewSandboxConfig } from '../ai';
@@ -7,7 +7,7 @@ import { getCopilotAuthState, signInToGitHub, cancelGitHubSignIn, signOutOfGitHu
 // `normalizeWebRemoteBindAddresses` and `listWebRemoteInterfaces` no longer
 // live in config: bind selections are durable intent resolved at bind time,
 // so both moved to ../web/interfaces (imported below).
-import { getConfigValue, setConfigValue, getConfig, getResolvedHotkeys, DEFAULT_PERSONAS, DEFAULT_HOTKEYS, HOTKEY_LABELS, rotateWebRemoteToken, normalizeWebRemotePort, type AgentPersona, type HotkeyConfig } from '../config';
+import { assertConfigSaved, getConfigValue, setConfigValue, getResolvedHotkeys, DEFAULT_PERSONAS, DEFAULT_HOTKEYS, rotateWebRemoteToken, normalizeWebRemotePort, type AgentPersona, type HotkeyConfig } from '../config';
 import { listDiscoveredMcpServers } from '../mcp';
 import { validateMcpServers, validateCliTools, validateSandboxPolicy } from '../validators';
 import { onAutoHideSidePaneChanged, broadcastHotkeysChanged } from '../window-manager';
@@ -21,11 +21,20 @@ import { listInstalledFonts } from '../services/fonts';
 
 const HANDLE_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
+/** An explicit edit must not report success when it never reached disk. */
+function persisted<A extends unknown[], R>(handler: (event: IpcMainInvokeEvent, ...args: A) => R | Promise<R>) {
+  return async (event: IpcMainInvokeEvent, ...args: A): Promise<R> => {
+    const result = await handler(event, ...args);
+    assertConfigSaved();
+    return result;
+  };
+}
+
 export function registerSettingsHandlers(): void {
   registerIpcHandler('settings:get', (_event, key: string) => readSetting(key));
   registerIpcHandler('fonts:list', () => listInstalledFonts());
 
-  registerIpcHandler('settings:set', async (_event, key: string, value: string) => {
+  registerIpcHandler('settings:set', persisted(async (_event, key: string, value: string) => {
     if (key === 'theme') {
       setConfigValue('theme', value as 'light' | 'dark' | 'system');
     } else if (key === 'font') {
@@ -58,7 +67,7 @@ export function registerSettingsHandlers(): void {
     } else if (key === 'onboarding_tips_seen') {
       setConfigValue('onboardingTipsSeen', value === 'true' || value === '1');
     }
-  });
+  }));
 
   registerIpcHandler('web-remote:get-state', async () => {
     return getWebRemoteState();
@@ -69,7 +78,7 @@ export function registerSettingsHandlers(): void {
     return syncWebRemoteServer();
   });
 
-  registerIpcHandler('web-remote:set-config', async (_event, next: unknown) => {
+  registerIpcHandler('web-remote:set-config', persisted(async (_event, next: unknown) => {
     if (!next || typeof next !== 'object' || Array.isArray(next)) {
       return { error: 'invalid payload' };
     }
@@ -130,7 +139,7 @@ export function registerSettingsHandlers(): void {
     }
 
     return restartWebRemoteServer();
-  });
+  }));
 
   registerIpcHandler('web-remote:regenerate-token', async () => {
     rotateWebRemoteToken();
@@ -269,7 +278,7 @@ export function registerSettingsHandlers(): void {
     return personas;
   });
 
-  registerIpcHandler('personas:save', (_event, personas: unknown) => {
+  registerIpcHandler('personas:save', persisted((_event, personas: unknown) => {
     if (!Array.isArray(personas)) return { error: 'invalid payload' };
 
     const seen = new Set<string>();
@@ -336,7 +345,7 @@ export function registerSettingsHandlers(): void {
 
     setConfigValue('personas', validated);
     return { ok: true };
-  });
+  }));
 
   // ── MCP Servers ──────────────────────────────────────────
   registerIpcHandler('mcp:list-discovered', () => {
@@ -347,36 +356,36 @@ export function registerSettingsHandlers(): void {
     return getConfigValue('mcpServers') || [];
   });
 
-  registerIpcHandler('mcp:save-custom', (_event, servers: unknown) => {
+  registerIpcHandler('mcp:save-custom', persisted((_event, servers: unknown) => {
     const result = validateMcpServers(servers);
     if ('error' in result) return result;
     setConfigValue('mcpServers', result);
     return { ok: true };
-  });
+  }));
 
   // ── CLI Tool Definitions ─────────────────────────────────
   registerIpcHandler('cli-tools:list', () => {
     return getConfigValue('cliTools') || [];
   });
 
-  registerIpcHandler('cli-tools:save', (_event, tools: unknown) => {
+  registerIpcHandler('cli-tools:save', persisted((_event, tools: unknown) => {
     const result = validateCliTools(tools);
     if ('error' in result) return result;
     setConfigValue('cliTools', result);
     return { ok: true };
-  });
+  }));
 
   // ── Sandbox default policy ───────────────────────────────
   registerIpcHandler('sandbox:get-default', () => {
     return getConfigValue('sandboxDefaultPolicy');
   });
 
-  registerIpcHandler('sandbox:save-default', (_event, policy: unknown) => {
+  registerIpcHandler('sandbox:save-default', persisted((_event, policy: unknown) => {
     const validated = validateSandboxPolicy(policy);
     if (!validated) return { error: 'invalid payload' };
     setConfigValue('sandboxDefaultPolicy', validated);
     return { ok: true, policy: validated };
-  });
+  }));
 
   // Materializes the runtime-format config.json the same way buildSandboxConfigs
   // does at agent launch, writes it to a stable preview file under userData,
@@ -416,7 +425,7 @@ export function registerSettingsHandlers(): void {
     return { accelerator, registered: isToggleShortcutRegistered() as boolean };
   });
 
-  registerIpcHandler('hotkeys:set', (_event, key: string, accelerator: string) => {
+  registerIpcHandler('hotkeys:set', persisted((_event, key: string, accelerator: string) => {
     if (!(key in DEFAULT_HOTKEYS)) {
       return { error: `Unknown hotkey: ${key}` };
     }
@@ -470,9 +479,9 @@ export function registerSettingsHandlers(): void {
 
     broadcastHotkeysChanged();
     return { ok: true as const };
-  });
+  }));
 
-  registerIpcHandler('hotkeys:reset', (_event, key?: string) => {
+  registerIpcHandler('hotkeys:reset', persisted((_event, key?: string) => {
     if (key && !(key in DEFAULT_HOTKEYS)) {
       return { error: `Unknown hotkey: ${key}` };
     }
@@ -496,5 +505,5 @@ export function registerSettingsHandlers(): void {
 
     broadcastHotkeysChanged();
     return { ok: true as const, hotkeys: getResolvedHotkeys() };
-  });
+  }));
 }

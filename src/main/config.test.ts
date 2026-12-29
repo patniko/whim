@@ -9,7 +9,7 @@ vi.mock('electron', () => ({
   },
 }));
 
-import { loadConfig, getConfig, getConfigValue, setConfigValue, getSessionId, setSessionId, removeSession, saveConfig, DEFAULT_WEB_REMOTE_PORT, DEFAULT_HOTKEYS, getProfiles, getActiveProfile, getActiveProfileId, getProfileById, upsertProfileForPath, updateProfile, removeProfileById, setActiveProfile, getNextProfile, generateProfileId, getExportDestinations, setExportDestinations, validateExportDestinations, getExportDestinationById, generateExportDestinationId } from './config';
+import { loadConfig, getConfig, getConfigValue, setConfigValue, getSessionId, setSessionId, removeSession, saveConfig, assertConfigSaved, takeDamagedConfigCopy, DEFAULT_WEB_REMOTE_PORT, DEFAULT_HOTKEYS, getProfiles, getActiveProfile, getActiveProfileId, getProfileById, upsertProfileForPath, updateProfile, removeProfileById, setActiveProfile, getNextProfile, generateProfileId, getExportDestinations, setExportDestinations, validateExportDestinations, getExportDestinationById, generateExportDestinationId } from './config';
 
 const CONFIG_PATH = path.join('/tmp/space-test-config', 'config.json');
 
@@ -117,10 +117,16 @@ describe('config', () => {
       expect(JSON.parse(saved).theme).toBe('dark');
     });
 
-    it('handles malformed JSON gracefully', () => {
-      fs.writeFileSync(CONFIG_PATH, 'not json');
-      const config = loadConfig();
-      expect(config.theme).toBe('system');      expect(config.cliTools).toEqual([]);
+    it('keeps a copy of an unreadable config before defaults replace it', () => {
+      const truncated = '{"personas":[{"id":"mine","handle":"mi';
+      fs.writeFileSync(CONFIG_PATH, truncated);
+      expect(loadConfig().theme).toBe('system');
+      const copy = takeDamagedConfigCopy();
+      expect(copy).not.toBeNull();
+      expect(fs.readFileSync(copy!, 'utf-8')).toBe(truncated);
+      expect(JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8')).theme).toBe('system');
+      expect(takeDamagedConfigCopy()).toBeNull();
+      fs.unlinkSync(copy!);
     });
   });
 
@@ -212,10 +218,14 @@ describe('config', () => {
         '[config] Failed to save config:',
         expect.any(Error),
       );
+      expect(() => assertConfigSaved()).toThrow('Settings could not be saved');
 
       consoleSpy.mockRestore();
       // Recreate directory for afterEach cleanup
       fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
+      saveConfig();
+      expect(() => assertConfigSaved()).not.toThrow();
+      expect(fs.readdirSync(path.dirname(CONFIG_PATH)).filter(name => name.endsWith('.tmp'))).toEqual([]);
     });
   });
 

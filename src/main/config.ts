@@ -2,6 +2,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { randomBytes } from 'crypto';
 import { app } from 'electron';
+import { writeFileAtomic } from './atomic-file';
 import { DEFAULT_SANDBOX_POLICY, type SandboxPolicy } from '../shared/ipc-contract';
 import type { ExportFormat, ExportDestination } from '../shared/types';
 import { normalizeFontChoice, type FontChoice } from '../shared/fonts';
@@ -386,6 +387,10 @@ const DEFAULT_CONFIG: AppConfig = {
 
 let config: AppConfig = { ...DEFAULT_CONFIG };
 
+/** Where an unreadable config.json was set aside during the last load, if it was. */
+let damagedConfigCopy: string | null = null;
+let saveError: Error | null = null;
+
 export function generateWebRemoteToken(): string {
   return randomBytes(18).toString('base64url');
 }
@@ -466,6 +471,9 @@ export function loadConfig(): AppConfig {
   } catch (err) {
     console.error('[config] Failed to load config:', err);
     config = { ...DEFAULT_CONFIG };
+    // Defaults are saved below, which would otherwise destroy the only copy of
+    // the user's personas, profiles and hotkeys.
+    damagedConfigCopy = setAsideDamagedConfig();
   }
   config.webRemotePort = normalizeWebRemotePort(config.webRemotePort);
   // Validate shape only. An interface that is currently down is *pending*, not
@@ -521,12 +529,42 @@ function migrateProfiles(preserveInactiveProfileState: boolean): void {
   }
 }
 
+function setAsideDamagedConfig(): string | null {
+  const copy = `${CONFIG_PATH.replace(/\.json$/, '')}.damaged-${Date.now()}.json`;
+  try {
+    fs.copyFileSync(CONFIG_PATH, copy);
+    return copy;
+  } catch (err) {
+    console.error('[config] Could not keep a copy of the damaged config:', err);
+    return null;
+  }
+}
+
+/** Path of the unreadable settings file kept from this launch, for telling the user once. */
+export function takeDamagedConfigCopy(): string | null {
+  const copy = damagedConfigCopy;
+  damagedConfigCopy = null;
+  return copy;
+}
+
+/**
+ * Background callers (window moves, device timestamps) must not crash over a
+ * failed save, so this records the failure instead of throwing. Handlers for
+ * an explicit user edit follow up with `assertConfigSaved()`.
+ */
 export function saveConfig(): void {
   try {
-    fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2), 'utf-8');
+    writeFileAtomic(CONFIG_PATH, JSON.stringify(config, null, 2));
+    saveError = null;
   } catch (err) {
     console.error('[config] Failed to save config:', err);
+    saveError = err instanceof Error ? err : new Error(String(err));
   }
+}
+
+/** Throws when the most recent save did not reach disk. */
+export function assertConfigSaved(): void {
+  if (saveError) throw new Error(`Settings could not be saved: ${saveError.message}`);
 }
 
 export function getConfig(): AppConfig {
