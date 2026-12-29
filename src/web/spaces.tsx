@@ -72,7 +72,7 @@ function SpaceRow({ space, workers, onChanged }: { space: SpaceSummary; workers:
           <span className="title">{title}</span>
           <span className="meta">
             {space.client && <span>{space.client}</span>}
-            {due && <span className={due.overdue ? 'overdue' : ''}>Due {due.label}</span>}
+            {due && (due.overdue ? <span className="overdue">{due.label}</span> : <span>due {due.label}</span>)}
             {space.recurrence && <span title="Repeats">↻</span>}
             {running > 0 && <span className="ok">{running} working</span>}
             {waiting > 0 && <span className="attention">needs you</span>}

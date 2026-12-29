@@ -236,7 +236,8 @@ fieldset { padding: 4px 12px; border: 1px solid var(--line-strong); border-radiu
 .actions.end button { flex: none; }
 .card { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); }
 button.card.plain { padding: 12px 14px; border: 1px solid var(--line); background: var(--surface); }
-[role='listitem'] { padding-bottom: 4px; }
+.chat [role='listitem'] { padding-bottom: 4px; }
+.rows { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
 
 .title, .summary { display: block; font-weight: 550; }
 .summary { display: -webkit-box; overflow: hidden; margin-top: 2px; color: var(--muted); font-size: 0.88rem; font-weight: 400; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
@@ -292,8 +293,12 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
 .app { max-width: 720px; margin: 0 auto; padding: 0 var(--side) max(24px, env(safe-area-inset-bottom)); }
 .top { position: sticky; top: 0; z-index: 1; margin-bottom: 12px; padding-top: max(8px, env(safe-area-inset-top)); background: var(--bg); }
 .topbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-.topbar-actions { display: flex; gap: 8px; margin-left: auto; }
-.git { display: flex; align-items: center; gap: 8px; }
+.git { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.git .hint { overflow: hidden; max-width: 6.5em; text-overflow: ellipsis; white-space: nowrap; }
+.more { margin-left: auto; }
+.menu { flex-direction: column; gap: 8px; min-width: 200px; color: var(--text); }
+/* Browsers that don't know menus show it as a part of the page. */
+.menu:popover-open { position: fixed; inset: max(60px, calc(env(safe-area-inset-top) + 60px)) var(--side) auto auto; display: flex; margin: 0; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.3); }
 .tabs { display: flex; border-bottom: 1px solid var(--line); }
 .tabs button { flex: 1; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--muted); }
 .tabs button.active { border-color: var(--accent); color: var(--accent); }

@@ -1,6 +1,5 @@
 import React, { createContext, useContext, useEffect, useRef } from 'react';
 import type { WebRemoteEvent } from '../main/web/event-hub';
-import { VirtualRows } from '../renderer/views/VirtualRows';
 import type { AgentPersona } from '../shared/ipc-contract';
 import type { Page } from '../shared/paging';
 import type { WebRemoteClient } from './lib/client';
@@ -69,12 +68,13 @@ export function Rows<T>({ list, what, empty, rowId, render }: {
   render: (row: T) => React.ReactNode;
 }) {
   const { page, failed, refresh, more } = list;
+  const rows = page?.items ?? [];
   return (
     <>
       {failed && <LoadError message={`Could not load ${what}.`} retry={refresh} />}
       {!page && !failed && <p className="empty">Loading…</p>}
-      {page?.items.length === 0 && empty}
-      {page && page.items.length > 0 && <VirtualRows rows={page.items} rowId={rowId} total={page.total} render={render} />}
+      {page && rows.length === 0 && empty}
+      {rows.length > 0 && <ul className="rows">{rows.map((row) => <li key={rowId(row)}>{render(row)}</li>)}</ul>}
       {page?.nextCursor && <button onClick={more}>Show more</button>}
     </>
   );

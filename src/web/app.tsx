@@ -308,7 +308,8 @@ function Topbar({ git, onSignedOut, onSynced }: {
             onClick={() => void sync('Could not push.', 'workspace:git-push')}>Push {git.ahead}</button>}
         </div>
       )}
-      <div className="topbar-actions">
+      <button className="icon-btn more" popoverTarget="more" aria-label="More">⋯</button>
+      <div className="card menu" id="more" popover="auto" onClick={(event) => event.currentTarget.hidePopover?.()}>
         {alerts !== 'on' && <button onClick={() => void turnOnAlerts().then((reason) => {
           setAlerts(alertState());
           if (reason) notify(reason);
