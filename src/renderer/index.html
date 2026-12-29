@@ -14,7 +14,7 @@
         <div class="tour-header">
           <span class="tour-icon"><img src="copilot.png" width="40" height="40" alt="whim"></span>
           <h1>Quick start</h1>
-          <p class="tour-subtitle">whim is a side pane that hides until you need it. Two things to learn first — it takes about 20 seconds.</p>
+          <p class="tour-subtitle">whim is a side pane that hides until you need it. Two things to learn first. It takes about 20 seconds.</p>
           <div class="tour-progress" id="tour-progress" role="progressbar" aria-valuemin="1" aria-valuemax="2" aria-valuenow="1" aria-label="Quick start progress">
             <span class="tour-dot active" data-tour-dot="hotkey"></span>
             <span class="tour-dot" data-tour-dot="tray"></span>
@@ -28,7 +28,7 @@
           <p class="tour-step-text">One shortcut slides whim in from the edge of your screen — and slides it away again. It works from any app.</p>
 
           <div class="tour-keycap-row">
-            <button type="button" id="tour-hotkey-chip" class="tour-keycap" title="Click to record a different shortcut" aria-label="Toggle whim shortcut — click to change">…</button>
+            <button type="button" id="tour-hotkey-chip" class="tour-keycap" title="Click to record a different shortcut" aria-label="Shortcut that shows and hides whim. Press to change it">…</button>
             <button type="button" id="tour-hotkey-reset" class="tour-link-btn hidden">Reset to default</button>
           </div>
           <div class="tour-hint" id="tour-hotkey-hint">Prefer a different combo? Click the shortcut above and press the keys you want.</div>
@@ -99,7 +99,7 @@
         <div class="welcome-header">
           <span class="welcome-icon"><img src="copilot.png" width="48" height="48" alt="whim"></span>
           <h1>Welcome to whim</h1>
-          <p class="welcome-subtitle">Capture ideas, launch agents, and get things done.</p>
+          <p class="welcome-subtitle">Capture ideas, put agents to work, and get things done.</p>
         </div>
 
         <div class="welcome-steps">
@@ -108,7 +108,7 @@
             <div class="step-number">1</div>
             <div class="step-body">
               <div class="step-label">Select a workspace</div>
-              <div class="step-hint" id="welcome-workspace-hint">A folder where your spaces, skills, and agent data will live.</div>
+              <div class="step-hint" id="welcome-workspace-hint">A folder where your spaces, skills and workers’ files will live.</div>
               <div class="step-action">
                 <button id="welcome-workspace-btn" class="welcome-btn">Choose folder…</button>
               </div>
@@ -124,7 +124,7 @@
               <div id="welcome-signin-status" class="step-hint">Checking…</div>
               <div id="welcome-signin-code" class="github-device-code hidden">
                 <code id="welcome-signin-code-value"></code>
-                <button id="welcome-signin-code-copy" class="welcome-btn welcome-btn-small">Copy code and open GitHub</button>
+                <button id="welcome-signin-code-copy" class="welcome-btn welcome-btn-small">Copy code &amp; open GitHub</button>
               </div>
               <div class="step-action">
                 <button id="welcome-signin-btn" class="welcome-btn hidden">Sign in with GitHub</button>
@@ -151,21 +151,23 @@
           </div>
         </div>
 
-        <button id="welcome-start-btn" class="welcome-start-btn" disabled>Get Started</button>
+        <button id="welcome-start-btn" class="welcome-start-btn" disabled>Get started</button>
       </div>
     </div>
 
     <!-- Main view -->
     <div id="main-view">
       <header>
-        <h1 id="brand-logo" class="brand-logo">
-          <span class="profile-mark hidden" aria-hidden="true"></span>
-          <span class="brand-word">whim</span>
+        <h1>
+          <button type="button" id="brand-logo" class="brand-logo" disabled>
+            <span class="profile-mark hidden" aria-hidden="true"></span>
+            <span class="brand-word">whim</span>
+          </button>
         </h1>
         <div class="header-actions">
-          <button id="pin-btn" class="header-icon-btn" title="Pin window (keep visible)" aria-label="Pin window" aria-pressed="false">📌</button>
-          <button id="remote-btn" class="header-icon-btn" title="Enable remote control" aria-label="Remote control">📱</button>
-          <button id="help-btn" class="header-icon-btn" title="Help & keyboard shortcuts (?)" aria-label="Help and keyboard shortcuts">?</button>
+          <button id="pin-btn" class="header-icon-btn" title="Keep the pane open" aria-label="Keep the pane open" aria-pressed="false">📌</button>
+          <button id="remote-btn" class="header-icon-btn" title="Turn on remote control" aria-label="Remote control" aria-pressed="false">📱</button>
+          <button id="help-btn" class="header-icon-btn" title="Help and keyboard shortcuts (?)" aria-label="Help and keyboard shortcuts">?</button>
           <button id="settings-btn" class="header-icon-btn" title="Settings" aria-label="Settings">⚙</button>
         </div>
       </header>
@@ -173,59 +175,49 @@
       <div id="filter-bar" class="filter-bar" role="tablist" aria-label="Views">
         <button class="filter-btn workspace-tab active" data-filter="open" role="tab" aria-selected="true" title="Spaces"><span class="workspace-tab-dot hidden" aria-hidden="true"></span><span id="workspace-tab-name" class="workspace-tab-name">Spaces</span><span id="space-count" class="space-count-badge">0</span></button>
         <button class="filter-btn filter-btn-icon" data-filter="skills" role="tab" aria-selected="false" title="Skills" aria-label="Skills"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M9.504.43a1.516 1.516 0 0 1 2.437 1.713L10.415 5.5h2.123c1.57 0 2.346 1.909 1.22 3.004l-7.34 7.142a1.249 1.249 0 0 1-.871.354h-.302a1.25 1.25 0 0 1-1.157-1.723L5.633 10.5H3.462c-1.57 0-2.346-1.909-1.22-3.004L9.503.429Zm1.047 1.074L3.286 8.571A.25.25 0 0 0 3.462 9H6.75a.75.75 0 0 1 .694 1.034l-1.713 4.188 6.982-6.793A.25.25 0 0 0 12.538 7H9.25a.75.75 0 0 1-.683-1.06l2.008-4.418.003-.006a.036.036 0 0 0-.004-.009l-.006-.006-.008-.001c-.003 0-.006.002-.009.004Z"/></svg></button>
-        <button class="filter-btn filter-btn-icon" data-filter="agents" role="tab" aria-selected="false" title="Workers" aria-label="Workers"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M7.998 15.035c-4.562 0-7.873-2.914-7.998-3.749V9.338c.085-.628.677-1.686 1.588-2.065.013-.07.024-.143.036-.218.029-.183.06-.384.126-.612-.201-.508-.254-1.084-.254-1.656 0-.87.128-1.769.693-2.484.579-.733 1.494-1.124 2.724-1.261 1.206-.134 2.262.034 2.944.765.05.053.096.108.139.165.044-.057.094-.112.143-.165.682-.731 1.738-.899 2.944-.765 1.23.137 2.145.528 2.724 1.261.566.715.693 1.614.693 2.484 0 .572-.053 1.148-.254 1.656.066.228.098.429.126.612.012.076.024.148.037.218.924.385 1.522 1.471 1.591 2.095v1.872c0 .766-3.351 3.795-8.002 3.795Zm0-1.485c2.28 0 4.584-1.11 5.002-1.433V7.862l-.023-.116c-.49.21-1.075.291-1.727.291-1.146 0-2.059-.327-2.71-.991A3.222 3.222 0 0 1 8 6.303a3.24 3.24 0 0 1-.544.743c-.65.664-1.563.991-2.71.991-.652 0-1.236-.081-1.727-.291l-.023.116v4.255c.419.323 2.722 1.433 5.002 1.433ZM6.762 2.83c-.193-.206-.637-.413-1.682-.297-1.019.113-1.479.404-1.713.7-.247.312-.369.789-.369 1.554 0 .793.129 1.171.308 1.371.162.181.519.379 1.442.379.853 0 1.339-.235 1.638-.54.315-.322.527-.827.617-1.553.117-.935-.037-1.395-.241-1.614Zm4.155-.297c-1.044-.116-1.488.091-1.681.297-.204.219-.359.679-.242 1.614.091.726.303 1.231.618 1.553.299.305.784.54 1.638.54.922 0 1.28-.198 1.442-.379.179-.2.308-.578.308-1.371 0-.765-.123-1.242-.37-1.554-.233-.296-.693-.587-1.713-.7Z"/><path d="M6.25 9.037a.75.75 0 0 1 .75.75v1.501a.75.75 0 0 1-1.5 0V9.787a.75.75 0 0 1 .75-.75Zm4.25.75v1.501a.75.75 0 0 1-1.5 0V9.787a.75.75 0 0 1 1.5 0Z"/></svg><span id="workers-badge" class="workers-badge hidden"></span></button>
+        <button class="filter-btn filter-btn-icon" data-filter="agents" role="tab" aria-selected="false" title="Workers" aria-label="Workers"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M7.998 15.035c-4.562 0-7.873-2.914-7.998-3.749V9.338c.085-.628.677-1.686 1.588-2.065.013-.07.024-.143.036-.218.029-.183.06-.384.126-.612-.201-.508-.254-1.084-.254-1.656 0-.87.128-1.769.693-2.484.579-.733 1.494-1.124 2.724-1.261 1.206-.134 2.262.034 2.944.765.05.053.096.108.139.165.044-.057.094-.112.143-.165.682-.731 1.738-.899 2.944-.765 1.23.137 2.145.528 2.724 1.261.566.715.693 1.614.693 2.484 0 .572-.053 1.148-.254 1.656.066.228.098.429.126.612.012.076.024.148.037.218.924.385 1.522 1.471 1.591 2.095v1.872c0 .766-3.351 3.795-8.002 3.795Zm0-1.485c2.28 0 4.584-1.11 5.002-1.433V7.862l-.023-.116c-.49.21-1.075.291-1.727.291-1.146 0-2.059-.327-2.71-.991A3.222 3.222 0 0 1 8 6.303a3.24 3.24 0 0 1-.544.743c-.65.664-1.563.991-2.71.991-.652 0-1.236-.081-1.727-.291l-.023.116v4.255c.419.323 2.722 1.433 5.002 1.433ZM6.762 2.83c-.193-.206-.637-.413-1.682-.297-1.019.113-1.479.404-1.713.7-.247.312-.369.789-.369 1.554 0 .793.129 1.171.308 1.371.162.181.519.379 1.442.379.853 0 1.339-.235 1.638-.54.315-.322.527-.827.617-1.553.117-.935-.037-1.395-.241-1.614Zm4.155-.297c-1.044-.116-1.488.091-1.681.297-.204.219-.359.679-.242 1.614.091.726.303 1.231.618 1.553.299.305.784.54 1.638.54.922 0 1.28-.198 1.442-.379.179-.2.308-.578.308-1.371 0-.765-.123-1.242-.37-1.554-.233-.296-.693-.587-1.713-.7Z"/><path d="M6.25 9.037a.75.75 0 0 1 .75.75v1.501a.75.75 0 0 1-1.5 0V9.787a.75.75 0 0 1 .75-.75Zm4.25.75v1.501a.75.75 0 0 1-1.5 0V9.787a.75.75 0 0 1 1.5 0Z"/></svg><span id="workers-badge" class="workers-badge hidden" aria-hidden="true"></span></button>
         <button class="filter-btn filter-btn-icon" data-filter="closed" role="tab" aria-selected="false" title="Activity" aria-label="Activity"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.75 0a.75.75 0 0 1 .75.75V2h5V.75a.75.75 0 0 1 1.5 0V2h1.25c.966 0 1.75.784 1.75 1.75v10.5A1.75 1.75 0 0 1 13.25 16H2.75A1.75 1.75 0 0 1 1 14.25V3.75C1 2.784 1.784 2 2.75 2H4V.75A.75.75 0 0 1 4.75 0ZM2.5 7.5v6.75c0 .138.112.25.25.25h10.5a.25.25 0 0 0 .25-.25V7.5Zm10.75-4H2.75a.25.25 0 0 0-.25.25V6h11V3.75a.25.25 0 0 0-.25-.25Z"/></svg></button>
       </div>
 
-      <div id="focus-banner" class="focus-banner hidden">
-        <div class="focus-label">🎯 FOCUSED</div>
-        <div class="focus-content">
-          <div id="focus-desc" class="focus-desc"></div>
-          <div id="focus-meta" class="focus-meta"></div>
-        </div>
-        <button id="focus-done" class="focus-action" title="Complete" aria-label="Complete focused space">✓</button>
-        <button id="focus-clear" class="focus-action" title="Unfocus" aria-label="Clear focus">✕</button>
-      </div>
+      <span id="workers-status" class="chat-sr-only" role="status"></span>
+      <div id="focus-banner"></div>
 
       <form id="capture-form">
         <div class="input-wrapper">
           <textarea
             id="description-input"
             placeholder="What needs to get done?"
+            aria-label="What needs to get done?"
+            aria-controls="persona-mention-dropdown"
             autocomplete="off"
             autofocus
             rows="1"
           ></textarea>
-          <div id="persona-mention-dropdown" class="mention-dropdown hidden" role="listbox"></div>
+          <div id="persona-mention-dropdown" class="mention-dropdown hidden" role="listbox" aria-label="Agents and skills"></div>
           <canvas id="waveform-canvas" class="waveform-canvas hidden"></canvas>
-          <div id="recording-indicator" class="recording-indicator hidden" role="status" aria-label="Recording voice input">
-            <span class="rec-dot"></span>
-          </div>
-          <button type="submit" id="submit-btn" class="submit-btn" title="Submit (Enter)" aria-label="Capture">↩</button>
+          <button type="submit" id="submit-btn" class="submit-btn" title="Save (Enter)" aria-label="Save">↩</button>
+        </div>
+        <div id="voice-failed" class="voice-failed hidden" role="alert">
+          <span>whim couldn't turn that into text. Your recording is still here.</span>
+          <button type="button" id="voice-retry">Try again</button>
+          <button type="button" id="voice-discard">Discard</button>
         </div>
         <div id="input-hints" class="input-hints">
           <kbd>Shift+Tab</kbd> search <span class="hint-sep">·</span> <kbd>Space</kbd> record
         </div>
-        <div id="status-bar" class="status-bar hidden" role="status" aria-live="polite"></div>
-
       </form>
-
-      <button id="new-agent-btn" class="new-agent-btn hidden">+ New Agent</button>
-      <button id="launch-cli-btn" class="new-agent-btn hidden">🖥 CLI</button>
-
 
       <div id="agent-summary" class="agent-summary hidden"></div>
 
       <div id="space-list"></div>
-      <div id="query-result" class="query-result hidden"></div>
 
       <div id="git-sync-bar" class="git-sync-bar hidden">
         <div id="update-banner-root" class="update-banner-root hidden"></div>
         <div id="git-sync-content" class="git-sync-content">
           <span id="git-sync-branch" class="git-sync-branch"></span>
           <span id="git-sync-status" class="git-sync-status"></span>
-          <button id="git-sync-pull" class="git-sync-btn hidden" title="Pull changes from remote">↓ <span id="git-sync-behind-count">0</span></button>
-          <button id="git-sync-push" class="git-sync-btn hidden" title="Push changes to remote">↑ <span id="git-sync-ahead-count">0</span></button>
+          <button id="git-sync-pull" class="git-sync-btn hidden" title="Get changes from the remote" aria-label="Pull">↓ <span id="git-sync-behind-count">0</span></button>
+          <button id="git-sync-push" class="git-sync-btn hidden" title="Send changes to the remote" aria-label="Push">↑ <span id="git-sync-ahead-count">0</span></button>
         </div>
       </div>
     </div>
@@ -266,14 +258,14 @@
             <span class="help-tip-icon" aria-hidden="true">🤖</span>
             <div class="help-tip-body">
               <div class="help-tip-title">Put agents to work</div>
-              <div class="help-tip-text">Open a canvas, select text, and <strong>@mention</strong> a persona to launch an agent on it.</div>
+              <div class="help-tip-text">Open a canvas, select text, and <strong>@mention</strong> an agent in a comment. A worker gets on with it.</div>
             </div>
           </li>
           <li class="help-tip">
             <span class="help-tip-icon" aria-hidden="true">📄</span>
             <div class="help-tip-body">
               <div class="help-tip-title">Open a canvas</div>
-              <div class="help-tip-text">Click a space (or press <kbd>Enter</kbd>) to open its rich markdown canvas.</div>
+              <div class="help-tip-text">Click a space (or press <kbd>Enter</kbd>) to open its canvas and write in it.</div>
             </div>
           </li>
         </ul>
@@ -281,17 +273,19 @@
         <div class="help-shortcuts">
           <div class="help-shortcuts-title">Keyboard shortcuts</div>
           <div class="help-shortcuts-grid">
-            <div class="help-sc"><span>Toggle whim</span><span class="help-keys" data-toggle-hotkey></span></div>
-            <div class="help-sc"><span>Save / open canvas</span><span class="help-keys"><kbd>Enter</kbd></span></div>
-            <div class="help-sc"><span>Expanded canvas</span><span class="help-keys"><kbd class="kbd-mod"></kbd><kbd>Enter</kbd></span></div>
-            <div class="help-sc"><span>Search spaces</span><span class="help-keys"><kbd>Shift</kbd><kbd>Tab</kbd></span></div>
+            <div class="help-sc"><span>Show or hide whim</span><span class="help-keys" data-toggle-hotkey></span></div>
+            <div class="help-sc"><span>Save, or open a canvas</span><span class="help-keys"><kbd>Enter</kbd></span></div>
+            <div class="help-sc"><span>Open in a new window</span><span class="help-keys"><kbd class="kbd-mod"></kbd><kbd>Enter</kbd></span></div>
+            <div class="help-sc"><span>Search</span><span class="help-keys"><kbd>Shift</kbd><kbd>Tab</kbd></span></div>
             <div class="help-sc"><span>Switch profile</span><span class="help-keys"><kbd class="kbd-mod"></kbd><kbd>Shift</kbd><kbd>P</kbd></span></div>
             <div class="help-sc"><span>Switch tabs</span><span class="help-keys"><kbd>←</kbd><kbd>→</kbd></span></div>
-            <div class="help-sc"><span>Navigate list</span><span class="help-keys"><kbd>↑</kbd><kbd>↓</kbd></span></div>
+            <div class="help-sc"><span>Move through a list</span><span class="help-keys"><kbd>↑</kbd><kbd>↓</kbd></span></div>
             <div class="help-sc"><span>Comment on selection</span><span class="help-keys"><kbd class="kbd-mod"></kbd><kbd>Shift</kbd><kbd>M</kbd></span></div>
             <div class="help-sc"><span>Fork selection to a space</span><span class="help-keys"><kbd class="kbd-mod"></kbd><kbd>Shift</kbd><kbd>F</kbd></span></div>
             <div class="help-sc"><span>Extract selection to a page</span><span class="help-keys"><kbd class="kbd-mod"></kbd><kbd>Shift</kbd><kbd>O</kbd></span></div>
-            <div class="help-sc"><span>Dismiss / back</span><span class="help-keys"><kbd>Esc</kbd></span></div>
+            <div class="help-sc"><span>New page in a canvas</span><span class="help-keys"><kbd class="kbd-mod"></kbd><kbd>Shift</kbd><kbd>N</kbd></span></div>
+            <div class="help-sc"><span>Link to a space from a canvas</span><span class="help-keys"><kbd class="kbd-mod"></kbd><kbd>P</kbd></span></div>
+            <div class="help-sc"><span>Close or go back</span><span class="help-keys"><kbd>Esc</kbd></span></div>
           </div>
         </div>
 
@@ -305,108 +299,101 @@
     <!-- Controls and markup load only when settings are opened. -->
     <div id="settings-overlay" class="settings-overlay hidden"></div>
 
-    <!-- Timeline view -->
-    <div id="timeline-view" class="timeline-view hidden">
-      <header>
-        <button id="timeline-back" class="header-icon-btn" title="Back">←</button>
-        <h1>📋 Activity</h1>
-        <div class="header-actions"></div>
-      </header>
-      <div id="timeline-content" class="timeline-content"></div>
-    </div>
-
     <!-- Canvas view -->
     <div id="canvas-view" class="canvas-view hidden">
       <header>
         <button id="canvas-back" class="header-icon-btn" title="Back" aria-label="Back">←</button>
         <div class="canvas-title-wrap">
-          <button id="canvas-open-folder" class="canvas-title-folder hidden" title="Open folder" aria-label="Open folder">
+          <button id="canvas-open-folder" class="canvas-title-folder hidden" data-for="space page skill" title="Open folder" aria-label="Open folder">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
           </button>
           <h1 id="canvas-title" class="canvas-title-header"></h1>
-          <button id="canvas-title-ai" class="canvas-title-ai hidden" title="Generate title from content" aria-label="Generate title from content">✨</button>
           <button id="canvas-schedule-indicator" class="canvas-schedule-indicator hidden" title="Edit schedule">
-            <span class="canvas-schedule-icon">🔄</span>
+            <span class="canvas-schedule-icon" aria-hidden="true">🔄</span>
             <span id="canvas-schedule-indicator-label"></span>
           </button>
-          <button id="canvas-skill-launch" class="canvas-skill-launch hidden" title="Run skill" aria-label="Run skill">▶</button>
+          <button id="canvas-skill-launch" class="canvas-skill-launch hidden" data-for="skill" title="Run skill" aria-label="Run skill">▶</button>
         </div>
         <div class="header-actions">
           <span id="canvas-save-status" class="canvas-save-status"></span>
-          <button id="canvas-save" class="canvas-save-btn hidden" title="Save (⌘S)">Save</button>
-          <div id="canvas-mode-toggle" class="mode-toggle-group">
-            <button id="mode-toggle-rendered" class="mode-toggle-item active" title="Rendered view" aria-label="Rendered view">
+          <button id="canvas-save" class="canvas-save-btn hidden">Save</button>
+          <div id="canvas-mode-toggle" class="mode-toggle-group" data-for="space page skill file">
+            <button id="mode-toggle-rendered" class="mode-toggle-item active" title="Formatted text" aria-label="Formatted text" aria-pressed="true">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
             </button>
-            <button id="mode-toggle-raw" class="mode-toggle-item" title="Raw markdown" aria-label="Raw markdown">
+            <button id="mode-toggle-raw" class="mode-toggle-item" title="Markdown source" aria-label="Markdown source" aria-pressed="false">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
             </button>
           </div>
-          <button id="canvas-pin-top" class="header-icon-btn canvas-pin-top-btn" title="Pin to Top" aria-label="Pin to Top">
+          <button id="canvas-pin-top" class="header-icon-btn canvas-pin-top-btn" title="Keep on top" aria-label="Keep on top" aria-pressed="false">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
-            <span class="canvas-menu-label" id="canvas-pin-label" style="display:none">Pin to Top</span>
           </button>
-          <div class="canvas-share-wrap">
+          <div class="canvas-share-wrap" data-for="space page file">
             <button id="canvas-share-btn" class="header-icon-btn" title="Share canvas" aria-label="Share canvas">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" x2="12" y1="2" y2="15"/></svg>
             </button>
             <div id="canvas-share-dropdown" class="canvas-menu-dropdown canvas-share-dropdown hidden">
               <div class="canvas-menu-section-label">Copy</div>
               <button class="canvas-menu-item" id="canvas-copy-md">
-                <span class="canvas-menu-icon">⧉</span>
+                <span class="canvas-menu-icon" aria-hidden="true">⧉</span>
                 <span>Copy as Markdown</span>
               </button>
               <div class="canvas-menu-separator"></div>
-              <div class="canvas-menu-section-label">Share via OS</div>
+              <div class="canvas-menu-section-label">Share as</div>
               <button class="canvas-menu-item" data-share-format="pdf">
-                <span class="canvas-menu-icon">📄</span>
+                <span class="canvas-menu-icon" aria-hidden="true">📄</span>
                 <span>PDF</span>
               </button>
               <button class="canvas-menu-item" data-share-format="docx">
-                <span class="canvas-menu-icon">📝</span>
+                <span class="canvas-menu-icon" aria-hidden="true">📝</span>
                 <span>Word document</span>
               </button>
               <button class="canvas-menu-item" data-share-format="md">
-                <span class="canvas-menu-icon">⤓</span>
+                <span class="canvas-menu-icon" aria-hidden="true">⤓</span>
                 <span>Markdown</span>
               </button>
               <div class="canvas-menu-separator"></div>
               <div class="canvas-menu-section-label">Save to folder</div>
               <div id="canvas-share-destinations"></div>
               <button class="canvas-menu-item" id="canvas-share-manage-dest">
-                <span class="canvas-menu-icon">⚙</span>
-                <span>Manage destinations…</span>
+                <span class="canvas-menu-icon" aria-hidden="true">⚙</span>
+                <span>Choose folders in Settings…</span>
               </button>
             </div>
           </div>
-          <div class="canvas-menu-wrap">
+          <div class="canvas-menu-wrap" data-for="space page skill">
             <button id="canvas-menu-btn" class="header-icon-btn canvas-menu-trigger" title="More actions" aria-label="More actions">⋯</button>
             <div id="canvas-menu-dropdown" class="canvas-menu-dropdown hidden">
-              <button id="canvas-history-btn" class="canvas-menu-item" data-context="space">
-                <span class="canvas-menu-icon">🕘</span>
-                <span>History</span>
+              <button id="canvas-launch" class="canvas-menu-item" data-for="space skill">
+                <span class="canvas-menu-icon" aria-hidden="true">▶</span>
+                <span class="canvas-menu-label" id="canvas-launch-label">Run canvas</span>
               </button>
-              <button id="canvas-launch" class="canvas-menu-item">
-                <span class="canvas-menu-icon">▶</span>
-                <span class="canvas-menu-label" id="canvas-launch-label">Run Canvas</span>
+              <button id="canvas-schedule" class="canvas-menu-item" data-for="skill">
+                <span class="canvas-menu-icon" aria-hidden="true">🕐</span>
+                <span class="canvas-menu-label" id="canvas-schedule-label">Set schedule…</span>
               </button>
-              <div class="canvas-menu-separator" data-context="space"></div>
-              <button id="canvas-mark-complete" class="canvas-menu-item" data-context="space">
-                <span class="canvas-menu-icon">✓</span>
-                <span>Mark Complete</span>
+              <button id="canvas-mark-complete" class="canvas-menu-item" data-for="space">
+                <span class="canvas-menu-icon" aria-hidden="true">✓</span>
+                <span>Mark as done</span>
               </button>
-              <button id="canvas-save-as-skill" class="canvas-menu-item" data-context="space">
-                <span class="canvas-menu-icon">📄</span>
-                <span>Save as Skill</span>
+              <button id="canvas-history-btn" class="canvas-menu-item" data-for="space">
+                <span class="canvas-menu-icon" aria-hidden="true">🕘</span>
+                <span>Version history</span>
               </button>
-              <button id="canvas-manage-skills" class="canvas-menu-item" data-context="space">
-                <span class="canvas-menu-icon">🧩</span>
-                <span>Manage Skills</span>
+              <button id="canvas-manage-skills" class="canvas-menu-item" data-for="space">
+                <span class="canvas-menu-icon" aria-hidden="true">🧩</span>
+                <span>Link skills…</span>
               </button>
-              <div class="canvas-menu-separator"></div>
-              <button id="canvas-schedule" class="canvas-menu-item" data-context="skill">
-                <span class="canvas-menu-icon">🕐</span>
-                <span class="canvas-menu-label" id="canvas-schedule-label">Set Schedule…</span>
+              <button id="canvas-save-as-skill" class="canvas-menu-item" data-for="space page">
+                <span class="canvas-menu-icon" aria-hidden="true">⧉</span>
+                <span>Save as a skill…</span>
+              </button>
+              <div class="canvas-menu-separator" data-for="space page"></div>
+              <div class="canvas-menu-section-label" data-for="space page">Pages</div>
+              <div id="canvas-pages" class="canvas-pages" data-for="space page"></div>
+              <button id="canvas-new-page" class="canvas-menu-item" data-for="space page">
+                <span class="canvas-menu-icon" aria-hidden="true">＋</span>
+                <span>New page…</span>
               </button>
             </div>
           </div>
@@ -414,10 +401,10 @@
       </header>
       <div class="canvas-body">
         <div id="canvas-preview-banner" class="canvas-preview-banner hidden">
-          <span id="canvas-preview-label" class="preview-banner-label">Viewing past version</span>
+          <span id="canvas-preview-label" class="preview-banner-label" role="status"></span>
           <div class="preview-banner-actions">
             <button id="canvas-preview-restore" class="preview-banner-btn restore">Restore this version</button>
-            <button id="canvas-preview-back" class="preview-banner-btn back">Back to current</button>
+            <button id="canvas-preview-back" class="preview-banner-btn back">Back to the current version</button>
           </div>
         </div>
         <div id="canvas-skill-chips" class="canvas-skill-chips hidden"></div>
@@ -425,11 +412,12 @@
         <div id="canvas-worker-tiles-root" class="canvas-worker-tiles-root"></div>
         <div class="canvas-content-row">
           <div id="canvas-root" class="canvas-root"></div>
+          <div id="canvas-message" class="canvas-message hidden" role="status"></div>
           <div id="canvas-chat-pane" class="canvas-chat-pane hidden"></div>
         </div>
         <div id="canvas-history-panel" class="canvas-history-panel hidden">
           <div class="history-panel-header">
-            <span class="history-panel-title">Version History</span>
+            <span class="history-panel-title">Version history</span>
             <button id="canvas-history-close" class="header-icon-btn" title="Close" aria-label="Close version history">✕</button>
           </div>
           <div id="canvas-history-list" class="history-list"></div>
@@ -441,6 +429,9 @@
     <div id="chat-view" class="chat-view hidden">
       <div id="chat-root"></div>
     </div>
+
+    <!-- Messages show over whichever view is open. -->
+    <div id="status-bar" role="status" aria-live="polite"></div>
   </div>
 
   <script type="module" src="app.js"></script>

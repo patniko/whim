@@ -47,14 +47,12 @@ export function VirtualRows<T>({
   rows,
   rowId,
   render,
-  selectedIndex = -1,
   total = rows.length,
   offset = 0,
 }: {
   rows: T[];
   rowId: (row: T) => string;
   render: (row: T, index: number) => React.ReactNode;
-  selectedIndex?: number;
   total?: number;
   offset?: number;
 }) {
@@ -148,16 +146,6 @@ export function VirtualRows<T>({
     }
     capture();
   });
-  React.useLayoutEffect(() => {
-    if (selectedIndex < 0 || selectedIndex >= rows.length || !scroller.current) return;
-    const top = layout.offset(selectedIndex);
-    const bottom = layout.offset(selectedIndex + 1);
-    const current = readViewport();
-    if (top < current.top) scroller.current.scrollTop += top - current.top;
-    else if (bottom > current.top + current.height)
-      scroller.current.scrollTop += bottom - current.top - current.height;
-    capture();
-  }, [selectedIndex, layout]);
   const anchorIndex = anchor.current.id ? layout.positions.get(anchor.current.id) : undefined;
   const effectiveTop =
     anchorIndex === undefined ? viewport.top : layout.offset(anchorIndex) + anchor.current.offset;
@@ -171,7 +159,6 @@ export function VirtualRows<T>({
   const focusedId = activeRow?.dataset.virtualId ?? focused;
   const focusIndex = focusedId ? layout.positions.get(focusedId) : undefined;
   if (focusIndex !== undefined) mounted.add(focusIndex);
-  if (selectedIndex >= 0 && selectedIndex < rows.length) mounted.add(selectedIndex);
   return (
     <div
       ref={container}

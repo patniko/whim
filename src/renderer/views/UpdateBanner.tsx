@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { UpdateState } from '../../shared/types';
+import { describeError } from '../lib/describe-error';
 
 function getApi(): any {
   return typeof window === 'undefined' ? undefined : (window as any).whimAPI;
@@ -74,12 +75,12 @@ function UpdateBanner({ onVisibilityChange }: UpdateBannerProps) {
 
   if (status === 'available') {
     return (
-      <div className="update-banner update-banner--available">
+      <div className="update-banner update-banner--available" role="status">
         <span className="update-banner__text">
           A new version{version ? ` (v${version})` : ''} is available
         </span>
         <button type="button" className="update-banner__btn" onClick={handleDownload}>Download</button>
-        <button type="button" className="update-banner__dismiss" onClick={handleDismiss} title="Dismiss">✕</button>
+        <button type="button" className="update-banner__dismiss" onClick={handleDismiss} title="Dismiss" aria-label="Dismiss">✕</button>
       </div>
     );
   }
@@ -99,11 +100,11 @@ function UpdateBanner({ onVisibilityChange }: UpdateBannerProps) {
 
   if (status === 'downloaded') {
     return (
-      <div className="update-banner update-banner--ready">
+      <div className="update-banner update-banner--ready" role="status">
         <span className="update-banner__text">
           Update ready{version ? ` (v${version})` : ''} — restart to apply
         </span>
-        <button type="button" className="update-banner__btn" onClick={handleInstall}>Restart Now</button>
+        <button type="button" className="update-banner__btn" onClick={handleInstall}>Restart now</button>
         <button type="button" className="update-banner__btn update-banner__btn--ghost" onClick={handleDismiss}>Later</button>
       </div>
     );
@@ -111,12 +112,12 @@ function UpdateBanner({ onVisibilityChange }: UpdateBannerProps) {
 
   if (status === 'error') {
     return (
-      <div className="update-banner update-banner--error">
+      <div className="update-banner update-banner--error" role="alert">
         <span className="update-banner__text">
-          Update failed{error ? `: ${error}` : ''}
+          {describeError(error, { fallback: "whim couldn't update. Check your connection and try again." })}
         </span>
         <button type="button" className="update-banner__btn" onClick={handleRetry}>Retry</button>
-        <button type="button" className="update-banner__dismiss" onClick={handleDismiss} title="Dismiss">✕</button>
+        <button type="button" className="update-banner__dismiss" onClick={handleDismiss} title="Dismiss" aria-label="Dismiss">✕</button>
       </div>
     );
   }

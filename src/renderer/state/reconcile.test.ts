@@ -6,8 +6,14 @@ import { historyStore } from './history-store';
 import { skillStore } from './skill-store';
 import { personaStore } from './persona-store';
 import { canvasArtifactStore } from './canvas-artifact-store';
+import type { SpaceSummary } from '../../shared/paging';
 import type { Space } from '../../shared/types';
 import type { AgentListAllItem } from '../../shared/ipc-contract';
+
+const spacePage = (items: SpaceSummary[]) => ({ items, total: items.length, nextCursor: null, counts: { open: items.length, closed: 0 } });
+const agentPage = (items: AgentListAllItem[]) => ({
+  items, total: items.length, nextCursor: null, counts: { running: items.length, waiting: 0, completed: 0, failed: 0 },
+});
 
 describe('keyed snapshot reconciliation', () => {
   it('retains unchanged rows through payload cloning, reordering, insertion and removal', () => {
@@ -33,12 +39,15 @@ describe('keyed snapshot reconciliation', () => {
   });
 
   it('preserves collection/store snapshots and avoids subscriber notifications for unchanged IPC payloads', () => {
-    spaceStore.setSpaces(spaceStore.getState().spaces);
-    personaStore.setPersonas(personaStore.getState().personas);
+    spaceStore.setPage(spacePage([]));
+    agentStore.setPage(agentPage([]));
+    historyStore.setPage({ items: [], total: 0, nextCursor: null });
+    skillStore.setSkills([]);
+    personaStore.setPersonas([]);
     const cases = [
-      { get: () => spaceStore.getState(), set: () => spaceStore.setSpaces(structuredClone(spaceStore.getState().spaces)), subscribe: spaceStore.subscribe.bind(spaceStore) },
-      { get: () => agentStore.getState(), set: () => agentStore.setAgents(structuredClone(agentStore.getState().agents)), subscribe: agentStore.subscribe.bind(agentStore) },
-      { get: () => historyStore.getState(), set: () => historyStore.setEvents(structuredClone(historyStore.getState().events)), subscribe: historyStore.subscribe.bind(historyStore) },
+      { get: () => spaceStore.getState(), set: () => spaceStore.setPage(structuredClone(spaceStore.getState().page!)), subscribe: spaceStore.subscribe.bind(spaceStore) },
+      { get: () => agentStore.getState(), set: () => agentStore.setPage(structuredClone(agentStore.getState().page!)), subscribe: agentStore.subscribe.bind(agentStore) },
+      { get: () => historyStore.getState(), set: () => historyStore.setPage(structuredClone(historyStore.getState().page!)), subscribe: historyStore.subscribe.bind(historyStore) },
       { get: () => skillStore.getState(), set: () => skillStore.setSkills(structuredClone(skillStore.getState().skills)), subscribe: skillStore.subscribe.bind(skillStore) },
       { get: () => personaStore.getState(), set: () => personaStore.setPersonas(structuredClone(personaStore.getState().personas)), subscribe: personaStore.subscribe.bind(personaStore) },
       { get: () => canvasArtifactStore.getState(), set: () => canvasArtifactStore.setArtifacts(structuredClone([...canvasArtifactStore.getState().bySpace.values()].flat())), subscribe: canvasArtifactStore.subscribe.bind(canvasArtifactStore) },
@@ -54,17 +63,20 @@ describe('keyed snapshot reconciliation', () => {
     }
   });
 
-  it('distinguishes successful empty snapshots from resets and optimistic partial data', () => {
-    spaceStore.reset();
-    personaStore.reset();
-    expect(spaceStore.getState().hydrated).toBe(false);
-    expect(personaStore.getState().hydrated).toBe(false);
-    spaceStore.setSpaces([]);
-    personaStore.setPersonas([]);
-    expect(spaceStore.getState().hydrated).toBe(true);
-    expect(personaStore.getState().hydrated).toBe(true);
-    spaceStore.reset();
-    personaStore.reset();
+  it('shows a list again after a read failed, even if nothing in it changed', () => {
+    for (const [store, show] of [
+      [spaceStore, () => spaceStore.setPage(spacePage([]))],
+      [agentStore, () => agentStore.setPage(agentPage([]))],
+      [historyStore, () => historyStore.setPage({ items: [], total: 0, nextCursor: null })],
+    ] as const) {
+      store.reset();
+      expect(store.getState().page).toBeNull();
+      show();
+      store.setFailed();
+      expect(store.getState().failed).toBe(true);
+      show();
+      expect(store.getState().failed).toBe(false);
+    }
   });
 
   it('keeps request reservations monotonic across resets', () => {
@@ -91,8 +103,8 @@ describe('keyed snapshot reconciliation', () => {
       pendingPath: null, source: 'sdk', personaHandle: null, yoloMode: true,
       sandboxed: false, runLocation: 'local',
     }));
-    spaceStore.setSpaces(spaces);
-    agentStore.setAgents(agents, true);
+    spaceStore.setPage(spacePage(spaces));
+    agentStore.setPage(agentPage(agents));
     const spaceState = spaceStore.getState();
     const agentState = agentStore.getState();
     const listener = vi.fn();
@@ -101,11 +113,11 @@ describe('keyed snapshot reconciliation', () => {
     const samples: number[] = [];
     try {
       for (let i = 0; i < 30; i++) {
-        const spacePayload = structuredClone(spaces);
-        const agentPayload = structuredClone(agents);
+        const spacePayload = structuredClone(spacePage(spaces));
+        const agentPayload = structuredClone(agentPage(agents));
         const start = performance.now();
-        spaceStore.setSpaces(spacePayload);
-        agentStore.setAgents(agentPayload, true);
+        spaceStore.setPage(spacePayload);
+        agentStore.setPage(agentPayload);
         samples.push(performance.now() - start);
       }
       expect(spaceStore.getState()).toBe(spaceState);

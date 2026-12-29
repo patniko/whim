@@ -1,46 +1,37 @@
 import type { SpaceSummary as Space, SpacePage } from '../../shared/paging';
 import { toSpaceSummary } from '../../shared/paging';
 import type { RecallMatch } from '../../shared/types';
-import { reconcileByKey } from './reconcile';
+import { equalPayload, reconcileByKey } from './reconcile';
 
 export type SpaceFilter = 'open' | 'agents' | 'skills' | 'closed';
 
 export interface SpaceState {
+  /** One page of open spaces, or of everything that matches `pageQuery`. */
   spaces: Space[];
-  page: SpacePage | null;
-  hydrated: boolean;
+  page: (SpacePage & { trail?: string[] }) | null;
+  /** The search the page answers. It trails `activeSearchQuery` while results load. */
+  pageQuery: string;
+  /** The last read failed, so what is shown may be missing or out of date. */
+  failed: boolean;
   filter: SpaceFilter;
-  searchResults: Space[] | null;
   searchMode: boolean;
   activeSearchQuery: string;
   focusedSpaceId: string | null;
   focusedSummary: Space | null;
-  canvasSpaceId: string | null;
-  /** Index of the keyboard-selected row in the currently displayed list (-1 = none). */
-  selectedIndex: number;
   /** Transient "similar previous space" hints, keyed by space id. */
   recallHints: Map<string, RecallMatch>;
 }
 
 type Listener = () => void;
 
+const emptyLists = () => ({
+  spaces: [], page: null, pageQuery: '', failed: false, searchMode: false, activeSearchQuery: '',
+  focusedSpaceId: null, focusedSummary: null, recallHints: new Map<string, RecallMatch>(),
+});
+
 class SpaceStore {
-  private state: SpaceState = {
-    spaces: [],
-    page: null,
-    hydrated: false,
-    filter: 'open',
-    searchResults: null,
-    searchMode: false,
-    activeSearchQuery: '',
-    focusedSpaceId: null,
-    focusedSummary: null,
-    canvasSpaceId: null,
-    selectedIndex: -1,
-    recallHints: new Map(),
-  };
+  private state: SpaceState = { ...emptyLists(), filter: 'open' };
   private listeners: Set<Listener> = new Set();
-  /** Monotonic counter for stale-fetch detection (replaces app.ts:renderGeneration). */
   private requestCounter = 0;
   private latestRequestId = 0;
 
@@ -48,23 +39,19 @@ class SpaceStore {
     return this.state;
   }
 
-  setSpaces(spaces: Space[]): void {
-    spaces = reconcileByKey(this.state.spaces, spaces, space => space.id);
-    if (spaces === this.state.spaces && this.state.hydrated) return;
-    this.state = { ...this.state, spaces, hydrated: true };
-    this.notify();
+  setPage(page: NonNullable<SpaceState['page']>, pageQuery = ''): void {
+    const spaces = reconcileByKey(this.state.spaces, page.items, space => space.id);
+    page = { ...page, items: spaces };
+    if (spaces === this.state.spaces && pageQuery === this.state.pageQuery && !this.state.failed
+      && equalPayload(page, this.state.page)) return;
+    this.update({
+      spaces, page, pageQuery, failed: false,
+      focusedSummary: spaces.find(space => space.id === this.state.focusedSpaceId) ?? this.state.focusedSummary,
+    });
   }
 
-  setPage(page: SpacePage): void {
-    const spaces = reconcileByKey(this.state.spaces, page.items, space => space.id);
-    const selectedId = this.state.spaces[this.state.selectedIndex]?.id;
-    this.state = {
-      ...this.state, spaces, page: { ...page, items: spaces }, hydrated: true,
-      searchResults: this.state.searchMode && this.state.activeSearchQuery ? spaces : null,
-      focusedSummary: spaces.find(space => space.id === this.state.focusedSpaceId) ?? this.state.focusedSummary,
-      selectedIndex: selectedId ? spaces.findIndex(space => space.id === selectedId) : -1,
-    };
-    this.notify();
+  setFailed(): void {
+    this.update({ failed: true });
   }
 
   /**
@@ -84,84 +71,46 @@ class SpaceStore {
       spaces = [space, ...this.state.spaces];
     }
     spaces = reconcileByKey(this.state.spaces, spaces, item => item.id);
-    if (spaces === this.state.spaces) return;
-    this.state = { ...this.state, spaces };
-    this.notify();
+    if (spaces !== this.state.spaces) this.update({ spaces });
   }
 
   updateSpaceTitle(id: string, title: string): void {
     this.nextRequestId();
-    let changed = false;
-    const spaces = this.state.spaces.map((space) => {
-      if (space.id !== id || space.description === title) return space;
-      changed = true;
-      return { ...space, description: title };
-    });
-    if (!changed) return;
-    this.state = { ...this.state, spaces };
-    this.notify();
+    const rename = (space: Space): Space =>
+      space.id === id && space.description !== title ? { ...space, description: title } : space;
+    const spaces = this.state.spaces.map(rename);
+    const focusedSummary = this.state.focusedSummary && rename(this.state.focusedSummary);
+    if (focusedSummary === this.state.focusedSummary && spaces.every((space, i) => space === this.state.spaces[i])) return;
+    this.update({ spaces, focusedSummary });
   }
 
   setFilter(filter: SpaceFilter): void {
     if (filter === this.state.filter) return;
     this.nextRequestId();
-    this.state = { ...this.state, filter };
-    this.notify();
+    this.update({ filter });
   }
 
-  setSearchResults(results: Space[] | null): void {
-    if (results && this.state.searchResults) {
-      results = reconcileByKey(this.state.searchResults, results, space => space.id);
-    }
-    if (results === this.state.searchResults) return;
-    this.state = { ...this.state, searchResults: results };
-    this.notify();
-  }
-
-  setSearchMode(searchMode: boolean): void {
-    this.state = { ...this.state, searchMode };
-    this.notify();
-  }
-
-  setActiveSearchQuery(query: string): void {
+  setSearch(searchMode: boolean, query = ''): void {
+    if (searchMode === this.state.searchMode && query === this.state.activeSearchQuery) return;
     this.nextRequestId();
-    this.state = { ...this.state, activeSearchQuery: query };
-    this.notify();
+    this.update({ searchMode, activeSearchQuery: query });
   }
 
   setFocusedSpace(id: string | null): void {
-    this.state = { ...this.state, focusedSpaceId: id, focusedSummary: id ? this.getSpace(id) ?? null : null };
-    this.notify();
+    this.update({ focusedSpaceId: id, focusedSummary: id ? this.getSpace(id) ?? null : null });
   }
 
-  setFocusedSummary(space: Space | null): void {
-    if (space && space.id !== this.state.focusedSpaceId) return;
-    this.state = { ...this.state, focusedSummary: space ? toSpaceSummary(space) : null };
-    this.notify();
+  /** What the focused space says now; null once it is gone. */
+  setFocusedSummary(id: string, space: Space | null): void {
+    if (id === this.state.focusedSpaceId) this.update({ focusedSummary: space ? toSpaceSummary(space) : null });
   }
-
-  setCanvasSpace(id: string | null): void {
-    this.state = { ...this.state, canvasSpaceId: id };
-    this.notify();
-  }
-
-  setSelectedIndex(index: number): void {
-    if (index === this.state.selectedIndex) return;
-    this.state = { ...this.state, selectedIndex: index };
-    this.notify();
-  }
-
-  // -- Recall hints -----------------------------------------------------------
 
   setRecallHint(spaceId: string, match: RecallMatch | null): void {
-    const next = new Map(this.state.recallHints);
-    if (match) next.set(spaceId, match);
-    else next.delete(spaceId);
-    this.state = { ...this.state, recallHints: next };
-    this.notify();
+    const recallHints = new Map(this.state.recallHints);
+    if (match) recallHints.set(spaceId, match);
+    else recallHints.delete(spaceId);
+    this.update({ recallHints });
   }
-
-  // -- Stale-fetch guards (replaces app.ts:renderGeneration) ------------------
 
   /** Reserve a new request id. Latest reservation wins. */
   nextRequestId(): number {
@@ -177,12 +126,7 @@ class SpaceStore {
 
   reset(): void {
     this.nextRequestId();
-    this.state = {
-      ...this.state, spaces: [], page: null, hydrated: false, searchResults: null, searchMode: false,
-      activeSearchQuery: '', focusedSpaceId: null, focusedSummary: null, canvasSpaceId: null,
-      selectedIndex: -1, recallHints: new Map(),
-    };
-    this.notify();
+    this.update(emptyLists());
   }
 
   /** Subscribe to state changes. Returns an unsubscribe function (useSyncExternalStore-compatible). */
@@ -193,34 +137,13 @@ class SpaceStore {
     };
   }
 
-  // -- Derived state helpers --------------------------------------------------
-
-  /** Return spaces matching the current filter (or search results when active). */
-  getFilteredSpaces(): Space[] {
-    const { spaces, filter, searchResults } = this.state;
-    if (searchResults !== null) return searchResults;
-
-    switch (filter) {
-      case 'open':
-        return spaces.filter(i => i.status !== 'done');
-      case 'closed':
-        return spaces.filter(i => i.status === 'done');
-      case 'agents':
-      case 'skills':
-        return spaces;
-      default:
-        return spaces;
-    }
-  }
-
   getSpace(id: string): Space | undefined {
     return this.state.spaces.find(i => i.id === id) ?? (this.state.focusedSummary?.id === id ? this.state.focusedSummary : undefined);
   }
 
-  private notify(): void {
-    for (const listener of this.listeners) {
-      listener();
-    }
+  private update(changes: Partial<SpaceState>): void {
+    this.state = { ...this.state, ...changes };
+    for (const listener of this.listeners) listener();
   }
 }
 

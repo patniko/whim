@@ -1,221 +1,169 @@
 import React from 'react';
-import { spaceStore } from '../state/space-store';
-import { agentStore } from '../state/agent-store';
-import { skillStore } from '../state/skill-store';
-import { canvasArtifactStore } from '../state/canvas-artifact-store';
-import { useStore } from './useStore';
-import { formatDueDate, timeAgo } from './list-utils';
-import { EmptyState, focusCaptureInput } from './EmptyState';
-import type { Skill, SpaceCanvasArtifact } from '../../shared/types';
-import type { SpaceSummary as Space } from '../../shared/paging';
 import type { AgentListAllItem } from '../../shared/ipc-contract';
-import type { RecallMatch } from '../../shared/types';
-import { VirtualRows } from './VirtualRows';
-import { PageControls } from './PageControls';
+import type { SpaceSummary as Space } from '../../shared/paging';
+import type { RecallMatch, Skill, SpaceCanvasArtifact } from '../../shared/types';
 import { getAPI } from '../ipc-client';
+import { documentTarget, owningSpaceId } from '../document-session';
+import { agentStore } from '../state/agent-store';
+import { canvasArtifactStore } from '../state/canvas-artifact-store';
 import { loadSpacesSnapshot } from '../state/ipc-bridge';
+import { skillStore } from '../state/skill-store';
+import { spaceStore } from '../state/space-store';
+import { DueDateBadge, DueDateField } from './DueDate';
+import { EmptyState, focusCaptureInput, NotLoaded } from './EmptyState';
+import { timeAgo } from './list-utils';
+import { PageControls } from './PageControls';
+import { RowButton } from './RowButton';
+import { useStore } from './useStore';
+import { VirtualRows } from './VirtualRows';
 
 export interface SpacesListActions {
-  onVisibleSpacesChange?: (spaces: Space[]) => void;
-  onSpaceClick: (spaceId: string) => void;
-  onToggleStatus: (spaceId: string) => void;
+  onOpen: (spaceId: string) => void;
+  onToggleDone: (spaceId: string) => void;
   onDelete: (spaceId: string) => void;
   onFocus: (spaceId: string) => void;
-  onOpenArtifact: (spaceId: string, artifactId: string) => void;
-  onAgentClick: (
-    agentId: string,
-    selectedText: string,
-    status: string,
-    source: 'sdk' | 'cli' | 'cca',
-    spaceId: string,
-  ) => void;
+  /** Resolves with what to tell the user if the date wasn't set. */
+  onSetDue: (spaceId: string, text: string) => Promise<string | null>;
+  onOpenReport: (spaceId: string, artifactId: string) => void;
+  onOpenWorker: (agent: AgentListAllItem) => void;
 }
 
-interface MiniAgentInfo {
-  agentId: string;
-  status: string;
-  summary: string;
-  selectedText: string;
-  quotedText?: string;
-  source?: 'sdk' | 'cli' | 'cca';
-}
+const NO_WORKERS: AgentListAllItem[] = [];
 
-function miniAgentVisual(agent: MiniAgentInfo): { icon: string; className: string } {
-  const isCca = agent.source === 'cca';
-  const icon = isCca ? '🔀' :
-    agent.status === 'running' ? '⚡' :
-    agent.status === 'waiting-approval' ? '⏳' :
-    agent.status === 'completed' ? '✓' : '✗';
-  const className = agent.status === 'running' ? (isCca ? 'mini-agent-cloud' : 'mini-agent-running') :
-    agent.status === 'waiting-approval' ? 'mini-agent-waiting' :
-    agent.status === 'completed' ? 'mini-agent-completed' : 'mini-agent-failed';
-  return { icon, className };
-}
-
-const MiniAgent = React.memo(function MiniAgent({
-  agent,
-  spaceId,
-  onClick,
-}: {
-  agent: MiniAgentInfo;
-  spaceId: string;
-  onClick: SpacesListActions['onAgentClick'];
-}) {
-  const { icon, className } = miniAgentVisual(agent);
-  const label = agent.selectedText.length > 50 ? agent.selectedText.slice(0, 47) + '...' : agent.selectedText;
-  const tooltip = agent.quotedText ? `${agent.selectedText}\n\nOn: "${agent.quotedText}"` : agent.selectedText;
+function WorkerChip({ agent, needsYou, onOpen }: {
+  agent: AgentListAllItem;
+  needsYou: boolean;
+  onOpen: SpacesListActions['onOpenWorker'];
+}): React.ReactElement {
+  const cloud = agent.source === 'cca';
+  const [icon, look, state] = needsYou || agent.status === 'waiting-approval' ? ['⏳', 'waiting', 'needs you']
+    : agent.status === 'running' ? (cloud ? ['🔀', 'cloud', 'working'] : ['⚡', 'running', 'working'])
+    : agent.status === 'completed' ? ['✓', 'completed', 'done'] : ['✗', 'failed', 'failed'];
+  const text = agent.selectedText || agent.summary || 'Worker';
   return (
-    <div
-      className={`mini-agent ${className}`}
+    <button
+      type="button"
+      className={`mini-agent mini-agent-${look}`}
       data-agent-id={agent.agentId}
-      title={tooltip}
-      onClick={(e) => {
-        e.stopPropagation();
-        onClick(agent.agentId, agent.selectedText, agent.status, (agent.source ?? 'sdk') as 'sdk' | 'cli' | 'cca', spaceId);
-      }}
+      title={agent.quotedText ? `${text}\n\nOn: "${agent.quotedText}"` : text}
+      aria-label={`Worker, ${state}: ${text}`}
+      onClick={event => { event.stopPropagation(); onOpen(agent); }}
     >
       <span className="mini-agent-icon">{icon}</span>
-      <span className="mini-agent-label">{label || agent.summary || 'Agent'}</span>
-    </div>
+      <span className="mini-agent-label">{text}</span>
+    </button>
   );
-});
+}
 
 const SpaceRow = React.memo(function SpaceRow({
-  space,
-  isActiveSession,
-  isFocused,
-  isSelected,
-  spaceAgents,
-  sourceSkill,
-  artifact,
-  recallHint,
-  actions,
+  space, isFocused, needsYou, prompts, workers, sourceSkill, report, recallHint, actions,
 }: {
   space: Space;
-  isActiveSession: boolean;
   isFocused: boolean;
-  isSelected: boolean;
-  spaceAgents: AgentListAllItem[];
-  sourceSkill: { name: string; emoji: string } | null;
-  artifact: SpaceCanvasArtifact | null;
+  needsYou: boolean;
+  prompts: ReadonlyMap<string, unknown>;
+  workers: AgentListAllItem[];
+  sourceSkill: Skill | undefined;
+  report: SpaceCanvasArtifact | null;
   recallHint: RecallMatch | undefined;
   actions: SpacesListActions;
 }) {
-  const isRecurring = !!space.recurrence;
-  const dueInfo = formatDueDate(space.due_at_utc, space.due_at);
-  const hasDue = dueInfo.text !== '';
-  const runningCount = space.agentCounts?.running ?? spaceAgents.filter(a => a.status === 'running').length;
-  const hasRunningAgents = runningCount > 0;
-  const hasWaitingAgents = space.agentCounts ? space.agentCounts.waiting > 0 : spaceAgents.some(a => a.status === 'waiting-approval');
-  const hasFailedAgents = space.agentCounts ? space.agentCounts.failed > 0 : spaceAgents.some(a => a.status === 'failed');
+  const [editingDue, setEditingDue] = React.useState(false);
+  const row = React.useRef<HTMLDivElement>(null);
+  const done = space.status === 'done';
+  const title = space.description || 'Untitled';
+  const running = space.agentCounts?.running ?? workers.filter(({ status }) => status === 'running').length;
+  const waiting = needsYou || (space.agentCounts?.waiting ?? 0) > 0 || workers.some(({ status }) => status === 'waiting-approval');
+  const failed = space.agentCounts ? space.agentCounts.failed > 0 : workers.some(({ status }) => status === 'failed');
 
-  const classes = [
-    'space-item',
-    space.status === 'done' ? 'done' : '',
-    isFocused ? 'focused' : '',
-    isSelected ? 'kb-selected' : '',
-    hasRunningAgents ? 'has-running-agents' : '',
-    hasWaitingAgents ? 'has-waiting-agents' : '',
-  ].filter(Boolean).join(' ');
+  const stopEditing = (): void => {
+    setEditingDue(false);
+    // The field is going, and whatever has focus next should still be this row.
+    if (row.current?.contains(document.activeElement)) row.current.querySelector<HTMLElement>('[data-row-open]')?.focus();
+  };
 
   return (
     <div
-      className={classes}
+      ref={row}
+      className={[
+        'space-item', done && 'done', isFocused && 'focused',
+        running > 0 && 'has-running-agents', waiting && 'has-waiting-agents',
+      ].filter(Boolean).join(' ')}
+      data-row
       data-id={space.id}
-      role="button"
-      tabIndex={0}
-      onClick={() => actions.onSpaceClick(space.id)}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          actions.onSpaceClick(space.id);
-        }
-      }}
+      onClick={() => actions.onOpen(space.id)}
     >
-      <div
-        className={`space-check ${space.status === 'done' ? 'checked' : ''}`}
-        onClick={(e) => { e.stopPropagation(); actions.onToggleStatus(space.id); }}
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={done}
+        aria-label={`Done: ${title}`}
+        title={done ? 'Mark as not done' : 'Mark as done'}
+        className={done ? 'space-check checked' : 'space-check'}
+        onClick={event => { event.stopPropagation(); actions.onToggleDone(space.id); }}
       >
-        {space.status === 'done' ? '✓' : ''}
-      </div>
+        {done ? '✓' : ''}
+      </button>
       <div className="space-content">
-        <div className={`space-desc ${hasRunningAgents ? 'agent-active' : ''}`}>{space.description}</div>
+        <button type="button" data-row-open className={running > 0 ? 'row-open space-desc agent-active' : 'row-open space-desc'}>{title}</button>
         <div className="space-meta">
           {sourceSkill ? (
             <span className="source-skill-badge" title={`From skill: ${sourceSkill.name}`}>
               {sourceSkill.emoji || '🧩'} {sourceSkill.name}
             </span>
           ) : null}
-          {artifact ? (
+          {report ? (
             <button
               type="button"
               className="canvas-artifact-chip"
-              title={artifact.status ? `${artifact.title} — ${artifact.status}` : `Open ${artifact.title}`}
-              onClick={(e) => { e.stopPropagation(); actions.onOpenArtifact(space.id, artifact.artifactId); }}
+              title={`Open report: ${report.title}`}
+              onClick={event => { event.stopPropagation(); actions.onOpenReport(space.id, report.artifactId); }}
             >
-              📊 {artifact.status || 'Report'}
+              📊 {report.status || 'Report'}
             </button>
           ) : null}
           {space.client ? <span>👤 {space.client}</span> : null}
-          {hasDue ? <span className={`due-badge ${dueInfo.overdue ? 'overdue' : ''}`}>📅 {dueInfo.text}</span> : null}
-          {isRecurring ? <span className="recurring-badge">↻</span> : null}
-          {isActiveSession
-            ? <span className="session-badge running">● running</span>
-            : space.session_id
-              ? <span className="session-badge">○ session</span>
-              : null}
-          {hasRunningAgents ? <span className="session-badge running">⚡ {runningCount} working</span> : null}
-          {hasWaitingAgents ? <span className="session-badge agent-attention">⏳ needs attention</span> : null}
-          {hasFailedAgents ? <span className="session-badge agent-failed-badge">✗ failed</span> : null}
+          {editingDue ? null : <DueDateBadge space={space} edit={() => setEditingDue(true)} />}
+          {space.recurrence ? <span className="recurring-badge" title="Repeats">↻</span> : null}
+          {running > 0 ? <span className="session-badge running">⚡ {running} working</span> : null}
+          {waiting ? <span className="session-badge agent-attention">⏳ needs you</span> : null}
+          {failed ? <span className="session-badge agent-failed-badge">✗ failed</span> : null}
           <span>{timeAgo(space.updated_at)}</span>
         </div>
-        {spaceAgents.length > 0 ? (
+        {editingDue ? (
+          <DueDateField space={space} save={text => actions.onSetDue(space.id, text)} close={stopEditing} />
+        ) : null}
+        {workers.length > 0 ? (
           <div className="space-agents">
-            {spaceAgents.map(agent => (
-              <MiniAgent
-                key={agent.agentId}
-                agent={agent}
-                spaceId={space.id}
-                onClick={actions.onAgentClick}
-              />
+            {workers.map(agent => (
+              <WorkerChip key={agent.agentId} agent={agent} needsYou={prompts.has(agent.agentId)} onOpen={actions.onOpenWorker} />
             ))}
           </div>
         ) : null}
-        <div className={`recall-hint${recallHint ? '' : ' hidden'}`} data-recall-for={space.id}>
-          {recallHint ? (
-            <>💡 Similar: &quot;{recallHint.description}&quot;{recallHint.completed_at ? ` (done ${timeAgo(recallHint.completed_at)})` : ''}</>
-          ) : null}
-        </div>
+        {recallHint ? (
+          <div className="recall-hint">
+            💡 Similar: &quot;{recallHint.description}&quot;{recallHint.completed_at ? ` (done ${timeAgo(recallHint.completed_at)})` : ''}
+          </div>
+        ) : null}
       </div>
-      {space.status !== 'done' ? (
-        <button
-          type="button"
-          className={`space-focus ${isFocused ? 'is-focused' : ''}`}
-          title={isFocused ? 'Unfocus' : 'Focus'}
-          aria-label={isFocused ? 'Unfocus space' : 'Focus space'}
-          aria-pressed={isFocused}
-          onClick={(e) => { e.stopPropagation(); actions.onFocus(space.id); }}
-        >
-          🎯
-        </button>
-      ) : null}
-      <button
-        type="button"
-        className="space-delete"
-        title="Delete space"
-        aria-label="Delete space"
-        onClick={(e) => { e.stopPropagation(); actions.onDelete(space.id); }}
-      >
-        ✕
-      </button>
+      {done ? null : (
+        <>
+          {space.due_at || space.due_at_utc ? null : (
+            <RowButton className="space-focus" icon="📅" label="Set a due date" onClick={() => setEditingDue(true)} />
+          )}
+          <RowButton
+            className={isFocused ? 'space-focus is-focused' : 'space-focus'}
+            icon="🎯"
+            label={isFocused ? 'Stop focusing on this space' : 'Focus on this space'}
+            pressed={isFocused}
+            onClick={() => actions.onFocus(space.id)}
+          />
+        </>
+      )}
+      <RowButton className="space-delete" icon="✕" label="Delete space" onClick={() => actions.onDelete(space.id)} />
     </div>
   );
 });
-
-export interface SpacesListProps extends SpacesListActions {
-  /** When non-null, render these search results instead of the filtered list. */
-  searchResults?: Space[] | null;
-}
 
 export function groupScheduledSpaces(
   spaces: Space[],
@@ -250,103 +198,85 @@ export function groupScheduledSpaces(
   return { current: spaces.filter(space => !historyIds.has(space.id)), history };
 }
 
-export function SpacesList(props: SpacesListProps): React.ReactElement {
-  const { spaces, page, focusedSpaceId, recallHints, selectedIndex, activeSearchQuery, filter } = useStore(spaceStore);
-  const agentState = useStore(agentStore);
+export function SpacesList({ actions }: { actions: SpacesListActions }): React.ReactElement {
+  const { spaces, page, pageQuery, failed, focusedSpaceId, recallHints } = useStore(spaceStore);
+  const { agents, prompts } = useStore(agentStore);
   const { skills } = useStore(skillStore);
-  const [expandedHistory, setExpandedHistory] = React.useState<Set<string>>(() => new Set());
   useStore(canvasArtifactStore);
+  const [expandedHistory, setExpandedHistory] = React.useState<ReadonlySet<string>>(() => new Set());
 
-  const displayList = React.useMemo<Space[]>(() => {
-    if (props.searchResults) return props.searchResults;
-    return spaces.filter(s => s.status !== 'done');
-  }, [spaces, props.searchResults]);
+  const workersBySpace = React.useMemo(() => agentStore.getAgentsBySpace(), [agents]);
+  const waitingSpaces = React.useMemo(() => new Set([...prompts.values()].flat().flatMap(({ request }) =>
+    owningSpaceId(documentTarget(request.spaceId ?? '')) ?? [])), [prompts]);
 
-  const agentsBySpace = React.useMemo(
-    () => agentStore.getAgentsBySpace(),
-    [agentState.agents],
-  );
-
-  const skillByid = React.useMemo(() => {
-    const m = new Map<string, { name: string; emoji: string }>();
-    for (const s of skills) m.set(s.id, { name: s.name, emoji: s.emoji });
-    return m;
-  }, [skills]);
-
+  // Search finds finished spaces too; the list itself is what is left to do.
+  const shown = React.useMemo(() => pageQuery ? spaces : spaces.filter(({ status }) => status !== 'done'), [spaces, pageQuery]);
   const grouped = React.useMemo(() => {
-    // The legacy keyboard controller needs the same row order as this view.
-    if (props.searchResults || !props.onVisibleSpacesChange) return { current: displayList, history: [] };
-    const attention = new Set([...agentState.activeSessionSpaces, ...agentState.processingSpaces]);
+    if (pageQuery) return { current: shown, history: [] };
+    const attention = new Set(waitingSpaces);
     if (focusedSpaceId) attention.add(focusedSpaceId);
-    for (const agent of agentState.agents) {
-      if (['running', 'waiting-approval', 'failed'].includes(agent.status)
-        || agentState.approvals.has(agent.agentId) || agentState.sandboxBlocks.has(agent.agentId)) {
-        attention.add(agent.spaceId);
-      }
-    }
-    return groupScheduledSpaces(displayList, skills, attention);
-  }, [displayList, skills, props.searchResults, props.onVisibleSpacesChange, focusedSpaceId, agentState]);
+    for (const { spaceId, status } of agents) if (status !== 'completed') attention.add(spaceId);
+    return groupScheduledSpaces(shown, skills, attention);
+  }, [shown, skills, pageQuery, focusedSpaceId, agents, waitingSpaces]);
 
-  const visibleSpaces = React.useMemo(() => [
-    ...grouped.current,
-    ...grouped.history.flatMap(group => expandedHistory.has(group.skillId) ? group.spaces : []),
-  ], [grouped, expandedHistory]);
-  React.useEffect(() => {
-    props.onVisibleSpacesChange?.(visibleSpaces);
-  }, [props.onVisibleSpacesChange, visibleSpaces]);
-  const visibleIndexes = new Map(visibleSpaces.map((space, index) => [space.id, index]));
-  const renderRow = (space: Space) => (
+  const renderRow = (space: Space): React.ReactElement => (
     <SpaceRow
       key={space.id}
       space={space}
-      isActiveSession={agentState.activeSessionSpaces.has(space.id)}
       isFocused={space.id === focusedSpaceId}
-      isSelected={visibleIndexes.get(space.id) === selectedIndex}
-      spaceAgents={agentsBySpace.get(space.id) || []}
-      sourceSkill={space.source_skill_id ? skillByid.get(space.source_skill_id) || null : null}
-      artifact={canvasArtifactStore.getPrimary(space.id)}
+      needsYou={waitingSpaces.has(space.id)}
+      prompts={prompts}
+      workers={workersBySpace.get(space.id) ?? NO_WORKERS}
+      sourceSkill={skills.find(({ id }) => id === space.source_skill_id)}
+      report={canvasArtifactStore.getPrimary(space.id)}
       recallHint={recallHints.get(space.id)}
-      actions={props}
+      actions={actions}
     />
   );
 
-  if (displayList.length === 0) {
-    const empty = props.searchResults ? (
-      <EmptyState icon="🔍" title="No matching spaces" text="Try a different search." />
-    ) : (
-      <EmptyState
-        icon="🎯"
-        title="No spaces yet"
-        text="Type or speak above to capture your first idea — whim refines it for you."
-        cta={{ label: 'Capture a space', onClick: focusCaptureInput }}
-      />
-    );
-    return <>{page && <PageControls nextCursor={page.nextCursor}
-      scope={`${filter}:${activeSearchQuery}`} load={cursor => loadSpacesSnapshot(getAPI(), { cursor, invalidate: true })} />}{empty}</>;
+  if (!page && shown.length === 0) {
+    return <NotLoaded what="spaces" failed={failed} retry={() => void loadSpacesSnapshot(getAPI(), { invalidate: true })} />;
   }
-
   return (
     <>
-      {page && <PageControls nextCursor={page.nextCursor}
-        scope={`${filter}:${activeSearchQuery}`} load={cursor => loadSpacesSnapshot(getAPI(), { cursor, invalidate: true })} />}
-      <VirtualRows rows={grouped.current} rowId={space => space.id} render={renderRow}
-        selectedIndex={selectedIndex} total={page?.total} offset={page?.offset} />
-      {grouped.history.map(group => (
-        <section className="schedule-history" key={group.skillId} aria-label={`${group.name} schedule history`}>
-          <button type="button" className="schedule-history-toggle"
-            aria-expanded={expandedHistory.has(group.skillId)}
-            onClick={() => setExpandedHistory(previous => {
-              const next = new Set(previous);
-              if (next.has(group.skillId)) next.delete(group.skillId);
-              else next.add(group.skillId);
-              return next;
-            })}>
-            {expandedHistory.has(group.skillId) ? '▾' : '▸'} {group.name} history ({group.spaces.length})
-          </button>
-          {expandedHistory.has(group.skillId) ? <VirtualRows rows={group.spaces} rowId={space => space.id} render={renderRow}
-            selectedIndex={group.spaces.findIndex(space => visibleIndexes.get(space.id) === selectedIndex)} /> : null}
-        </section>
-      ))}
+      {shown.length > 0 ? (
+        <VirtualRows rows={grouped.current} rowId={space => space.id} render={renderRow} total={page?.total} offset={page?.offset} />
+      ) : pageQuery ? (
+        <EmptyState icon="🔍" title="No matching spaces" text="Try a different search." />
+      ) : (
+        <EmptyState
+          icon="🎯"
+          title="No spaces yet"
+          text="Type or speak above to capture your first idea — whim refines it for you."
+          cta={{ label: 'Capture a space', onClick: focusCaptureInput }}
+        />
+      )}
+      {grouped.history.map(group => {
+        const expanded = expandedHistory.has(group.skillId);
+        return (
+          <section className="schedule-history" key={group.skillId} aria-label={`Earlier runs of ${group.name}`}>
+            <button
+              type="button"
+              className="schedule-history-toggle"
+              data-row
+              data-row-open
+              aria-expanded={expanded}
+              onClick={() => setExpandedHistory(previous => {
+                const next = new Set(previous);
+                if (!next.delete(group.skillId)) next.add(group.skillId);
+                return next;
+              })}
+            >
+              {expanded ? '▾' : '▸'} {group.name}: earlier runs ({group.spaces.length})
+            </button>
+            {expanded ? <VirtualRows rows={group.spaces} rowId={space => space.id} render={renderRow} /> : null}
+          </section>
+        );
+      })}
+      {page ? (
+        <PageControls nextCursor={page.nextCursor} trail={page.trail} scope={pageQuery}
+          load={cursor => loadSpacesSnapshot(getAPI(), { cursor })} />
+      ) : null}
     </>
   );
 }

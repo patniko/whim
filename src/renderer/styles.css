@@ -1215,6 +1215,11 @@ dialog::backdrop {
 dialog h2 {
   font-size: var(--fs-card-title);
   font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+dialog .persona-form-row {
+  margin-top: 14px;
 }
 
 dialog .persona-form-actions {
@@ -9583,3 +9588,139 @@ body.dark.has-profile-tint #app {
 
 body.dark .profile-mark { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2); }
 
+/* ── Lists and messages of the pane ─────────────────────── */
+
+/* Buttons that keep the look of the text or chip they are. No specificity, so
+   the class that gives them that look always wins. */
+:where(.row-open, .space-check, .mini-agent, .due-badge, .brand-logo) {
+  appearance: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+:where(.row-open) { display: block; width: 100%; }
+:where(.brand-logo) { display: flex; align-items: center; }
+:where(.brand-logo:disabled) { cursor: default; }
+
+/* The whole row is the target, so the whole row shows that it has focus. */
+.row-open:focus-visible { outline: none; }
+.space-item:has(.row-open:focus-visible),
+.agent-card:has(.row-open:focus-visible),
+.activity-row:has(.row-open:focus-visible) {
+  background: var(--card-hover-bg);
+  box-shadow: 0 0 0 var(--focus-ring-width) var(--focus-ring-color);
+}
+
+/* What hovering reveals, the keyboard and a finger have to find too. */
+.space-item:focus-within :is(.space-focus, .space-delete),
+.agent-card:focus-within .agent-card-actions,
+.activity-row:focus-within .activity-row-restore,
+.canvas-title-wrap:focus-within .canvas-title-folder { opacity: 1; visibility: visible; }
+@media (hover: none) {
+  .space-focus, .space-delete, .skill-action, .agent-card-actions, .activity-row-restore { opacity: 1; }
+}
+
+.activity-row.clickable { cursor: pointer; }
+.activity-row.clickable:hover { background: var(--card-hover-bg); }
+.activity-day-heading {
+  padding: var(--space-6) var(--space-5) var(--space-3);
+  font-size: var(--fs-label);
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+/* Only worth saying if it takes long enough to notice. */
+.list-loading,
+.canvas-message.opening { animation: say-after-a-moment 0.2s 0.4s both; }
+@keyframes say-after-a-moment { from { opacity: 0; } }
+.list-loading {
+  padding: var(--space-7);
+  text-align: center;
+  font-size: var(--fs-label);
+  color: var(--text-muted);
+}
+
+.due-editor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+.due-hint { font-size: var(--fs-caption); color: var(--text-muted); }
+.due-hint.error, .focus-due.overdue { color: var(--color-danger-text); }
+
+.approval-reason { display: block; font-size: var(--fs-label); color: var(--text-default); }
+pre.approval-detail {
+  max-height: 9em;
+  margin: var(--space-2) 0 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.voice-failed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-2) 0;
+  font-size: var(--fs-caption);
+  color: var(--color-danger-text);
+}
+
+#status-bar {
+  position: fixed;
+  z-index: 10001;
+  bottom: 64px;
+  left: 50%;
+  width: max-content;
+  max-width: min(calc(100% - 24px), 460px);
+  transform: translateX(-50%);
+  -webkit-app-region: no-drag;
+}
+body:is(.canvas-window, .settings-window) #status-bar { bottom: 20px; }
+.status-message {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--surface-border);
+  border-radius: var(--card-radius);
+  background: var(--surface);
+  box-shadow: var(--surface-shadow);
+  color: var(--text-default);
+  font-size: var(--fs-label);
+  line-height: var(--lh-tight);
+}
+.status-message.error { border-color: var(--color-danger-border); color: var(--color-danger-text); }
+:is(.status-message, .voice-failed) button {
+  flex: none;
+  padding: var(--space-2) var(--space-4);
+  border: 0;
+  border-radius: var(--btn-radius);
+  background: var(--color-accent-subtle);
+  color: var(--color-accent-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.status-message .status-dismiss { background: none; color: inherit; }
+
+.canvas-message {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  padding: var(--space-7);
+  text-align: center;
+  color: var(--text-muted);
+}
+.canvas-pages { max-height: 220px; overflow-y: auto; }
+.canvas-view.previewing :is(.canvas-share-wrap, .mode-toggle-group) { display: none; }

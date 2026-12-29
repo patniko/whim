@@ -55,21 +55,19 @@ describe("bounded list navigation", () => {
     expect(host.querySelector<HTMLElement>(`[data-virtual-id="${id}"]`)?.getBoundingClientRect().top).toBe(before);
     scroll.scrollTop = 0;
   });
-  it("virtualizes ordinary rows while retaining the selected global row", () => {
+  it("mounts only the rows near the viewport", () => {
     const rows = Array.from({ length: 10000 }, (_, i) => ({ id: String(i) }));
     act(() =>
       root.render(
         <VirtualRows
           rows={rows}
           rowId={(row) => row.id}
-          selectedIndex={9999}
           total={10000}
           render={(row) => <button>{row.id}</button>}
         />,
       ),
     );
     expect(host.querySelectorAll("[role=listitem]").length).toBeLessThan(100);
-    expect(host.querySelector('[data-virtual-id="9999"]')).not.toBeNull();
     expect(host.querySelector('[aria-setsize="10000"]')).not.toBeNull();
   });
   it("loads only the requested page and preserves retryable failures", async () => {
@@ -110,6 +108,14 @@ describe("bounded list navigation", () => {
     expect(host.querySelector("button")?.textContent).toBe("Previous");
     await act(async () => host.querySelector("button")!.click());
     expect(load).toHaveBeenLastCalledWith(undefined);
+  });
+  it("can go back from a page it did not turn to itself", async () => {
+    const load = vi.fn().mockResolvedValue(undefined);
+    act(() => root.render(<PageControls nextCursor={null} scope="spaces" load={load} trail={["second", "third"]} />));
+    await act(async () => host.querySelector("button")!.click());
+    expect(load).toHaveBeenCalledExactlyOnceWith("second");
+    act(() => root.render(<PageControls nextCursor="second" scope="spaces" load={load} trail={[]} />));
+    expect(host.textContent).toBe("Next");
   });
   it("drops old navigation errors and pending state when the list scope changes", async () => {
     let reject!: (error: Error) => void;

@@ -7,7 +7,10 @@ import type { ScheduledRunStatus } from '../../shared/skill-schedule';
 import { spaceStore } from '../state/space-store';
 import { skillStore } from '../state/skill-store';
 import { agentStore } from '../state/agent-store';
+import type { AgentListAllItem } from '../../shared/ipc-contract';
+import type { SpaceSummary } from '../../shared/paging';
 import { groupScheduledSpaces, SpacesList, type SpacesListActions } from './SpacesList';
+import { focusNextRow } from './row-navigation';
 
 function space(id: string, source_skill_id: string | null = 'messages'): Space {
   return {
@@ -53,6 +56,19 @@ describe('scheduled history provenance', () => {
   });
 });
 
+const page = (items: SpaceSummary[]) => ({ items, total: items.length, nextCursor: null, counts: { open: items.length, closed: 0 } });
+const agentPage = (items: AgentListAllItem[]) => ({
+  items, total: items.length, nextCursor: null, counts: { running: 0, waiting: 0, completed: 0, failed: 0 },
+});
+function worker(agentId: string, spaceId: string, status: AgentListAllItem['status']): AgentListAllItem {
+  return {
+    agentId, spaceId, status, sessionId: agentId, summary: '', selectedText: 'Compare venues', source: 'sdk',
+    createdAt: '', pendingApprovalId: null, pendingPermissionKind: null, pendingIntention: null, pendingPath: null,
+    personaHandle: null, yoloMode: false, sandboxed: false, quotedText: '', runLocation: 'local',
+    anchor: { quote: '', prefix: '', suffix: '' },
+  };
+}
+
 let host: HTMLDivElement;
 let root: Root;
 let actions: SpacesListActions;
@@ -62,63 +78,118 @@ beforeEach(() => {
   document.body.append(host);
   root = createRoot(host);
   spaceStore.reset();
-  spaceStore.setSpaces(spaces);
-  spaceStore.setFocusedSpace(null);
+  spaceStore.setPage(page(spaces));
   skillStore.setSkills([scheduledSkill()]);
   agentStore.reset();
   actions = {
-    onSpaceClick: vi.fn(), onToggleStatus: vi.fn(), onDelete: vi.fn(), onFocus: vi.fn(),
-    onOpenArtifact: vi.fn(), onAgentClick: vi.fn(), onVisibleSpacesChange: vi.fn(),
+    onOpen: vi.fn(), onToggleDone: vi.fn(), onDelete: vi.fn(), onFocus: vi.fn(),
+    onSetDue: vi.fn(async () => null), onOpenReport: vi.fn(), onOpenWorker: vi.fn(),
   };
 });
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
   spaceStore.reset();
-  skillStore.setSkills([]);
+  skillStore.reset();
   agentStore.reset();
   vi.unstubAllGlobals();
 });
-describe('SpacesList history expansion', () => {
+const show = () => act(() => root.render(<SpacesList actions={actions} />));
+const row = (id: string) => host.querySelector<HTMLElement>(`[data-id="${id}"]`);
+const button = (id: string, label: string) => row(id)!.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+
+describe('SpacesList', () => {
   it('shows a complete 44-space list without paging bookkeeping', () => {
-    const items = Array.from({ length: 44 }, (_, i) => space(`Space ${i}`, null));
-    spaceStore.setPage({ items, total: 44, nextCursor: null, counts: { open: 44, closed: 0 } });
-    act(() => root.render(<SpacesList {...actions} />));
-    expect(host.querySelector('[data-id="Space 0"]')).not.toBeNull();
+    spaceStore.setPage(page(Array.from({ length: 44 }, (_, i) => space(`Space ${i}`, null))));
+    show();
+    expect(row('Space 0')).not.toBeNull();
     expect(host.querySelector('nav')).toBeNull();
     expect(host.textContent).not.toMatch(/shown|total|Previous|Next/);
   });
-  it('expands known history and reports visible row order for keyboard navigation', () => {
-    act(() => root.render(<SpacesList {...actions} />));
-    expect(host.querySelector('[data-id="older"]')).toBeNull();
-    const button = host.querySelector<HTMLButtonElement>('.schedule-history-toggle')!;
-    expect(button.textContent).toContain('Missed messages history (1)');
-    expect(button.getAttribute('aria-expanded')).toBe('false');
-    act(() => button.click());
-    expect(host.querySelector('[data-id="older"]')).not.toBeNull();
-    expect(button.getAttribute('aria-expanded')).toBe('true');
-    expect(actions.onVisibleSpacesChange).toHaveBeenLastCalledWith([
-      spaces[1], spaces[2], spaces[3], spaces[0],
-    ]);
-    act(() => button.click());
-    expect(host.querySelector('[data-id="older"]')).toBeNull();
+
+  it('keeps earlier scheduled runs folded away, and in reach of the arrow keys', () => {
+    show();
+    expect(row('older')).toBeNull();
+    const toggle = host.querySelector<HTMLButtonElement>('.schedule-history-toggle')!;
+    expect(toggle.textContent).toContain('Missed messages: earlier runs (1)');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    act(() => toggle.click());
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
+    const visited: Array<string | null> = [];
+    while (focusNextRow(host, 1)) visited.push(document.activeElement!.textContent);
+    expect(visited).toEqual(['manual', 'newest', 'unrelated', toggle.textContent, 'older']);
+    while (focusNextRow(host, -1));
+    expect(document.activeElement?.textContent).toBe('manual');
   });
-  it('does not collapse search matches', () => {
-    act(() => root.render(<SpacesList {...actions} searchResults={spaces} />));
-    expect(host.querySelector('[data-id="older"]')).not.toBeNull();
+
+  it('shows everything a search found, finished or not', () => {
+    spaceStore.setPage(page([...spaces, { ...space('finished', null), status: 'done' }]), 'offsite');
+    show();
+    expect(row('older')).not.toBeNull();
+    expect(row('finished')).not.toBeNull();
     expect(host.querySelector('.schedule-history-toggle')).toBeNull();
   });
-  it('keeps older spaces with waiting agents visible', () => {
-    agentStore.setAgents([{
-      agentId: 'agent', spaceId: 'older', sessionId: 'session', status: 'waiting-approval',
-      summary: '', selectedText: '', source: 'sdk',
-      createdAt: '', pendingApprovalId: null, pendingPermissionKind: null,
-      pendingIntention: null, pendingPath: null, personaHandle: null, yoloMode: false,
-      sandboxed: false, quotedText: '', runLocation: 'local', anchor: { quote: '', prefix: '', suffix: '' },
-    }]);
-    act(() => root.render(<SpacesList {...actions} />));
-    expect(host.querySelector('[data-id="older"]')).not.toBeNull();
+
+  it('keeps a space in view while one of its workers needs an answer', () => {
+    agentStore.setPage(agentPage([worker('agent', 'older', 'running')]));
+    agentStore.addPrompt({ kind: 'question', request: { agentId: 'agent', requestId: 'r', question: 'Which city?', spaceId: '__page__older/Venues' } });
+    show();
+    expect(row('older')!.textContent).toContain('needs you');
+    expect(row('older')!.querySelector('.mini-agent')?.getAttribute('aria-label')).toBe('Worker, needs you: Compare venues');
     expect(host.querySelector('.schedule-history-toggle')).toBeNull();
-    expect(host.textContent).toContain('needs attention');
+  });
+
+  it('runs a button without opening the space it belongs to', () => {
+    agentStore.setPage(agentPage([worker('agent', 'manual', 'running')]));
+    show();
+    act(() => {
+      button('manual', 'Done: manual').click();
+      button('manual', 'Focus on this space').click();
+      button('manual', 'Delete space').click();
+      row('manual')!.querySelector<HTMLElement>('.mini-agent')!.click();
+    });
+    expect(actions.onToggleDone).toHaveBeenCalledExactlyOnceWith('manual');
+    expect(actions.onFocus).toHaveBeenCalledExactlyOnceWith('manual');
+    expect(actions.onDelete).toHaveBeenCalledExactlyOnceWith('manual');
+    expect(actions.onOpenWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: 'agent' }));
+    expect(actions.onOpen).not.toHaveBeenCalled();
+    act(() => row('manual')!.querySelector<HTMLElement>('[data-row-open]')!.click());
+    expect(actions.onOpen).toHaveBeenCalledExactlyOnceWith('manual');
+  });
+});
+
+describe('due dates', () => {
+  const field = () => host.querySelector<HTMLInputElement>('.due-editor input');
+  const submit = (text: string) => act(async () => {
+    field()!.value = text;
+    host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  });
+
+  it('keeps the field open with the reason when the date made no sense', async () => {
+    vi.mocked(actions.onSetDue).mockResolvedValueOnce("whim couldn't tell which day that is.");
+    show();
+    act(() => button('manual', 'Set a due date').click());
+    await submit('blursday');
+    expect(host.querySelector('.due-hint')?.textContent).toBe("whim couldn't tell which day that is.");
+    await submit('Friday');
+    expect(actions.onSetDue).toHaveBeenLastCalledWith('manual', 'Friday');
+    expect(field()).toBeNull();
+    expect(actions.onOpen).not.toHaveBeenCalled();
+  });
+
+  it('gives up on Escape, back on the row, without the key closing anything else', () => {
+    const behind = vi.fn();
+    document.addEventListener('keydown', behind);
+    spaceStore.setPage(page([{ ...space('manual'), due_at: 'someday' }]));
+    show();
+    act(() => row('manual')!.querySelector<HTMLElement>('.due-badge')!.click());
+    expect(field()!.value).toBe('someday');
+    act(() => { field()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+    expect(field()).toBeNull();
+    expect(document.activeElement?.textContent).toBe('manual');
+    expect(actions.onSetDue).not.toHaveBeenCalled();
+    expect(behind).not.toHaveBeenCalled();
+    document.removeEventListener('keydown', behind);
   });
 });

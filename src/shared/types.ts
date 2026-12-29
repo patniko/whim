@@ -254,7 +254,8 @@ export interface RecallMatch {
 // ── Canvas target (popout window) ───────────────────────
 
 export type CanvasTarget =
-  | { kind: 'space'; id: string; title: string }
+  /** `isNew`: made just now to write in, so it goes again if nothing gets written. */
+  | { kind: 'space'; id: string; title: string; isNew?: boolean }
   | { kind: 'skill'; id: string; title: string }
   | { kind: 'page'; spaceId: string; page: string; title: string }
   | { kind: 'file'; filePath: string; title: string };

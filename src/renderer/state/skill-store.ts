@@ -3,14 +3,13 @@ import { reconcileByKey } from './reconcile';
 
 export interface SkillState {
   skills: Skill[];
+  hydrated: boolean;
 }
 
 type Listener = () => void;
 
 class SkillStore {
-  private state: SkillState = {
-    skills: [],
-  };
+  private state: SkillState = { skills: [], hydrated: false };
   private listeners: Set<Listener> = new Set();
 
   getState(): Readonly<SkillState> {
@@ -19,9 +18,12 @@ class SkillStore {
 
   setSkills(skills: Skill[]): void {
     skills = reconcileByKey(this.state.skills, skills, skill => skill.id);
-    if (skills === this.state.skills) return;
-    this.state = { ...this.state, skills };
-    this.notify();
+    if (skills === this.state.skills && this.state.hydrated) return;
+    this.update({ skills, hydrated: true });
+  }
+
+  reset(): void {
+    this.update({ skills: [], hydrated: false });
   }
 
   getSkill(id: string): Skill | undefined {
@@ -35,10 +37,9 @@ class SkillStore {
     };
   }
 
-  private notify(): void {
-    for (const listener of this.listeners) {
-      listener();
-    }
+  private update(state: SkillState): void {
+    this.state = state;
+    for (const listener of this.listeners) listener();
   }
 }
 

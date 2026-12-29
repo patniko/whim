@@ -30,6 +30,20 @@ export function EmptyState({ icon, title, text, cta }: EmptyStateProps): React.R
   );
 }
 
+/** What a list shows before its first rows arrive, or instead of them. */
+export function NotLoaded({ what, failed, retry }: { what: string; failed: boolean; retry: () => void }): React.ReactElement {
+  return failed ? (
+    <div role="alert">
+      <EmptyState
+        icon="⚠️"
+        title={`whim couldn't load your ${what}`}
+        text="Nothing has been lost."
+        cta={{ label: 'Try again', onClick: retry }}
+      />
+    </div>
+  ) : <div className="list-loading" role="status">Loading…</div>;
+}
+
 /** Focus the main capture textarea (used by empty-state CTAs). */
 export function focusCaptureInput(): void {
   const el = document.getElementById('description-input') as HTMLTextAreaElement | null;

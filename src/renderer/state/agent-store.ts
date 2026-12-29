@@ -1,13 +1,13 @@
-import type { AgentListAllItem } from '../../shared/ipc-contract';
+import type { AgentListAllItem, AgentPendingInteractions } from '../../shared/ipc-contract';
+import type { AgentPage } from '../../shared/paging';
 import { equalPayload, reconcileByKey } from './reconcile';
 
-export interface AgentApproval {
-  agentId: string;
-  requestId: string;
-  permissionKind: string;
-  intention?: string;
-  path?: string;
-}
+/** Something a worker can't go on without. The payloads are main's own. */
+export type AgentPrompt =
+  | { kind: 'approval'; request: AgentPendingInteractions['approvals'][number] }
+  | { kind: 'question'; request: AgentPendingInteractions['userInputs'][number] }
+  | { kind: 'form'; request: AgentPendingInteractions['elicitations'][number] }
+  | { kind: 'blocked'; request: AgentPendingInteractions['sandboxBlocks'][number] };
 
 export interface AgentStep {
   toolCallId: string;
@@ -15,71 +15,41 @@ export interface AgentStep {
   status: 'running' | 'done' | 'failed';
 }
 
-export interface AgentPresence {
-  agentId: string;
-  spaceId: string;
-  persona: { name: string; handle: string; color?: string; imageUrl?: string };
-}
-
 export interface AgentRemoteInfo {
   enabled: boolean;
   url?: string;
 }
 
-/** A sandbox enforcement block awaiting user resolution. */
-export interface AgentSandboxBlock {
-  agentId: string;
-  requestId: string;
-  source: 'permission' | 'pre-tool' | 'post-tool-shell';
-  kind: 'read' | 'write' | 'shell' | 'mcp' | 'url' | 'web-fetch';
-  toolName?: string;
-  target: string;
-  intention?: string;
-  allowedDecisions?: Array<'allow-once' | 'allow-for-session' | 'disable'>;
-  layer?: string;
-  personaHandle?: string;
-}
-
 export interface AgentState {
   agents: AgentListAllItem[];
-  page: import('../../shared/paging').AgentPage | null;
-  processingSpaces: Set<string>;
-  activeSessionSpaces: Set<string>;
-  approvals: Map<string, AgentApproval>;
-  /**
-   * Pending sandbox blocks indexed first by agentId, then by requestId. An
-   * agent can have multiple concurrent pending blocks (e.g. parallel tool
-   * calls in mxc-only mode), so we key by requestId to avoid losing UI.
-   */
-  sandboxBlocks: Map<string, Map<string, AgentSandboxBlock>>;
+  page: (AgentPage & { trail?: string[] }) | null;
+  /** The last read failed, so what is shown may be missing or out of date. */
+  failed: boolean;
+  /** What each worker is waiting for, oldest first. No entry means nothing. */
+  prompts: Map<string, AgentPrompt[]>;
   steps: Map<string, AgentStep[]>;
-  presence: Map<string, AgentPresence>;
-  yoloMode: Map<string, boolean>;
   remoteState: Map<string, AgentRemoteInfo>;
 }
 
 type Listener = () => void;
 export const WORKER_PREVIEW_STEPS = 6;
 
-function createInitialAgentState(): AgentState {
-  return {
-    agents: [],
-    page: null,
-    processingSpaces: new Set(),
-    activeSessionSpaces: new Set(),
-    approvals: new Map(),
-    sandboxBlocks: new Map(),
-    steps: new Map(),
-    presence: new Map(),
-    yoloMode: new Map(),
-    remoteState: new Map(),
-  };
+const initialState = (): AgentState => ({
+  agents: [], page: null, failed: false, prompts: new Map(), steps: new Map(), remoteState: new Map(),
+});
+
+function promptsByAgent(prompts: AgentPrompt[]): Map<string, AgentPrompt[]> {
+  const byAgent = new Map<string, AgentPrompt[]>();
+  for (const prompt of prompts) {
+    const { agentId } = prompt.request;
+    byAgent.set(agentId, [...(byAgent.get(agentId) ?? []), prompt]);
+  }
+  return byAgent;
 }
 
 class AgentStore {
-  private state: AgentState = createInitialAgentState();
+  private state: AgentState = initialState();
   private listeners: Set<Listener> = new Set();
-  /** Monotonic counter for stale-fetch detection (replaces app.ts:renderGeneration). */
   private requestCounter = 0;
   private latestRequestId = 0;
 
@@ -87,188 +57,81 @@ class AgentStore {
     return this.state;
   }
 
-  setPage(page: import('../../shared/paging').AgentPage): void {
-    const visible = new Set(page.items.map(agent => agent.agentId));
+  setPage(page: NonNullable<AgentState['page']>): void {
+    const agents = reconcileByKey(this.state.agents, page.items, agent => agent.agentId);
+    page = { ...page, items: agents };
+    if (agents === this.state.agents && !this.state.failed && equalPayload(page, this.state.page)) return;
+    const visible = new Set(agents.map(agent => agent.agentId));
     const steps = new Map([...this.state.steps].filter(([id]) => visible.has(id)));
-    this.state = { ...this.state, page, steps };
-    this.setAgents(page.items, true);
-    this.notify();
+    this.update({ page, agents, steps, failed: false });
   }
 
-  setAgents(agents: AgentListAllItem[], hydrateDetails = false): void {
-    agents = reconcileByKey(this.state.agents, agents, agent => agent.agentId);
-    let approvals = this.state.approvals;
-    let yoloMode = this.state.yoloMode;
-    if (hydrateDetails) {
-      const nextApprovals = new Map(approvals);
-      const nextYolo = new Map<string, boolean>();
-      for (const agent of agents) {
-        // A pending live request is newer than any snapshot fallback.
-        if (agent.status === 'waiting-approval' && agent.pendingApprovalId && !nextApprovals.has(agent.agentId)) {
-          nextApprovals.set(agent.agentId, {
-            agentId: agent.agentId, requestId: agent.pendingApprovalId,
-            permissionKind: agent.pendingPermissionKind || 'permission',
-            intention: agent.pendingIntention ?? undefined, path: agent.pendingPath ?? undefined,
-          });
-        }
-        if (agent.yoloMode) nextYolo.set(agent.agentId, true);
-      }
-      if (nextApprovals.size !== approvals.size) approvals = nextApprovals;
-      if (nextYolo.size !== yoloMode.size || [...nextYolo.keys()].some(id => !yoloMode.has(id))) yoloMode = nextYolo;
-    }
-    if (agents === this.state.agents && approvals === this.state.approvals && yoloMode === this.state.yoloMode) return;
-    this.state = { ...this.state, agents, approvals, yoloMode };
-    this.notify();
+  setFailed(): void {
+    this.update({ failed: true });
   }
 
   reset(): void {
-    this.state = createInitialAgentState();
     this.nextRequestId();
-    this.notify();
+    this.update(initialState());
   }
 
-  // -- Processing spaces ----------------------------------------------------
+  // -- Prompts ---------------------------------------------------------------
 
-  addProcessingIntent(spaceId: string): void {
-    if (this.state.processingSpaces.has(spaceId)) return;
-    const next = new Set(this.state.processingSpaces);
-    next.add(spaceId);
-    this.state = { ...this.state, processingSpaces: next };
-    this.notify();
+  /** Replace every prompt with what main says is still waiting. */
+  setPrompts(pending: AgentPendingInteractions): void {
+    const prompts = promptsByAgent([
+      ...pending.approvals.map(request => ({ kind: 'approval' as const, request })),
+      ...pending.userInputs.map(request => ({ kind: 'question' as const, request })),
+      ...pending.elicitations.map(request => ({ kind: 'form' as const, request })),
+      ...pending.sandboxBlocks.map(request => ({ kind: 'blocked' as const, request })),
+    ]);
+    if (!equalPayload([...prompts], [...this.state.prompts])) this.update({ prompts });
   }
 
-  removeProcessingIntent(spaceId: string): void {
-    if (!this.state.processingSpaces.has(spaceId)) return;
-    const next = new Set(this.state.processingSpaces);
-    next.delete(spaceId);
-    this.state = { ...this.state, processingSpaces: next };
-    this.notify();
+  addPrompt(prompt: AgentPrompt): void {
+    const { agentId, requestId } = prompt.request;
+    const others = (this.state.prompts.get(agentId) ?? []).filter(({ request }) => request.requestId !== requestId);
+    this.update({ prompts: new Map(this.state.prompts).set(agentId, [...others, prompt]) });
   }
 
-  // -- Active sessions -------------------------------------------------------
-
-  setActiveSessionIntents(spaceIds: Set<string>): void {
-    if (spaceIds.size === this.state.activeSessionSpaces.size
-      && [...spaceIds].every(id => this.state.activeSessionSpaces.has(id))) return;
-    this.state = { ...this.state, activeSessionSpaces: new Set(spaceIds) };
-    this.notify();
+  removePrompt(agentId: string, requestId: string): void {
+    const waiting = this.state.prompts.get(agentId);
+    const left = waiting?.filter(({ request }) => request.requestId !== requestId);
+    if (!left || left.length === waiting!.length) return;
+    const prompts = new Map(this.state.prompts);
+    if (left.length > 0) prompts.set(agentId, left);
+    else prompts.delete(agentId);
+    this.update({ prompts });
   }
 
-  // -- Approvals -------------------------------------------------------------
-
-  setApproval(agentId: string, approval: AgentApproval): void {
-    if (equalPayload(this.state.approvals.get(agentId), approval)) return;
-    this.nextRequestId();
-    const next = new Map(this.state.approvals);
-    next.set(agentId, approval);
-    this.state = { ...this.state, approvals: next };
-    this.notify();
-  }
-
-  clearApproval(agentId: string): void {
-    if (!this.state.approvals.has(agentId)) return;
-    this.nextRequestId();
-    const next = new Map(this.state.approvals);
-    next.delete(agentId);
-    this.state = { ...this.state, approvals: next };
-    this.notify();
-  }
-
-  // -- Sandbox blocks --------------------------------------------------------
-
-  setSandboxBlock(block: AgentSandboxBlock): void {
-    const next = new Map(this.state.sandboxBlocks);
-    const existing = next.get(block.agentId);
-    const perAgent = existing ? new Map(existing) : new Map<string, AgentSandboxBlock>();
-    perAgent.set(block.requestId, block);
-    next.set(block.agentId, perAgent);
-    this.state = { ...this.state, sandboxBlocks: next };
-    this.notify();
-  }
-
-  clearSandboxBlock(agentId: string, requestId: string): void {
-    const existing = this.state.sandboxBlocks.get(agentId);
-    if (!existing || !existing.has(requestId)) return;
-    const next = new Map(this.state.sandboxBlocks);
-    const perAgent = new Map(existing);
-    perAgent.delete(requestId);
-    if (perAgent.size === 0) next.delete(agentId);
-    else next.set(agentId, perAgent);
-    this.state = { ...this.state, sandboxBlocks: next };
-    this.notify();
-  }
-
-  /** Returns total pending sandbox-block count across all agents. */
-  sandboxBlockCount(): number {
-    let n = 0;
-    for (const perAgent of this.state.sandboxBlocks.values()) n += perAgent.size;
-    return n;
+  /** A worker that has ended can't be answered. */
+  clearPrompts(agentId: string): void {
+    if (!this.state.prompts.has(agentId)) return;
+    const prompts = new Map(this.state.prompts);
+    prompts.delete(agentId);
+    this.update({ prompts });
   }
 
   // -- Steps -----------------------------------------------------------------
 
-  addStep(agentId: string, step: AgentStep): void {
-    const next = new Map(this.state.steps);
-    const existing = next.get(agentId) ?? [];
-    next.set(agentId, [...existing, step].slice(-WORKER_PREVIEW_STEPS));
-    this.state = { ...this.state, steps: next };
-    this.notify();
-  }
-
-  setSteps(agentId: string, steps: AgentStep[]): void {
-    const next = new Map(this.state.steps);
-    next.set(agentId, steps.slice(-WORKER_PREVIEW_STEPS));
-    this.state = { ...this.state, steps: next };
-    this.notify();
-  }
-
-  // -- Presence --------------------------------------------------------------
-
-  setPresence(agentId: string, presence: AgentPresence): void {
-    if (equalPayload(this.state.presence.get(agentId), presence)) return;
-    const next = new Map(this.state.presence);
-    next.set(agentId, presence);
-    this.state = { ...this.state, presence: next };
-    this.notify();
-  }
-
-  clearPresence(agentId: string): void {
-    if (!this.state.presence.has(agentId)) return;
-    const next = new Map(this.state.presence);
-    next.delete(agentId);
-    this.state = { ...this.state, presence: next };
-    this.notify();
-  }
-
-  // -- Yolo mode -------------------------------------------------------------
-
-  setYoloMode(agentId: string, enabled: boolean): void {
-    if (this.state.yoloMode.has(agentId) === enabled) return;
-    const next = new Map(this.state.yoloMode);
-    if (enabled) {
-      next.set(agentId, true);
-    } else {
-      next.delete(agentId);
-    }
-    this.state = { ...this.state, yoloMode: next };
-    this.notify();
+  /** Add a step to a worker's latest ones, or update the one already there. */
+  putStep(agentId: string, step: AgentStep): void {
+    const steps = this.state.steps.get(agentId) ?? [];
+    const next = steps.some(({ toolCallId }) => toolCallId === step.toolCallId)
+      ? steps.map(old => old.toolCallId === step.toolCallId ? step : old)
+      : [...steps, step].slice(-WORKER_PREVIEW_STEPS);
+    this.update({ steps: new Map(this.state.steps).set(agentId, next) });
   }
 
   // -- Remote control --------------------------------------------------------
 
   setRemoteState(agentId: string, info: AgentRemoteInfo | null): void {
     if (info?.enabled ? equalPayload(this.state.remoteState.get(agentId), info) : !this.state.remoteState.has(agentId)) return;
-    const next = new Map(this.state.remoteState);
-    if (info && info.enabled) {
-      next.set(agentId, info);
-    } else {
-      next.delete(agentId);
-    }
-    this.state = { ...this.state, remoteState: next };
-    this.notify();
+    const remoteState = new Map(this.state.remoteState);
+    if (info?.enabled) remoteState.set(agentId, info);
+    else remoteState.delete(agentId);
+    this.update({ remoteState });
   }
-
-  // -- Stale-fetch guards (replaces app.ts:renderGeneration) -----------------
 
   /** Reserve a new request id. Latest reservation wins. */
   nextRequestId(): number {
@@ -292,8 +155,11 @@ class AgentStore {
     if (equalPayload(agent, this.state.agents[index])) return;
     const agents = this.state.agents.slice();
     agents[index] = agent;
-    this.state = { ...this.state, agents };
-    this.notify();
+    this.update({ agents });
+  }
+
+  getAgent(agentId: string): AgentListAllItem | undefined {
+    return this.state.agents.find(agent => agent.agentId === agentId);
   }
 
   /** Subscribe to state changes. Returns an unsubscribe function (useSyncExternalStore-compatible). */
@@ -302,18 +168,6 @@ class AgentStore {
     return () => {
       this.listeners.delete(listener);
     };
-  }
-
-  // -- Derived state helpers --------------------------------------------------
-
-  getAgentsForIntent(spaceId: string): AgentListAllItem[] {
-    return this.state.agents.filter(a => a.spaceId === spaceId);
-  }
-
-  hasActiveAgent(spaceId: string): boolean {
-    return this.state.agents.some(
-      a => a.spaceId === spaceId && (a.status === 'running' || a.status === 'waiting-approval'),
-    );
   }
 
   /** Group agents by spaceId (skipping the workspace-level pseudo space). */
@@ -328,10 +182,9 @@ class AgentStore {
     return map;
   }
 
-  private notify(): void {
-    for (const listener of this.listeners) {
-      listener();
-    }
+  private update(changes: Partial<AgentState>): void {
+    this.state = { ...this.state, ...changes };
+    for (const listener of this.listeners) listener();
   }
 }
 

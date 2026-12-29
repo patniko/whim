@@ -1,12 +1,3 @@
-/**
- * MIGRATION NOTE: This file is being incrementally migrated to React components.
- * See src/renderer/MIGRATION.md for the migration plan.
- * New features should use:
- *   - src/renderer/ipc-client.ts (typed IPC)
- *   - src/renderer/state/ (space-store, agent-store)
- *   - src/renderer/views/ (React components)
- */
-
 import {
   conflictingHotkey,
   eventMatchesAccelerator,
@@ -14,91 +5,36 @@ import {
   keyboardEventToAccelerator,
   modifierEventToAccelerator,
 } from './lib/hotkeys';
+import { describeError } from './lib/describe-error';
 import { isValidTint } from './lib/tint';
-import { errorText } from './lib/error-text';
 import { DEFAULT_HOTKEYS } from '../shared/hotkeys';
-import { parseFrontmatter } from '../shared/frontmatter';
+import { splitComments } from '../shared/canvas-document';
+import { parseFrontmatter, serializeFrontmatter, tryParseFrontmatter } from '../shared/frontmatter';
 import { deriveMarkdownTitle, ensureMarkdownH1Title } from '../shared/markdown-title';
-import type { AgentPersona, CanvasCommit, CanvasSaveResult, CopilotAuthState, GitHubSignInMethod, GitHubSignInProgress, GitHubSignInResult, ProfilesState, ResolvedProfile, WindowToggleSource } from '../shared/ipc-contract';
-import type { ScheduleOptions } from '../shared/skill-schedule';
+import type {
+  AgentListAllItem, AgentPersona, CanvasCommit, CanvasSaveResult, CopilotAuthState, GitSyncStatus, ProfilesState, ResolvedProfile,
+} from '../shared/ipc-contract';
+import type {
+  CanvasAgentStateSnapshot, CanvasTarget, ExportFormat, Skill, SkillInvocationInput,
+} from '../shared/types';
+import type { WhimAPI } from '../shared/whim-api';
 import { createSchedulePicker, formatScheduleDate } from './scheduled-skills';
 import { mountGitHubAccount } from './github-account';
 import { trackSettingWrites, installSaveLifecycle } from './save-lifecycle';
 import { waitForCaptureStorage } from './startup';
 import { startTiming, observeRendererTasks, getPerformanceTimings } from './performance';
-const finishShellTiming = startTiming('startup.shell');
-observeRendererTasks();
-Object.defineProperty(window, '__whimPerformance', { value: getPerformanceTimings });
-
-interface RecurrenceResult {
-  should_recur: boolean;
-  reasoning: string;
-  next_due: string | null;
-  next_due_utc: string | null;
-}
-
-interface RecallMatch {
-  space_id: string;
-  description: string;
-  completed_at: string | null;
-  confidence: number;
-}
-
-interface Attachment {
-  type: 'url' | 'file';
-  name: string;
-  url: string;
-  relativePath?: string;
-  mimeType?: string;
-}
-
-interface Space {
-  id: string;
-  description: string;
-  client: string | null;
-  due_at: string | null;
-  due_at_utc: string | null;
-  recurrence: string | null;
-  completed_at: string | null;
-  folder: string | null;
-  session_id: string | null;
-  source_skill_id: string | null;
-  status: 'captured' | 'in_progress' | 'done';
-  created_at: string;
-  updated_at: string;
-}
-
-declare global { interface Window { whimAPI: WhimAPI } }
-const settingWrites = trackSettingWrites(window.whimAPI, () => { void settingsController?.refresh(); });
-const whimAPI = settingWrites.api;
-
-// ── Canvas window mode detection ────────────────────────
-const isCanvasMode = new URLSearchParams(window.location.search).get('mode') === 'canvas';
-const isSettingsMode = new URLSearchParams(window.location.search).get('mode') === 'settings';
-
-const descInput = document.getElementById('description-input') as HTMLTextAreaElement;
-const form = document.getElementById('capture-form') as HTMLFormElement;
-const listEl = document.getElementById('space-list') as HTMLDivElement;
-const countEl = document.getElementById('space-count') as HTMLSpanElement;
-const statusBar = document.getElementById('status-bar') as HTMLDivElement;
-window.addEventListener('whim:feature-load-failed', () => showStatus(
-  'Editor could not load. Drafts are kept; reconnect and retry, or save drafts before reloading.', true));
-const settingsBtn = document.getElementById('settings-btn') as HTMLButtonElement;
-const settingsOverlay = document.getElementById('settings-overlay') as HTMLDivElement;
-const mainView = document.getElementById('main-view') as HTMLDivElement;
-
-// ── Update banner ───────────────────────────────────────
-import { mountUpdateBanner } from './views/UpdateBanner';
-import { applyTheme, getResolvedTheme, normalizeChoice } from './theme';
+import { askForText, askToConfirm } from './dialogs';
+import { createDocumentSession, documentId, documentTarget, owningSpaceId, type WindowDocument } from './document-session';
+import { focusOn, loadFocus } from './focus-mode';
 import { initFontSetting } from './font-setting';
-
-// ── React migration: stores + IPC bridge + mount for the four main lists ──
-// The bridge owns collection refreshes; store subscriptions keep the remaining
-// imperative actions and keyboard-navigation mirrors current.
-import { spaceStore } from './state/space-store';
-import { agentStore, WORKER_PREVIEW_STEPS } from './state/agent-store';
+import { createStatusLine } from './status';
+import { applyTheme, getResolvedTheme, normalizeChoice } from './theme';
+import { isWebRemote } from './transport-mode';
+import { createVoiceCapture, drawSound } from './voice-capture';
+import { shouldStartHidden, shouldHideWindow, shouldPopOutCanvas, shouldCloseWindowOnCanvasClose } from './window-chrome';
+import { spaceStore, type SpaceFilter } from './state/space-store';
+import { agentStore } from './state/agent-store';
 import { skillStore } from './state/skill-store';
-import { historyStore } from './state/history-store';
 import { personaStore } from './state/persona-store';
 import {
   installIpcBridge,
@@ -106,116 +42,119 @@ import {
   loadAgentsSnapshot,
   loadSkillsSnapshot,
   loadPersonasSnapshot,
+  loadPromptsSnapshot,
   loadHistorySnapshot,
-  loadCanvasArtifactsSnapshot,
   refreshVisibleCollections,
   refreshSpaceActivity,
+  returnToFirstPages,
   restoreSpace,
   getWorkspaceGeneration,
-  openCanvasArtifact as openCanvasArtifactAndReconcile,
+  openCanvasArtifact,
 } from './state/ipc-bridge';
 import { mountLists } from './views/mount';
-import { isWebRemote } from './transport-mode';
-import { shouldStartHidden, shouldHideWindow, shouldPopOutCanvas, shouldCloseWindowOnCanvasClose } from './window-chrome';
-import type { WhimAPI } from '../shared/whim-api';
-import type { Skill as SharedSkill, CanvasAgentStateSnapshot, CanvasTarget, ExportFormat, SkillInvocationInput, SkillInvocationResult } from '../shared/types';
+import { humanizeToolName } from './views/list-utils';
+import { focusedRow, focusNextRow } from './views/row-navigation';
+import { mountUpdateBanner } from './views/UpdateBanner';
+import {
+  loadCanvasFeature, mountCanvas, unmountCanvas, getCanvasContent, saveCanvas as saveCanvasEditor, replaceCanvasContent,
+  setCanvasTheme, updateCanvasPresence, updateCanvasAgentThreadStatuses, updateCanvasAgentInteractions, updateCanvasDecorations,
+  updateCanvasAgentUsers, updateCanvasFrontmatter, toggleCanvasMode, getCanvasEditorMode, appendCanvasLink, focusCanvasEditor,
+  mountCanvasWorkerPanel, unmountCanvasWorkerPanel, isCanvasChatPaneOpen, closeCanvasChatPane,
+} from './canvas/lazy-mount';
+import { normalizeMentionLaunchText } from './canvas/editor/mentions';
+import type { MentionEvent } from './canvas/MarkdownCanvas';
+import type { CanvasAgentInteraction, CanvasPresence, CanvasUser, CanvasDecoration, CanvasThreadAgentStatus } from './canvas/types';
+import { loadChatFeature, mountChat, unmountChat } from './chat/lazy-mount';
 
-const recordingIndicator = document.getElementById('recording-indicator') as HTMLDivElement;
-const waveformCanvas = document.getElementById('waveform-canvas') as HTMLCanvasElement;
-const inputHints = document.getElementById('input-hints') as HTMLDivElement;
-const timelineBtn = document.getElementById('timeline-btn') as HTMLButtonElement | null;
-const timelineView = document.getElementById('timeline-view') as HTMLDivElement;
-const timelineBack = document.getElementById('timeline-back') as HTMLButtonElement;
-const timelineContent = document.getElementById('timeline-content') as HTMLDivElement;
-const pinBtn = document.getElementById('pin-btn') as HTMLButtonElement;
-const remoteBtn = document.getElementById('remote-btn') as HTMLButtonElement;
+const finishShellTiming = startTiming('startup.shell');
+observeRendererTasks();
+Object.defineProperty(window, '__whimPerformance', { value: getPerformanceTimings });
+
+declare global { interface Window { whimAPI: WhimAPI } }
+const settingWrites = trackSettingWrites(window.whimAPI, () => { void settingsController?.refresh(); });
+const whimAPI = settingWrites.api;
+
+// ── Window mode ─────────────────────────────────────────
+const windowMode = new URLSearchParams(window.location.search).get('mode');
+const isCanvasMode = windowMode === 'canvas';
+const isSettingsMode = windowMode === 'settings';
+/** The pane itself, on the desktop or in a browser, rather than a window it opened. */
+const isMainWindow = !isCanvasMode && !isSettingsMode;
+
+function element<T extends HTMLElement>(id: string): T {
+  return document.getElementById(id) as T;
+}
+
+const appEl = element('app');
+const mainView = element('main-view');
+const descInput = element<HTMLTextAreaElement>('description-input');
+const form = element<HTMLFormElement>('capture-form');
+const submitBtn = element<HTMLButtonElement>('submit-btn');
+const inputHints = element('input-hints');
+const waveformCanvas = element<HTMLCanvasElement>('waveform-canvas');
+const voiceFailed = element('voice-failed');
+const listEl = element('space-list');
+const agentSummaryEl = element('agent-summary');
+const countEl = element('space-count');
+const settingsBtn = element<HTMLButtonElement>('settings-btn');
+const settingsOverlay = element<HTMLDivElement>('settings-overlay');
+const pinBtn = element<HTMLButtonElement>('pin-btn');
+const remoteBtn = element<HTMLButtonElement>('remote-btn');
 
 // ── Welcome view refs ───────────────────────────────────
-const welcomeView = document.getElementById('welcome-view') as HTMLDivElement;
-const welcomeWorkspaceBtn = document.getElementById('welcome-workspace-btn') as HTMLButtonElement;
-const welcomeWorkspaceHint = document.getElementById('welcome-workspace-hint') as HTMLDivElement;
-const welcomeWorkspaceCheck = document.getElementById('welcome-workspace-check') as HTMLSpanElement;
-const welcomeStepWorkspace = document.getElementById('welcome-step-workspace') as HTMLDivElement;
-const welcomeStepSignIn = document.getElementById('welcome-step-signin') as HTMLDivElement;
-const welcomeSignInCheck = document.getElementById('welcome-signin-check') as HTMLSpanElement;
-const welcomeModelSelect = document.getElementById('welcome-model-select') as HTMLSelectElement;
-const welcomeModelHint = document.getElementById('welcome-model-hint') as HTMLDivElement;
+const welcomeView = element('welcome-view');
+const welcomeWorkspaceBtn = element<HTMLButtonElement>('welcome-workspace-btn');
+const welcomeWorkspaceHint = element('welcome-workspace-hint');
+const welcomeWorkspaceCheck = element('welcome-workspace-check');
+const welcomeStepWorkspace = element('welcome-step-workspace');
+const welcomeStepSignIn = element('welcome-step-signin');
+const welcomeSignInCheck = element('welcome-signin-check');
+const welcomeModelSelect = element<HTMLSelectElement>('welcome-model-select');
+const welcomeModelHint = element('welcome-model-hint');
 const WELCOME_MODEL_HINT = "Reads what you capture, and runs every agent that doesn't choose its own.";
-const welcomeModelCheck = document.getElementById('welcome-model-check') as HTMLSpanElement;
-const welcomeStepModel = document.getElementById('welcome-step-model') as HTMLDivElement;
-const welcomeStartBtn = document.getElementById('welcome-start-btn') as HTMLButtonElement;
+const welcomeModelCheck = element('welcome-model-check');
+const welcomeStepModel = element('welcome-step-model');
+const welcomeStartBtn = element<HTMLButtonElement>('welcome-start-btn');
 
 // ── Quick start tour refs ───────────────────────────────
-const tourView = document.getElementById('tour-view') as HTMLDivElement;
-const tourStepHotkey = document.getElementById('tour-step-hotkey') as HTMLElement;
-const tourStepTray = document.getElementById('tour-step-tray') as HTMLElement;
-const tourProgress = document.getElementById('tour-progress') as HTMLDivElement;
-const tourHotkeyChip = document.getElementById('tour-hotkey-chip') as HTMLButtonElement;
-const tourHotkeyReset = document.getElementById('tour-hotkey-reset') as HTMLButtonElement;
-const tourHotkeyHint = document.getElementById('tour-hotkey-hint') as HTMLDivElement;
-const tourCheckHide = document.getElementById('tour-check-hide') as HTMLLIElement;
-const tourCheckShow = document.getElementById('tour-check-show') as HTMLLIElement;
-const tourHotkeyNext = document.getElementById('tour-hotkey-next') as HTMLButtonElement;
-const tourHotkeySkip = document.getElementById('tour-hotkey-skip') as HTMLButtonElement;
-const tourTrayText = document.getElementById('tour-tray-text') as HTMLParagraphElement;
-const tourTrayTitle = document.getElementById('tour-step-tray-title') as HTMLHeadingElement;
-const tourTrayArrow = document.getElementById('tour-tray-arrow') as HTMLDivElement;
-const tourTrayCaption = document.getElementById('tour-tray-caption') as HTMLDivElement;
-const tourTrayKeys = document.getElementById('tour-tray-keys') as HTMLSpanElement;
-const tourCheckTrayHide = document.getElementById('tour-check-tray-hide') as HTMLLIElement;
-const tourCheckTrayClick = document.getElementById('tour-check-tray-click') as HTMLLIElement;
-const tourTrayHideFallback = document.getElementById('tour-tray-hide-fallback') as HTMLButtonElement;
-const tourTrayNext = document.getElementById('tour-tray-next') as HTMLButtonElement;
-const tourTraySkip = document.getElementById('tour-tray-skip') as HTMLButtonElement;
-const tourSkipAll = document.getElementById('tour-skip-all') as HTMLButtonElement;
+const tourView = element('tour-view');
+const tourStepHotkey = element('tour-step-hotkey');
+const tourStepTray = element('tour-step-tray');
+const tourProgress = element('tour-progress');
+const tourHotkeyChip = element<HTMLButtonElement>('tour-hotkey-chip');
+const tourHotkeyReset = element<HTMLButtonElement>('tour-hotkey-reset');
+const tourHotkeyHint = element('tour-hotkey-hint');
+const tourCheckHide = element('tour-check-hide');
+const tourCheckShow = element('tour-check-show');
+const tourHotkeyNext = element<HTMLButtonElement>('tour-hotkey-next');
+const tourHotkeySkip = element<HTMLButtonElement>('tour-hotkey-skip');
+const tourTrayText = element('tour-tray-text');
+const tourTrayTitle = element('tour-step-tray-title');
+const tourTrayArrow = element('tour-tray-arrow');
+const tourTrayCaption = element('tour-tray-caption');
+const tourTrayKeys = element('tour-tray-keys');
+const tourCheckTrayHide = element('tour-check-tray-hide');
+const tourCheckTrayClick = element('tour-check-tray-click');
+const tourTrayHideFallback = element<HTMLButtonElement>('tour-tray-hide-fallback');
+const tourTrayNext = element<HTMLButtonElement>('tour-tray-next');
+const tourTraySkip = element<HTMLButtonElement>('tour-tray-skip');
+const tourSkipAll = element<HTMLButtonElement>('tour-skip-all');
 
-let spaces: Space[] = [];
-// Track spaces being processed by LLM
-const processingSpaces = new Set<string>();
-// Track spaces with active running terminal sessions
-let activeSessionSpaces = new Set<string>();
-// Track agents per space for Spaces view
-let agentsBySpace = new Map<string, Array<{ agentId: string; status: string; summary: string; selectedText: string; quotedText?: string; source?: string }>>();
-// Current filter
-let currentFilter: 'open' | 'agents' | 'skills' | 'closed' = 'open';
-const filterOrder: Array<'open' | 'agents' | 'skills' | 'closed'> = ['open', 'skills', 'agents', 'closed'];
-let renderGeneration = 0;
-const filterBar = document.getElementById('filter-bar') as HTMLDivElement;
-const workspaceTabNameEl = document.getElementById('workspace-tab-name') as HTMLSpanElement | null;
-const newAgentBtn = document.getElementById('new-agent-btn') as HTMLButtonElement;
-const launchCliBtn = document.getElementById('launch-cli-btn') as HTMLButtonElement;
+// ── Status ──────────────────────────────────────────────
+const status = createStatusLine(element('status-bar'));
 
-const agentSummaryEl = document.getElementById('agent-summary') as HTMLDivElement;
-const queryResult = document.getElementById('query-result') as HTMLDivElement;
-const focusBanner = document.getElementById('focus-banner') as HTMLDivElement;
-const focusDesc = document.getElementById('focus-desc') as HTMLDivElement;
-const focusMeta = document.getElementById('focus-meta') as HTMLDivElement;
-const focusDone = document.getElementById('focus-done') as HTMLButtonElement;
-const focusClear = document.getElementById('focus-clear') as HTMLButtonElement;
-let focusedSpaceId: string | null = null;
-let selectedIndex = -1;
-let displayedSpaces: Space[] = [];
-let spaceRowsOwnedByReact = false;
-let searchResults: Space[] | null = null;
-let searchTimeout: ReturnType<typeof setTimeout> | null = null;
-let searchMode = false;
-let activeSearchQuery = '';
-const workersBadge = document.getElementById('workers-badge') as HTMLSpanElement;
+function showStatus(text: string, isError = false): void {
+  // Settings has a line of its own, beside its controls.
+  if (settingsController) settingsController.showStatus(text, isError);
+  else status.show(text, { error: isError });
+}
 
-// ── Git sync bar refs ───────────────────────────────────
-const gitSyncBar = document.getElementById('git-sync-bar') as HTMLDivElement;
-const gitSyncBranch = document.getElementById('git-sync-branch') as HTMLSpanElement;
-const gitSyncStatusEl = document.getElementById('git-sync-status') as HTMLSpanElement;
-const gitSyncPullBtn = document.getElementById('git-sync-pull') as HTMLButtonElement;
-const gitSyncPushBtn = document.getElementById('git-sync-push') as HTMLButtonElement;
-const gitSyncBehindCount = document.getElementById('git-sync-behind-count') as HTMLSpanElement;
-const gitSyncAheadCount = document.getElementById('git-sync-ahead-count') as HTMLSpanElement;
-const updateBannerRoot = document.getElementById('update-banner-root') as HTMLDivElement | null;
-let lastGitSyncAhead = 0;
-let lastGitSyncBehind = 0;
-let gitSyncInitialized = false;
-let gitSyncAvailable = false;
-let updateBannerVisible = false;
+function hideStatus(): void {
+  status.hide();
+}
+
+window.addEventListener('whim:feature-load-failed', () =>
+  showStatus("Part of whim didn't load. Check your connection and try again. Your text is still here.", true));
 
 // ── Platform detection ──────────────────────────────────
 // Set platform class on body for platform-adaptive styling
@@ -234,7 +173,6 @@ if (isWebRemote()) {
 }
 
 // ── Window slide animation ──────────────────────────────
-const appEl = document.getElementById('app')!;
 let windowSide: 'left' | 'right' = 'right';
 let windowVisualState: 'hidden' | 'sliding-in' | 'visible' | 'sliding-out' = 'hidden';
 let slideTransitionId = 0;
@@ -260,7 +198,7 @@ if (isWebRemote()) {
  */
 const canvasPopsOut = shouldPopOutCanvas({ isCanvasMode, isWebRemote: isWebRemote() });
 
-/** True where a canvas shares the window with the spaces list and must yield it back. */
+/** True where a canvas shares the window with the lists and must yield it back. */
 const canvasIsInline = !canvasPopsOut && !isCanvasMode;
 
 function slideIn(side: 'left' | 'right'): void {
@@ -306,7 +244,9 @@ function slideOut(callback?: () => void): void {
     return;
   }
 
-  // If already hidden or the window is in canvas/expanded mode, hide immediately
+  voice.stop();
+  if (isHelpOpen()) closeHelp();
+
   if (windowVisualState === 'hidden') {
     whimAPI.hideWindow();
     callback?.();
@@ -344,365 +284,183 @@ function slideOut(callback?: () => void): void {
   }, 150);
 }
 
-// ── Status bar helpers ──────────────────────────────────
-function showStatus(msg: string, isError = false): void {
-  if (settingsController) return settingsController.showStatus(msg, isError);
-  statusBar.textContent = msg;
-  statusBar.classList.remove('hidden', 'error');
-  if (isError) statusBar.classList.add('error');
-}
-
-function hideStatus(): void {
-  statusBar.classList.add('hidden');
-}
-
 // ── Workers badge ───────────────────────────────────────
+const workersBadge = element('workers-badge');
+const workersStatus = element('workers-status');
+
+/** Say on the tab, and to screen readers, how many workers can't go on alone. */
 function updateWorkersBadge(): void {
-  const sandboxPending = agentStore.sandboxBlockCount();
-  if ((agentApprovals.size > 0 || sandboxPending > 0) && currentFilter !== 'agents') {
-    workersBadge.classList.remove('hidden');
-  } else {
-    workersBadge.classList.add('hidden');
-  }
+  const waiting = agentStore.getState().prompts.size;
+  const needsYou = waiting === 0 ? '' : waiting === 1 ? '1 needs you' : `${waiting} need you`;
+  const label = needsYou ? `Workers: ${needsYou}` : 'Workers';
+  workersBadge.classList.toggle('hidden', waiting === 0);
+  const tab = workersBadge.closest<HTMLElement>('.filter-btn')!;
+  tab.title = label;
+  tab.setAttribute('aria-label', label);
+  if (workersStatus.textContent !== needsYou) workersStatus.textContent = needsYou && label;
 }
 
 // ── Git sync bar ────────────────────────────────────────
+const gitSyncBar = element('git-sync-bar');
+const gitSyncBranch = element('git-sync-branch');
+const gitSyncStatusEl = element('git-sync-status');
+const gitSyncPullBtn = element<HTMLButtonElement>('git-sync-pull');
+const gitSyncPushBtn = element<HTMLButtonElement>('git-sync-push');
+const gitSyncBehindCount = element('git-sync-behind-count');
+const gitSyncAheadCount = element('git-sync-ahead-count');
+const updateBannerRoot = element('update-banner-root');
+let lastGitSync: GitSyncStatus | null = null;
+let updateBannerVisible = false;
 
-function syncGitBarVisibility(): void {
-  gitSyncBar.classList.toggle('hidden', !gitSyncAvailable && !updateBannerVisible);
-  gitSyncBar.classList.toggle('git-sync-bar--git-unavailable', !gitSyncAvailable);
-}
+const NOT_SYNCED: Record<NonNullable<GitSyncStatus['unavailableReason']>, string> = {
+  'not-a-repo': "Not synced: this folder isn't a Git repository",
+  'no-upstream': 'Not synced: this branch has no remote',
+  'detached-head': 'Not synced: no branch is checked out',
+  'git-not-found': "Not synced: Git isn't installed",
+};
 
-if (updateBannerRoot) {
-  mountUpdateBanner(updateBannerRoot, {
-    onVisibilityChange: (visible) => {
-      updateBannerVisible = visible;
-      updateBannerRoot.classList.toggle('hidden', !visible);
-      syncGitBarVisibility();
-    },
-  });
-}
+/** Null until the first answer, and while no workspace is open. */
+function updateGitSyncBar(sync: GitSyncStatus | null): void {
+  const available = !!sync?.available;
+  gitSyncBar.classList.toggle('hidden', !sync && !updateBannerVisible);
+  gitSyncBranch.textContent = available && sync.branch ? `⎇ ${sync.branch}` : '';
+  gitSyncStatusEl.textContent = !sync ? ''
+    : !available ? NOT_SYNCED[sync.unavailableReason ?? 'no-upstream']
+    : sync.ahead === 0 && sync.behind === 0 ? '✓ synced' : '';
+  gitSyncBehindCount.textContent = String(sync?.behind ?? 0);
+  gitSyncAheadCount.textContent = String(sync?.ahead ?? 0);
+  gitSyncPullBtn.classList.toggle('hidden', !available || sync.behind === 0);
+  gitSyncPushBtn.classList.toggle('hidden', !available || sync.ahead === 0);
 
-function updateGitSyncBar(status: { available: boolean; branch: string | null; ahead: number; behind: number; unavailableReason?: string }): void {
-  gitSyncAvailable = status.available;
-
-  if (!status.available) {
-    gitSyncBranch.textContent = '';
-    gitSyncStatusEl.textContent = '';
-    gitSyncPullBtn.classList.add('hidden');
-    gitSyncPushBtn.classList.add('hidden');
-    syncGitBarVisibility();
-    return;
-  }
-
-  syncGitBarVisibility();
-  gitSyncBranch.textContent = status.branch ? `⎇ ${status.branch}` : '';
-  gitSyncBehindCount.textContent = String(status.behind);
-  gitSyncAheadCount.textContent = String(status.ahead);
-
-  // Show/hide buttons based on counts
-  gitSyncPullBtn.classList.toggle('hidden', status.behind === 0);
-  gitSyncPushBtn.classList.toggle('hidden', status.ahead === 0);
-
-  // Status text
-  if (status.ahead === 0 && status.behind === 0) {
-    gitSyncStatusEl.textContent = '✓ synced';
-  } else {
-    gitSyncStatusEl.textContent = '';
-  }
-
-  // Blink animation when counts change (skip initial load)
-  if (gitSyncInitialized && (status.ahead !== lastGitSyncAhead || status.behind !== lastGitSyncBehind)) {
+  // Draw the eye when the counts change, but not when they first appear.
+  if (available && lastGitSync?.available && (sync.ahead !== lastGitSync.ahead || sync.behind !== lastGitSync.behind)) {
     gitSyncBar.classList.remove('blink');
-    // Force reflow to restart animation
-    void gitSyncBar.offsetWidth;
+    void gitSyncBar.offsetWidth; // force reflow to restart the animation
     gitSyncBar.classList.add('blink');
-    gitSyncBar.addEventListener('animationend', () => {
-      gitSyncBar.classList.remove('blink');
-    }, { once: true });
+    gitSyncBar.addEventListener('animationend', () => gitSyncBar.classList.remove('blink'), { once: true });
   }
-
-  lastGitSyncAhead = status.ahead;
-  lastGitSyncBehind = status.behind;
-  gitSyncInitialized = true;
+  lastGitSync = sync;
 }
+
+mountUpdateBanner(updateBannerRoot, {
+  onVisibilityChange: (visible) => {
+    updateBannerVisible = visible;
+    updateBannerRoot.classList.toggle('hidden', !visible);
+    updateGitSyncBar(lastGitSync);
+  },
+});
 
 async function refreshGitSync(): Promise<void> {
+  const generation = getWorkspaceGeneration();
+  const sync = await whimAPI.gitSyncStatus().catch(() => null);
+  if (generation === getWorkspaceGeneration()) updateGitSyncBar(sync);
+}
+
+async function syncWithRemote(button: HTMLButtonElement, task: () => Promise<void>): Promise<void> {
+  if (button.classList.contains('loading')) return;
+  button.classList.add('loading');
+  button.setAttribute('aria-busy', 'true');
   try {
-    const status = await whimAPI.gitSyncStatus();
-    updateGitSyncBar(status);
-  } catch {
-    gitSyncAvailable = false;
-    syncGitBarVisibility();
+    await task();
+  } catch (error) {
+    showStatus(describeError(error, { fallback: "whim couldn't sync. Check your connection and try again." }), true);
+  } finally {
+    button.classList.remove('loading');
+    button.removeAttribute('aria-busy');
+    void refreshGitSync();
   }
 }
 
-if (gitSyncPushBtn) {
-  gitSyncPushBtn.addEventListener('click', async () => {
-    gitSyncPushBtn.classList.add('loading');
-    gitSyncPushBtn.textContent = '↑ …';
-    try {
-      const result = await whimAPI.gitPush();
-      if ('error' in result) {
-        showStatus(result.error, true);
-        setTimeout(hideStatus, 4000);
-      } else {
-        showStatus('✓ Pushed');
-        setTimeout(hideStatus, 2000);
-      }
-    } catch (err: any) {
-      showStatus(`Push failed: ${err.message}`, true);
-      setTimeout(hideStatus, 4000);
-    } finally {
-      gitSyncPushBtn.classList.remove('loading');
-      refreshGitSync();
-    }
+gitSyncPushBtn.addEventListener('click', () => void syncWithRemote(gitSyncPushBtn, async () => {
+  const result = await whimAPI.gitPush();
+  if ('error' in result) throw new Error(result.error);
+  showStatus('Pushed.');
+}));
+
+gitSyncPullBtn.addEventListener('click', () => void syncWithRemote(gitSyncPullBtn, async () => {
+  const result = await whimAPI.gitPull();
+  if (!('error' in result)) {
+    showStatus('Pulled.');
+    void refreshSpaceActivity(whimAPI);
+    return;
+  }
+  if (!result.conflict) throw new Error(result.error);
+  const worker = await whimAPI.quickLaunchAgent(
+    'The git workspace has diverging branches that cannot be fast-forwarded. ' +
+    'Please resolve the git merge conflict. Run `git pull --no-ff origin` to pull and merge, ' +
+    'then resolve any conflicts in the working directory and commit the result.',
+  );
+  if ('error' in worker) {
+    throw new Error("Both sides changed, and whim couldn't start a worker to merge them. Merge them with Git, then try again.");
+  }
+  status.show('Both sides changed. A worker is merging them.', {
+    actions: [{ label: 'Open', run: () => void openAgentChat(worker.agentId) }],
   });
-}
+}));
 
-if (gitSyncPullBtn) {
-  gitSyncPullBtn.addEventListener('click', async () => {
-    gitSyncPullBtn.classList.add('loading');
-    gitSyncPullBtn.textContent = '↓ …';
-    try {
-      const result = await whimAPI.gitPull();
-      if ('error' in result) {
-        if ((result as any).conflict) {
-          showStatus('⚠ Branches diverged — launching agent to resolve…', true);
-          setTimeout(hideStatus, 4000);
-          // Launch a worker to resolve the conflict
-          try {
-            await whimAPI.quickLaunchAgent(
-              'The git workspace has diverging branches that cannot be fast-forwarded. ' +
-              'Please resolve the git merge conflict. Run `git pull --no-ff origin` to pull and merge, ' +
-              'then resolve any conflicts in the working directory and commit the result.'
-            );
-          } catch {
-            showStatus('Failed to launch conflict resolver', true);
-            setTimeout(hideStatus, 4000);
-          }
-        } else {
-          showStatus(result.error, true);
-          setTimeout(hideStatus, 4000);
-        }
-      } else {
-        showStatus('✓ Pulled');
-        setTimeout(hideStatus, 2000);
-        loadSpaces();
-      }
-    } catch (err: any) {
-      showStatus(`Pull failed: ${err.message}`, true);
-      setTimeout(hideStatus, 4000);
-    } finally {
-      gitSyncPullBtn.classList.remove('loading');
-      refreshGitSync();
-    }
-  });
-}
+whimAPI.onGitSyncChanged(updateGitSyncBar);
 
-// Listen for sync status changes from main process
-whimAPI.onGitSyncChanged((status: any) => {
-  updateGitSyncBar(status);
-});
-
-// Refresh sync on window focus / visibility change
 document.addEventListener('visibilitychange', () => {
   void refreshVisibleCollections();
-  if (!document.hidden) {
-    refreshGitSync();
-  }
+  if (!document.hidden) void refreshGitSync();
 });
 
-// ── Filter bar ──────────────────────────────────────────
+// ── Tabs ────────────────────────────────────────────────
+const filterBar = element('filter-bar');
+const tabs = [...filterBar.querySelectorAll<HTMLButtonElement>('.filter-btn')];
 
-function getPlaceholderForFilter(filter: typeof currentFilter): string {
-  switch (filter) {
-    case 'agents': return 'What should an agent work on? (start with @ to pick a persona)';
-    case 'skills': return 'Describe a skill to create...';
-    default: return 'What needs to get done?';
+const currentTab = (): SpaceFilter => spaceStore.getState().filter;
+
+/** Read what the open tab lists. */
+function loadTab(): Promise<void> {
+  switch (currentTab()) {
+    case 'agents': return loadAgentsSnapshot(whimAPI, { invalidate: true });
+    case 'skills': return loadSkillsSnapshot(whimAPI, { invalidate: true });
+    case 'closed': return loadHistorySnapshot(whimAPI, { invalidate: true });
+    case 'open': return loadSpacesSnapshot(whimAPI, { invalidate: true });
   }
 }
 
-function getSearchPlaceholderForFilter(filter: typeof currentFilter): string {
-  switch (filter) {
-    case 'agents': return '🔍 Search agents...';
-    case 'skills': return '🔍 Search skills...';
-    default: return '🔍 Search spaces...';
-  }
-}
-
-
-function updatePromptHint(): void {
-  // Hint is now shown as placeholder text in the textarea
-}
-
-function setFilter(filter: typeof currentFilter): void {
-  if (filter === currentFilter) return;
-  currentFilter = filter;
+function setFilter(filter: SpaceFilter): void {
+  if (filter === currentTab()) return;
+  if (spaceStore.getState().searchMode) exitSearchMode();
   spaceStore.setFilter(filter);
-  void loadSpacesSnapshot(whimAPI, { invalidate: true }).catch(error => {
-    console.error('[lists] Failed to change page:', error);
-    showStatus('Could not load spaces. Try switching tabs again.');
-  });
-  filterBar.querySelectorAll('.filter-btn').forEach(b => {
-    b.classList.remove('active');
-    b.setAttribute('aria-selected', 'false');
-  });
-  const btn = filterBar.querySelector(`[data-filter="${filter}"]`) as HTMLElement;
-  if (btn) {
-    btn.classList.add('active');
-    btn.setAttribute('aria-selected', 'true');
+  returnToFirstPages();
+  for (const tab of tabs) {
+    const active = tab.dataset.filter === filter;
+    tab.classList.toggle('active', active);
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
   }
-
-  // Show capture form on Spaces, Workers, and Skills; hide on History
-  if (filter === 'closed') {
-    form.style.display = 'none';
-  } else {
-    form.style.display = '';
-    descInput.placeholder = getPlaceholderForFilter(filter);
-  }
-
-  // Agents tab shows the summary panel; all others hide it
-  if (filter === 'agents') {
-    agentSummaryEl.classList.remove('hidden');
-  } else {
-    agentSummaryEl.classList.add('hidden');
-  }
-
-  // Old new-agent button is replaced by the prompt box
-  newAgentBtn.classList.add('hidden');
-  launchCliBtn.classList.add('hidden');
-
-  // Exit search mode when switching tabs
-  if (searchMode) {
-    exitSearchMode();
-  }
-
-  // Close persona @-mention dropdown if open and clear any selection state.
+  form.classList.toggle('hidden', filter === 'closed');
+  agentSummaryEl.classList.toggle('hidden', filter !== 'agents');
+  listEl.scrollTop = 0;
   hideMentionDropdown();
-  selectedPersonaHandle = null;
-  selectedSkillMentionId = null;
-
-  updatePromptHint();
-  updateWorkersBadge();
-  render();
-}
-
-function visibleFilterOrder(): Array<typeof currentFilter> {
-  const fromDom = Array.from(filterBar.querySelectorAll<HTMLElement>('.filter-btn'))
-    .map(b => b.dataset.filter as typeof currentFilter)
-    .filter(f => filterOrder.includes(f));
-  return fromDom.length ? fromDom : filterOrder;
+  refreshCaptureBox();
+  void loadTab();
 }
 
 function focusActiveFilter(): void {
-  const btn = filterBar.querySelector('.filter-btn.active') as HTMLElement;
-  if (btn) btn.focus();
+  tabs.find(tab => tab.dataset.filter === currentTab())?.focus();
 }
 
 filterBar.addEventListener('click', (e) => {
-  const btn = (e.target as HTMLElement).closest('.filter-btn') as HTMLElement;
-  if (!btn) return;
-  const filter = btn.dataset.filter as typeof currentFilter;
-  if (filter) setFilter(filter);
+  const tab = (e.target as HTMLElement).closest<HTMLElement>('.filter-btn');
+  if (tab) setFilter(tab.dataset.filter as SpaceFilter);
 });
-
-/**
- * Only rows backed by a space are focusable — loose timeline events have no
- * space left to open, so arrow keys skip over them.
- */
-const ACTIVITY_ROW_SELECTOR = '.activity-row[tabindex]';
 
 filterBar.addEventListener('keydown', (e) => {
   if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
     e.preventDefault();
-    const order = visibleFilterOrder();
-    const idx = order.indexOf(currentFilter);
-    const next = e.key === 'ArrowRight'
-      ? order[(idx + 1) % order.length]
-      : order[(idx - 1 + order.length) % order.length];
-    setFilter(next);
-    focusActiveFilter();
-    return;
-  }
-  if (e.key === 'ArrowDown') {
-    e.preventDefault();
-    e.stopPropagation();
-    if (currentFilter === 'closed') {
-      // Activity tab: form is hidden, focus first activity row
-      const firstCard = listEl.querySelector(ACTIVITY_ROW_SELECTOR) as HTMLElement;
-      if (firstCard) firstCard.focus();
-    } else {
-      descInput.focus();
-    }
-    return;
-  }
-});
-
-// ── Activity row keyboard navigation (Activity tab) ─────
-listEl.addEventListener('keydown', (e) => {
-  const card = (e.target as HTMLElement).closest(ACTIVITY_ROW_SELECTOR) as HTMLElement;
-  if (!card || currentFilter !== 'closed') return;
-  const cards = Array.from(listEl.querySelectorAll(ACTIVITY_ROW_SELECTOR)) as HTMLElement[];
-  const idx = cards.indexOf(card);
-  if (e.key === 'ArrowUp') {
-    e.preventDefault();
-    e.stopPropagation();
-    if (idx <= 0) {
-      focusActiveFilter();
-    } else {
-      cards[idx - 1].focus();
-    }
+    const index = tabs.findIndex(tab => tab.dataset.filter === currentTab());
+    const next = tabs[(index + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+    setFilter(next.dataset.filter as SpaceFilter);
+    next.focus();
   } else if (e.key === 'ArrowDown') {
     e.preventDefault();
     e.stopPropagation();
-    if (idx < cards.length - 1) {
-      cards[idx + 1].focus();
-    }
-  } else if (e.key === 'Enter') {
-    e.preventDefault();
-    card.click();
-  }
-});
-
-// ── New Agent button ────────────────────────────────────
-newAgentBtn.addEventListener('click', () => {
-  openAgentChat(undefined as any, '', 'new');
-});
-
-newAgentBtn.addEventListener('keydown', (e) => {
-  if (e.key === 'ArrowUp') {
-    e.preventDefault();
-    e.stopPropagation();
-    focusActiveFilter();
-    return;
-  }
-  if (e.key === 'ArrowDown') {
-    e.preventDefault();
-    e.stopPropagation();
-    const items = listEl.querySelectorAll('.agent-card');
-    if (items.length > 0) {
-      selectedIndex = 0;
-      updateAgentSelection();
-      newAgentBtn.blur();
-    }
-    return;
-  }
-  if (e.key === 'Enter') {
-    e.preventDefault();
-    openAgentChat(undefined as any, '', 'new');
-    return;
-  }
-});
-
-// ── Launch CLI button ───────────────────────────────────
-launchCliBtn.addEventListener('click', async () => {
-  const result = await whimAPI.launchCliSession();
-  if (result && 'error' in result) {
-    console.error('[app] CLI launch failed:', result.error);
-  } else {
-    // Refresh agents list
-    if (currentFilter === 'agents') renderAgentsList();
+    if (currentTab() === 'closed') focusNextRow(listEl, 1);
+    else descInput.focus();
   }
 });
 
@@ -722,32 +480,26 @@ function loadSettingsControls(): Promise<NonNullable<typeof settingsController>>
 settingsBtn.addEventListener('click', () => whimAPI.openSettingsWindow());
 
 function closeSettings(): void {
-  void flushLocalDrafts().then(() => window.close(), error => showStatus(errorText(error), true));
+  void flushLocalDrafts().then(() => window.close(), error => showStatus(
+    describeError(error, { fallback: "whim couldn't save your settings. Try again before you close." }), true));
 }
 
 // ── Pin toggle ──────────────────────────────────────────
-pinBtn.addEventListener('click', async () => {
-  const current = pinBtn.classList.contains('active');
-  const next = !current;
-  whimAPI.setPinned(next);
-  pinBtn.classList.toggle('active', next);
-  pinBtn.title = next ? 'Unpin window' : 'Pin window (keep visible)';
-  pinBtn.setAttribute('aria-pressed', String(next));
-});
-
-whimAPI.onPinnedChanged((pinned: boolean) => {
+function showPinned(pinned: boolean): void {
   pinBtn.classList.toggle('active', pinned);
-  pinBtn.title = pinned ? 'Unpin window' : 'Pin window (keep visible)';
+  pinBtn.title = pinned ? 'Let the pane hide again' : 'Keep the pane open';
   pinBtn.setAttribute('aria-pressed', String(pinned));
-});
-
-async function loadPinState(): Promise<void> {
-  const pinned = await whimAPI.getPinned();
-  pinBtn.classList.toggle('active', pinned);
-  pinBtn.title = pinned ? 'Unpin window' : 'Pin window (keep visible)';
 }
 
-// ── Remote toggle + QR overlay ──────────────────────────
+pinBtn.addEventListener('click', () => {
+  const pinned = !pinBtn.classList.contains('active');
+  whimAPI.setPinned(pinned);
+  showPinned(pinned);
+});
+
+whimAPI.onPinnedChanged(showPinned);
+
+// ── Remote control + QR overlay ─────────────────────────
 let appRemoteUrl: string | null = null;
 let appRemoteAgentId: string | null = null;
 let appRemoteLoading = false;
@@ -757,19 +509,28 @@ let appRemoteHintTimer: ReturnType<typeof setTimeout> | null = null;
 let appRemoteOverlayEl: HTMLDivElement | null = null;
 
 function hideAppRemoteOverlay(): void {
-  if (appRemoteOverlayEl) {
-    appRemoteOverlayEl.remove();
-    appRemoteOverlayEl = null;
-  }
+  if (!appRemoteOverlayEl) return;
+  const hadFocus = appRemoteOverlayEl.contains(document.activeElement);
+  appRemoteOverlayEl.remove();
+  appRemoteOverlayEl = null;
+  if (hadFocus) remoteBtn.focus();
 }
 
-async function showAppRemoteOverlay(): Promise<void> {
-  hideAppRemoteOverlay();
+function refreshAppRemoteOverlay(): void {
+  if (appRemoteOverlayEl) showAppRemoteOverlay();
+}
+
+/** Show the overlay, or draw it again with what is known now. */
+function showAppRemoteOverlay(): void {
+  const focused = appRemoteOverlayEl?.contains(document.activeElement) ?? true;
+  appRemoteOverlayEl?.remove();
 
   const overlay = document.createElement('div');
   overlay.className = 'remote-overlay app-remote-overlay';
   overlay.style.position = 'fixed';
   overlay.style.inset = '0';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-label', 'Remote control');
 
   const backdrop = document.createElement('div');
   backdrop.className = 'remote-overlay-backdrop';
@@ -781,61 +542,63 @@ async function showAppRemoteOverlay(): Promise<void> {
 
   const header = document.createElement('div');
   header.className = 'remote-overlay-header';
-  header.innerHTML = `<span class="remote-overlay-title">📱 Remote Control</span>`;
+  const title = document.createElement('span');
+  title.className = 'remote-overlay-title';
+  title.textContent = '📱 Remote control';
   const closeBtn = document.createElement('button');
   closeBtn.className = 'remote-overlay-close';
   closeBtn.textContent = '✕';
+  closeBtn.setAttribute('aria-label', 'Close');
   closeBtn.addEventListener('click', hideAppRemoteOverlay);
-  header.appendChild(closeBtn);
+  header.append(title, closeBtn);
   panel.appendChild(header);
 
   const body = document.createElement('div');
   body.className = 'remote-overlay-body';
-
-  if (appRemoteUrl) {
+  const describe = (text: string): void => {
     const desc = document.createElement('p');
     desc.className = 'remote-overlay-desc';
-    desc.textContent = 'Scan the QR code or click the link to control this workspace from another device. Remote is enabled across all spaces.';
+    desc.textContent = text;
     body.appendChild(desc);
+  };
 
-    try {
-      const QRCode = (await import('qrcode')).default;
-      const dataUrl = await QRCode.toDataURL(appRemoteUrl, { width: 200, margin: 2 });
-      const qrWrap = document.createElement('div');
-      qrWrap.className = 'remote-overlay-qr';
-      const img = document.createElement('img');
-      img.src = dataUrl;
-      img.alt = 'QR Code for remote session';
-      qrWrap.appendChild(img);
-      body.appendChild(qrWrap);
-    } catch { /* QR generation failed */ }
+  if (appRemoteUrl) {
+    const url = appRemoteUrl;
+    describe('Scan the QR code or open the link to steer your workers from another device. It covers every space in this workspace.');
+
+    const qrWrap = document.createElement('div');
+    qrWrap.className = 'remote-overlay-qr';
+    const img = document.createElement('img');
+    img.alt = 'QR code for the remote control link';
+    qrWrap.appendChild(img);
+    body.appendChild(qrWrap);
+    void import('qrcode')
+      .then(({ default: QRCode }) => QRCode.toDataURL(url, { width: 200, margin: 2 }))
+      .then(dataUrl => { img.src = dataUrl; })
+      .catch(() => qrWrap.remove());
 
     const link = document.createElement('a');
     link.className = 'remote-overlay-link';
     link.href = '#';
-    link.textContent = appRemoteUrl;
-    link.addEventListener('click', (e) => { e.preventDefault(); whimAPI.openExternal(appRemoteUrl!); });
+    link.textContent = url;
+    link.addEventListener('click', (e) => { e.preventDefault(); void whimAPI.openExternal(url); });
     body.appendChild(link);
 
     const copyBtn = document.createElement('button');
     copyBtn.className = 'remote-overlay-copy';
     copyBtn.textContent = 'Copy link';
-    copyBtn.addEventListener('click', () => navigator.clipboard.writeText(appRemoteUrl!));
+    copyBtn.addEventListener('click', () => {
+      navigator.clipboard.writeText(url)
+        .then(() => showAppRemoteHint('Link copied.'), () => showAppRemoteHint("whim couldn't copy the link. Select it and copy it yourself."));
+    });
     body.appendChild(copyBtn);
   } else if (appRemoteLoading) {
-    const desc = document.createElement('p');
-    desc.className = 'remote-overlay-desc';
-    desc.textContent = 'Launching workspace agent and enabling remote control…';
-    body.appendChild(desc);
+    describe('Starting a worker and turning on remote control…');
   } else {
-    const desc = document.createElement('p');
-    desc.className = 'remote-overlay-desc';
-    desc.textContent = 'Remote control is enabled but no link is available yet. Make sure the workspace is a GitHub repository, then try again.';
-    body.appendChild(desc);
-
+    describe("There's no link yet. Make sure this workspace is a GitHub repository, then try again.");
     const retryBtn = document.createElement('button');
     retryBtn.className = 'remote-overlay-copy';
-    retryBtn.textContent = 'Launch workspace agent';
+    retryBtn.textContent = 'Try again';
     retryBtn.addEventListener('click', () => { void bootstrapAppRemote(); });
     body.appendChild(retryBtn);
   }
@@ -843,13 +606,14 @@ async function showAppRemoteOverlay(): Promise<void> {
   if (appRemoteHint) {
     const hint = document.createElement('div');
     hint.className = 'remote-overlay-hint';
+    hint.setAttribute('role', 'status');
     hint.textContent = appRemoteHint;
     body.appendChild(hint);
   }
 
   const resetBtn = document.createElement('button');
   resetBtn.className = 'remote-overlay-reset';
-  resetBtn.title = 'Disable and re-enable remote control to recover from a stuck link';
+  resetBtn.title = 'Turn remote control off and on again, in case the link stopped working';
   resetBtn.disabled = appRemoteResetting || appRemoteLoading;
   resetBtn.textContent = appRemoteResetting ? 'Resetting…' : 'Reset link';
   resetBtn.addEventListener('click', () => { void resetAppRemote(); });
@@ -857,10 +621,10 @@ async function showAppRemoteOverlay(): Promise<void> {
 
   const disableBtn = document.createElement('button');
   disableBtn.className = 'remote-overlay-disable';
-  disableBtn.textContent = 'Disable Remote Control';
-  disableBtn.addEventListener('click', async () => {
-    await whimAPI.setAppRemote(false);
-    hideAppRemoteOverlay();
+  disableBtn.textContent = 'Turn off remote control';
+  disableBtn.addEventListener('click', () => {
+    whimAPI.setAppRemote(false).then(hideAppRemoteOverlay,
+      () => showAppRemoteHint("whim couldn't turn off remote control. Try again."));
   });
   body.appendChild(disableBtn);
 
@@ -868,6 +632,7 @@ async function showAppRemoteOverlay(): Promise<void> {
   overlay.appendChild(panel);
   document.body.appendChild(overlay);
   appRemoteOverlayEl = overlay;
+  if (focused) closeBtn.focus();
 }
 
 /**
@@ -877,38 +642,34 @@ async function showAppRemoteOverlay(): Promise<void> {
 async function bootstrapAppRemote(): Promise<void> {
   if (appRemoteLoading) return;
   appRemoteLoading = true;
-  // Refresh the overlay so the user sees the loading state.
-  if (appRemoteOverlayEl) await showAppRemoteOverlay();
+  refreshAppRemoteOverlay();
   try {
     const result = await whimAPI.setAppRemote(true);
-    console.log('[remote] setAppRemote result:', JSON.stringify(result));
-    if ('agents' in result) {
-      const urlAgent = result.agents.find((a: { url?: string }) => a.url);
-      if (urlAgent?.url) {
-        appRemoteUrl = urlAgent.url;
-        appRemoteAgentId = urlAgent.agentId;
-      }
-      // If still no URL, the onAppRemoteChanged or onAgentRemoteChanged
-      // events will update appRemoteUrl and we refresh the overlay then.
-    } else if ('error' in result) {
-      console.error('[remote] setAppRemote error:', result.error);
+    if ('error' in result) throw new Error(result.error);
+    const urlAgent = result.agents.find(a => a.url);
+    if (urlAgent?.url) {
+      appRemoteUrl = urlAgent.url;
+      appRemoteAgentId = urlAgent.agentId;
     }
-  } catch (err) {
-    console.error('[remote] setAppRemote threw:', err);
+    // If still no URL, the onAppRemoteChanged or onAgentRemoteChanged
+    // events will update appRemoteUrl and we refresh the overlay then.
+  } catch (error) {
+    console.error('[remote] could not turn on remote control', error);
+    showAppRemoteHint(describeError(error, { fallback: "whim couldn't turn on remote control. Check your connection and try again." }));
   } finally {
     appRemoteLoading = false;
-    if (appRemoteOverlayEl) await showAppRemoteOverlay();
+    refreshAppRemoteOverlay();
   }
 }
 
 function showAppRemoteHint(msg: string): void {
   if (appRemoteHintTimer) clearTimeout(appRemoteHintTimer);
   appRemoteHint = msg;
-  if (appRemoteOverlayEl) void showAppRemoteOverlay();
+  refreshAppRemoteOverlay();
   appRemoteHintTimer = setTimeout(() => {
     appRemoteHint = null;
-    if (appRemoteOverlayEl) void showAppRemoteOverlay();
-  }, 3000);
+    refreshAppRemoteOverlay();
+  }, 6000);
 }
 
 /**
@@ -919,118 +680,79 @@ function showAppRemoteHint(msg: string): void {
  */
 async function resetAppRemote(): Promise<void> {
   if (appRemoteResetting || appRemoteLoading) return;
-
-  const targetAgentId = appRemoteAgentId;
-  const api = whimAPI as typeof whimAPI & {
-    resetAgentRemote?: (agentId: string) => Promise<
-      { enabled: boolean; remoteSteerable: boolean; url?: string; changed: boolean } | { error: string }
-    >;
-  };
-
-  if (!targetAgentId || !api.resetAgentRemote) {
-    // Nothing to reset — bootstrap from scratch instead.
+  const agentId = appRemoteAgentId;
+  if (!agentId) {
     await bootstrapAppRemote();
     return;
   }
 
   appRemoteResetting = true;
-  if (appRemoteOverlayEl) await showAppRemoteOverlay();
+  refreshAppRemoteOverlay();
   try {
-    const result = await api.resetAgentRemote(targetAgentId);
-    if ('error' in result) {
-      console.error('[remote] reset error:', result.error);
-      showAppRemoteHint(result.error);
-    } else if (result.url) {
+    const result = await whimAPI.resetAgentRemote(agentId);
+    if ('error' in result) throw new Error(result.error);
+    if (result.url) {
       // The push event will also update appRemoteUrl, but set it now so the
       // overlay refreshes immediately.
       appRemoteUrl = result.url;
-      appRemoteAgentId = targetAgentId;
-      showAppRemoteHint(result.changed ? 'Generated a new link' : 'Link is unchanged');
+      appRemoteAgentId = agentId;
+      showAppRemoteHint(result.changed ? 'You have a new link.' : 'The link is still the same.');
     } else {
-      showAppRemoteHint('Remote was reset but no link was returned.');
+      showAppRemoteHint('Remote control was reset, but there is no link yet.');
     }
-  } catch (err: any) {
-    console.error('[remote] reset threw:', err);
-    showAppRemoteHint(err?.message || 'Failed to reset remote control');
+  } catch (error) {
+    console.error('[remote] reset failed', error);
+    showAppRemoteHint(describeError(error, { fallback: "whim couldn't reset the link. Try again." }));
   } finally {
     appRemoteResetting = false;
-    if (appRemoteOverlayEl) await showAppRemoteOverlay();
+    refreshAppRemoteOverlay();
   }
 }
 
-remoteBtn.addEventListener('click', async () => {
+remoteBtn.addEventListener('click', () => {
   // Always show the overlay immediately so the user gets feedback.
-  await showAppRemoteOverlay();
+  showAppRemoteOverlay();
   // If we don't have a URL yet, bootstrap (launches a workspace supervisor
   // if needed and enables remote on it).  The backend coalesces concurrent
   // calls so multiple rapid clicks are safe.
-  if (!appRemoteUrl && !appRemoteLoading) {
-    await bootstrapAppRemote();
-  }
+  if (!appRemoteUrl) void bootstrapAppRemote();
 });
 
-whimAPI.onAppRemoteChanged((data: { enabled: boolean; agents: Array<{ agentId: string; url?: string }> }) => {
-  remoteBtn.classList.toggle('active', data.enabled);
-  const urlAgent = data.enabled ? data.agents.find(a => a.url) : undefined;
-  if (data.enabled) {
-    if (urlAgent?.url) {
-      appRemoteUrl = urlAgent.url;
-      appRemoteAgentId = urlAgent.agentId;
-    } else {
-      // Enabled but no URL yet — clear any stale state so the next click
-      // can bootstrap a fresh worker.
-      appRemoteUrl = null;
-      appRemoteAgentId = null;
-    }
-    remoteBtn.title = appRemoteUrl
-      ? 'Remote control ON — click to view link'
-      : 'Remote control ON — click to launch a worker';
-    if (appRemoteOverlayEl) showAppRemoteOverlay();
-  } else {
-    appRemoteUrl = null;
-    appRemoteAgentId = null;
-    remoteBtn.title = 'Enable remote control';
-    hideAppRemoteOverlay();
-  }
-});
-
-async function loadRemoteState(): Promise<void> {
-  try {
-    const status = await whimAPI.getAppRemoteStatus();
-    if ('enabled' in status) {
-      remoteBtn.classList.toggle('active', status.enabled);
-      if (status.enabled) {
-        const urlAgent = status.agents.find(a => a.url);
-        if (urlAgent?.url) {
-          appRemoteUrl = urlAgent.url;
-          appRemoteAgentId = urlAgent.agentId;
-        }
-        remoteBtn.title = appRemoteUrl
-          ? 'Remote control ON — click to view link'
-          : 'Remote control ON — click to launch a worker';
-      } else {
-        remoteBtn.title = 'Enable remote control';
-      }
-    }
-  } catch { /* not critical */ }
+function showAppRemote({ enabled, agents }: { enabled: boolean; agents: Array<{ agentId: string; url?: string }> }): void {
+  const urlAgent = enabled ? agents.find(a => a.url) : undefined;
+  // Without a link, forget the old one so the next click starts a fresh worker.
+  appRemoteUrl = urlAgent?.url ?? null;
+  appRemoteAgentId = urlAgent?.agentId ?? null;
+  remoteBtn.classList.toggle('active', enabled);
+  remoteBtn.setAttribute('aria-pressed', String(enabled));
+  remoteBtn.title = enabled ? 'Remote control is on. Show the link' : 'Turn on remote control';
+  if (enabled) refreshAppRemoteOverlay();
+  else hideAppRemoteOverlay();
 }
 
-async function loadSettings(): Promise<void> {
-  await loadThemeSetting();
+whimAPI.onAppRemoteChanged(showAppRemote);
+
+/** Forget the link once the worker behind it can't be reached any more. */
+function forgetAppRemote(agentId: string): void {
+  if (appRemoteAgentId !== agentId) return;
+  appRemoteUrl = null;
+  appRemoteAgentId = null;
+  refreshAppRemoteOverlay();
 }
 
 // ── Theme ───────────────────────────────────────────────
 void initFontSetting(whimAPI)
-  .catch(error => showStatus(error instanceof Error ? error.message : 'Font setting could not load', true));
+  .catch(error => showStatus(describeError(error, { fallback: "whim couldn't load your font. It's using the standard one." }), true));
 
 // Theme resolve/apply/persist + OS-change handling lives in ./theme.
 // app.ts only loads the stored choice and wires the Settings control.
-
 async function loadThemeSetting(): Promise<void> {
   const stored = normalizeChoice(await whimAPI.getSetting('theme'));
   applyTheme(stored);
   settingsController?.syncThemeControl(stored);
 }
+
+// ── Agents ──────────────────────────────────────────────
 let personas: AgentPersona[] = [];
 const DEFAULT_AGENT_HANDLE = 'agent';
 const DEFAULT_AGENT_INSTRUCTIONS = 'Follow the users instructions and respond to comments or create comments when you work on canvas.md documents.';
@@ -1050,236 +772,114 @@ function ensureDefaultAgent(): void {
   }
 }
 
-// ── Voice Input (spacebar-triggered) ────────────────────
-let mediaRecorder: MediaRecorder | null = null;
-let audioChunks: Blob[] = [];
-let isRecording = false;
-let isStartingRecording = false;
-let audioStream: MediaStream | null = null;
+// ── Capture box ─────────────────────────────────────────
+const PLACEHOLDERS: Record<SpaceFilter, string> = {
+  open: 'What needs to get done?',
+  closed: '',
+  skills: 'Describe a skill to create…',
+  agents: 'What should a worker do? Start with @ to pick an agent',
+};
+const SEARCH_PLACEHOLDERS: Record<SpaceFilter, string> = {
+  open: '🔍 Search spaces…',
+  closed: '',
+  skills: '🔍 Search skills…',
+  agents: '🔍 Search workers…',
+};
 
-// Waveform visualizer state
-let analyserCtx: AudioContext | null = null;
-let analyserNode: AnalyserNode | null = null;
-let animFrameId: number | null = null;
+/** Bring the box in line with what is in it and what it is for. */
+function refreshCaptureBox(): void {
+  const { filter, searchMode } = spaceStore.getState();
+  const hint = searchMode ? SEARCH_PLACEHOLDERS[filter] : PLACEHOLDERS[filter];
+  descInput.placeholder = hint;
+  descInput.setAttribute('aria-label', hint);
+  descInput.classList.toggle('search-mode', searchMode);
+  inputHints.classList.toggle('hidden', searchMode || descInput.value !== '' || voice.state() === 'recording');
 
-function startWaveform(stream: MediaStream): void {
-  analyserCtx = new AudioContext();
-  const source = analyserCtx.createMediaStreamSource(stream);
-  analyserNode = analyserCtx.createAnalyser();
-  analyserNode.fftSize = 256;
-  analyserNode.smoothingTimeConstant = 0.7;
-  source.connect(analyserNode);
-
-  // Size canvas to match textarea dimensions
-  const rect = descInput.getBoundingClientRect();
-  const dpr = window.devicePixelRatio || 1;
-  waveformCanvas.width = rect.width * dpr;
-  waveformCanvas.height = rect.height * dpr;
-  waveformCanvas.style.height = `${rect.height}px`;
-
-  const ctx = waveformCanvas.getContext('2d')!;
-  ctx.scale(dpr, dpr);
-  const w = rect.width;
-  const h = rect.height;
-  const bufLen = analyserNode.frequencyBinCount;
-  const dataArray = new Uint8Array(bufLen);
-
-  // Use ~40 bars centered in the canvas
-  const barCount = 40;
-  const barGap = 2;
-  const totalBarWidth = w * 0.7;
-  const barWidth = (totalBarWidth - barGap * (barCount - 1)) / barCount;
-  const startX = (w - totalBarWidth) / 2;
-  const isDark = document.body.classList.contains('dark');
-
-  function draw(): void {
-    analyserNode!.getByteFrequencyData(dataArray);
-    ctx.clearRect(0, 0, w, h);
-
-    for (let i = 0; i < barCount; i++) {
-      // Map bar index to frequency bin (skip very low frequencies)
-      const binIndex = Math.floor((i + 2) * (bufLen * 0.6) / barCount);
-      const val = dataArray[Math.min(binIndex, bufLen - 1)] / 255;
-      const minBar = 3;
-      const barH = Math.max(minBar, val * (h * 0.75));
-      const x = startX + i * (barWidth + barGap);
-      const y = (h - barH) / 2;
-
-      const alpha = 0.4 + val * 0.6;
-      ctx.fillStyle = isDark
-        ? `rgba(248, 113, 113, ${alpha})`
-        : `rgba(239, 68, 68, ${alpha})`;
-      ctx.beginPath();
-      ctx.roundRect(x, y, barWidth, barH, barWidth / 2);
-      ctx.fill();
-    }
-
-    animFrameId = requestAnimationFrame(draw);
-  }
-
-  animFrameId = requestAnimationFrame(draw);
-}
-
-function stopWaveform(): void {
-  if (animFrameId !== null) {
-    cancelAnimationFrame(animFrameId);
-    animFrameId = null;
-  }
-  if (analyserCtx) {
-    analyserCtx.close().catch(() => {});
-    analyserCtx = null;
-    analyserNode = null;
-  }
-}
-
-async function startRecording(): Promise<void> {
-  if (isStartingRecording) return;
-  isStartingRecording = true;
-  try {
-    audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    mediaRecorder = new MediaRecorder(audioStream, { mimeType: 'audio/webm' });
-    audioChunks = [];
-
-    mediaRecorder.ondataavailable = (e) => {
-      if (e.data.size > 0) audioChunks.push(e.data);
-    };
-
-    mediaRecorder.onstop = async () => {
-      stopWaveform();
-      audioStream?.getTracks().forEach(t => t.stop());
-      audioStream = null;
-
-      if (audioChunks.length === 0) {
-        showStatus('No audio captured', true);
-        setInputState('idle');
-        return;
-      }
-
-      setInputState('transcribing');
-      showStatus('✨ Transcribing...');
-
-      try {
-        const blob = new Blob(audioChunks, { type: 'audio/webm' });
-        const float32 = await blobToFloat32(blob);
-        const text = await whimAPI.transcribe(Array.from(float32));
-
-        if (text) {
-          descInput.value = text;
-          showStatus('✓ Voice captured — press Enter to save');
-          setTimeout(hideStatus, 3000);
-        } else {
-          showStatus('No speech detected', true);
-        }
-      } catch (err) {
-        console.error('Transcription failed:', err);
-        showStatus('Transcription failed', true);
-      } finally {
-        setInputState('idle');
-      }
-    };
-
-    isRecording = true;
-    descInput.value = '';
-    startWaveform(audioStream);
-    setInputState('recording');
-    showStatus('🎤 Listening... press space to stop');
-    mediaRecorder.start();
-  } catch (err: any) {
-    console.error('Microphone error:', err);
-    stopWaveform();
-    audioStream?.getTracks().forEach(t => t.stop());
-    audioStream = null;
-    setInputState('idle');
-    if (err.name === 'NotAllowedError') {
-      showStatus('Microphone access denied', true);
-    } else {
-      showStatus(`Mic error: ${err.message}`, true);
-    }
-  } finally {
-    isStartingRecording = false;
-  }
-}
-
-function stopRecording(): void {
-  isRecording = false;
-  stopWaveform();
-  if (mediaRecorder && mediaRecorder.state === 'recording') {
-    mediaRecorder.stop();
-  }
-}
-
-function setInputState(state: 'idle' | 'recording' | 'transcribing'): void {
-  voiceInputState = state;
-  descInput.classList.remove('recording', 'transcribing');
-  recordingIndicator.classList.add('hidden');
-  const submitBtn = document.getElementById('submit-btn') as HTMLButtonElement | null;
-
-  switch (state) {
-    case 'recording':
-      descInput.classList.add('hidden');
-      waveformCanvas.classList.remove('hidden');
-      descInput.placeholder = 'Listening... press space to stop';
-      inputHints.classList.add('hidden');
-      if (submitBtn) submitBtn.style.display = 'none';
-      break;
-    case 'transcribing':
-      waveformCanvas.classList.add('hidden');
-      descInput.classList.remove('hidden');
-      descInput.classList.add('transcribing');
-      descInput.placeholder = 'Transcribing...';
-      inputHints.classList.add('hidden');
-      if (submitBtn) submitBtn.style.display = 'none';
-      break;
-    default:
-      waveformCanvas.classList.add('hidden');
-      descInput.classList.remove('hidden');
-      descInput.placeholder = searchMode ? getSearchPlaceholderForFilter(currentFilter) : getPlaceholderForFilter(currentFilter);
-      inputHints.classList.toggle('hidden', searchMode || descInput.value.length > 0);
-      if (submitBtn) submitBtn.style.display = '';
-  }
-}
-
-async function blobToFloat32(blob: Blob): Promise<Float32Array> {
-  const arrayBuffer = await blob.arrayBuffer();
-  const audioCtx = new AudioContext({ sampleRate: 16000 });
-  const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer);
-  const channelData = audioBuffer.getChannelData(0);
-  audioCtx.close();
-  return channelData;
-}
-
-// Auto-resize textarea
-function autoResize(): void {
   descInput.style.height = 'auto';
   const maxHeight = 120; // ~5 lines
-  descInput.style.height = Math.min(descInput.scrollHeight, maxHeight) + 'px';
+  descInput.style.height = `${Math.min(descInput.scrollHeight, maxHeight)}px`;
   descInput.style.overflowY = descInput.scrollHeight > maxHeight ? 'auto' : 'hidden';
 }
 
-descInput.addEventListener('input', autoResize);
+/** Put text in the box with the caret after it. */
+function setCaptureText(text: string): void {
+  descInput.value = text;
+  descInput.setSelectionRange(text.length, text.length);
+  refreshCaptureBox();
+}
 
-// Show/hide input hints based on whether textarea has content
-descInput.addEventListener('input', () => {
-  inputHints.classList.toggle('hidden', descInput.value.length > 0);
+/** Empty the box after its text was used, unless the user has typed on. */
+function clearCaptureText(submitted: string): void {
+  if (descInput.value !== submitted) return;
+  setCaptureText('');
+  hideMentionDropdown();
+}
+
+descInput.addEventListener('input', refreshCaptureBox);
+
+// ── Voice ───────────────────────────────────────────────
+let stopDrawing: (() => void) | undefined;
+
+const voice = createVoiceCapture({
+  transcribe: samples => whimAPI.transcribe(samples),
+  changed(state, stream) {
+    stopDrawing?.();
+    stopDrawing = undefined;
+    const recording = state === 'recording';
+    const { width, height } = descInput.getBoundingClientRect();
+    descInput.classList.toggle('hidden', recording);
+    waveformCanvas.classList.toggle('hidden', !recording);
+    if (recording) stopDrawing = drawSound(waveformCanvas, stream!, width, height);
+    voiceFailed.classList.toggle('hidden', state !== 'failed');
+
+    submitBtn.textContent = recording ? '■' : '↩';
+    submitBtn.title = recording ? 'Stop recording' : 'Save (Enter)';
+    submitBtn.setAttribute('aria-label', recording ? 'Stop recording' : 'Save');
+    refreshCaptureBox();
+    // The control that had focus may just have been hidden.
+    if (document.activeElement === document.body || document.activeElement === submitBtn) {
+      (recording ? submitBtn : descInput).focus();
+    }
+
+    if (recording) status.show('Listening… Press Space to stop.', { lasting: true });
+    else if (state === 'transcribing') status.show('Turning your words into text…', { lasting: true });
+    else hideStatus();
+  },
+  heard(text) {
+    const before = descInput.value.trimEnd();
+    setCaptureText(before ? `${before} ${text}` : text);
+    descInput.focus();
+    // Search and @mentions follow what is typed; speaking counts too.
+    descInput.dispatchEvent(new Event('input', { bubbles: true }));
+    if (!spaceStore.getState().searchMode) showStatus('Press Enter to save.');
+  },
+  nothing: message => showStatus(message, true),
 });
 
-// ── Prompt @-mention autocomplete ────────────────────────
-// When the prompt starts with @<token>, show a dropdown of matching personas
-// and skills. Agent mentions launch workers; skill mentions create runnable
-// canvases.
-type PromptMentionCandidate =
-  | { kind: 'agent'; handle: string; emoji?: string; instructions?: string }
-  | { kind: 'skill'; handle: string; skillId: string; name: string; emoji?: string; description?: string };
+element('voice-retry').addEventListener('click', () => void voice.retry());
+element('voice-discard').addEventListener('click', () => {
+  voice.discard();
+  descInput.focus();
+});
+submitBtn.addEventListener('click', (e) => {
+  if (voice.state() !== 'recording') return;
+  e.preventDefault();
+  voice.stop();
+});
 
-const mentionDropdown = document.getElementById('persona-mention-dropdown') as HTMLDivElement;
-let mentionMatches: PromptMentionCandidate[] = [];
+// ── Prompt @-mention autocomplete ───────────────────────
+// When the prompt starts with @<token>, show a dropdown of matching agents and
+// skills. Agent mentions launch workers; skill mentions create runnable
+// canvases.
+type PromptMention =
+  | { kind: 'agent'; handle: string; label: string; emoji?: string; description?: string }
+  | { kind: 'skill'; handle: string; label: string; emoji?: string; description?: string };
+
+const mentionDropdown = element('persona-mention-dropdown');
+let mentionMatches: PromptMention[] = [];
 let mentionSelectedIndex = 0;
-// Persona handle the user has explicitly selected (via dropdown or by typing
-// a complete valid handle).  Cleared if the user edits the leading mention
-// away.  Used at submit time as the source of truth, with raw-text parsing
-// as a fallback for hand-typed handles.
-let selectedPersonaHandle: string | null = null;
-let selectedSkillMentionId: string | null = null;
+/** What the user picked from the list, in case an agent and a skill share a handle. */
+let pickedMention: PromptMention | null = null;
 let mentionComposing = false;
 
 descInput.addEventListener('compositionstart', () => { mentionComposing = true; });
@@ -1288,1292 +888,352 @@ descInput.addEventListener('compositionend', () => {
   refreshMentionDropdown();
 });
 
-function isMentionEnabled(): boolean {
-  return currentFilter !== 'closed' && !searchMode;
-}
-
-/** Parse a leading "@token" from the raw value if present (no whitespace consumed). */
-function parseLeadingMentionToken(value: string): { token: string; afterIndex: number } | null {
-  if (!value.startsWith('@')) return null;
-  // Match leading @<chars-without-whitespace>
-  const m = value.match(/^@(\S*)/);
-  if (!m) return null;
-  return { token: m[1], afterIndex: m[0].length };
-}
-
-/** Find the persona whose handle exactly matches the given token (case-insensitive). */
-function findExactPersona(token: string): AgentPersona | null {
-  const lower = token.toLowerCase();
-  return personas.find(p => p.handle.toLowerCase() === lower) || null;
+/** Split a leading "@token" from the text after it. */
+function splitMention(value: string): { token: string; rest: string } | null {
+  const match = /^@(\S*)([\s\S]*)$/.exec(value);
+  return match && { token: match[1], rest: match[2] };
 }
 
 function normalizeMentionText(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
 }
 
-/** Find the skill whose slug or normalized name exactly matches the token. */
-function findExactSkillMention(token: string): SkillData | null {
-  const lower = normalizeMentionText(token);
-  if (!lower) return null;
-  return cachedSkills.find((skill) => (
-    skill.id.toLowerCase() === lower
-    || normalizeMentionText(skill.name) === lower
-  )) || null;
+function mentionCandidates(): PromptMention[] {
+  return [
+    ...personas.map(({ handle, emoji, instructions }) =>
+      ({ kind: 'agent' as const, handle, label: `@${handle}`, emoji, description: instructions })),
+    ...skillStore.getState().skills.map(({ id, name, emoji, description }) =>
+      ({ kind: 'skill' as const, handle: id, label: name, emoji, description })),
+  ];
 }
 
-function buildMentionCandidates(token: string): PromptMentionCandidate[] {
-  const lower = token.toLowerCase();
-  const normalized = normalizeMentionText(token);
-  const agentMatches: PromptMentionCandidate[] = personas
-    .filter(p => p.handle.toLowerCase().startsWith(lower))
-    .map(p => ({ kind: 'agent' as const, handle: p.handle, emoji: p.emoji, instructions: p.instructions }));
-  const skillMatches: PromptMentionCandidate[] = cachedSkills
-    .filter((skill) => {
-      if (!token) return true;
-      return skill.id.toLowerCase().startsWith(normalized)
-        || normalizeMentionText(skill.name).startsWith(normalized)
-        || skill.name.toLowerCase().includes(lower)
-        || skill.description.toLowerCase().includes(lower);
-    })
-    .map(skill => ({
-      kind: 'skill' as const,
-      handle: skill.id,
-      skillId: skill.id,
-      name: skill.name,
-      emoji: skill.emoji,
-      description: skill.description,
-    }));
-  return [...agentMatches, ...skillMatches].slice(0, 10);
+/** The agent or skill a token names in full. Agents win a tie the user didn't settle. */
+function resolveMention(token: string): PromptMention | null {
+  if (pickedMention?.handle === token) return pickedMention;
+  const wanted = normalizeMentionText(token);
+  if (!wanted) return null;
+  return mentionCandidates().find(({ kind, handle, label }) =>
+    handle.toLowerCase() === token.toLowerCase() || (kind === 'skill' && normalizeMentionText(label) === wanted)) ?? null;
 }
 
 function refreshMentionDropdown(): void {
   if (mentionComposing) return;
-  if (!isMentionEnabled()) {
+  const mention = spaceStore.getState().searchMode ? null : splitMention(descInput.value);
+  if (mention?.token !== pickedMention?.handle) pickedMention = null;
+  // Once there is text after the token, the user has moved on from choosing.
+  if (!mention || mention.rest) {
     hideMentionDropdown();
     return;
   }
 
-  const value = descInput.value;
-  const parsed = parseLeadingMentionToken(value);
-  if (!parsed) {
-    hideMentionDropdown();
-    selectedPersonaHandle = null;
-    selectedSkillMentionId = null;
-    return;
-  }
+  // Agents saved in the settings window become available without a restart.
+  void refreshMentionSources();
 
-  // If user has typed past the @token (i.e. value contains whitespace after the token),
-  // dropdown is closed.  Persona-handle state is locked-in based on what was selected/typed.
-  const afterToken = value.slice(parsed.afterIndex);
-  if (/^\s/.test(afterToken)) {
-    hideMentionDropdown();
-    // Only keep selected mention state if the locked-in handle matches exactly.
-    const exact = findExactPersona(parsed.token);
-    const exactSkill = findExactSkillMention(parsed.token);
-    selectedPersonaHandle = exact ? exact.handle : null;
-    selectedSkillMentionId = exactSkill && !exact ? exactSkill.id : null;
-    return;
-  }
-
-  // Kick off a silent reload so personas saved in the settings popout window
-  // become available without restarting the main window.  The current render
-  // uses the cached `personas` array; the reload re-runs this function.
-  void maybeRefreshPersonas();
-
-  void maybeRefreshSkills();
-
-  // Empty token matches all personas and skills.
-  const matches = buildMentionCandidates(parsed.token);
-
-  // Pre-set selected mention state if exact match is typed.
-  const exact = findExactPersona(parsed.token);
-  const exactSkill = findExactSkillMention(parsed.token);
-  selectedPersonaHandle = exact ? exact.handle : null;
-  selectedSkillMentionId = exactSkill && !exact ? exactSkill.id : null;
-
-  if (matches.length === 0) {
+  const lower = mention.token.toLowerCase();
+  const normalized = normalizeMentionText(mention.token);
+  mentionMatches = mentionCandidates().filter(({ kind, handle, label, description }) => kind === 'agent'
+    ? handle.toLowerCase().startsWith(lower)
+    : !lower || handle.toLowerCase().startsWith(normalized) || normalizeMentionText(label).startsWith(normalized)
+      || label.toLowerCase().includes(lower) || description?.toLowerCase().includes(lower)).slice(0, 10);
+  if (mentionMatches.length === 0) {
     hideMentionDropdown();
     return;
   }
-
-  mentionMatches = matches;
-  // Keep selection within bounds.
-  if (mentionSelectedIndex < 0 || mentionSelectedIndex >= matches.length) {
-    mentionSelectedIndex = 0;
-  }
+  if (mentionSelectedIndex >= mentionMatches.length) mentionSelectedIndex = 0;
   renderMentionDropdown();
 }
 
-// Throttle background persona reloads so we don't hammer the IPC on every keystroke.
-let mentionPersonasReloadAt = 0;
-let mentionPersonasReloadInflight = false;
-async function maybeRefreshPersonas(): Promise<void> {
-  if (mentionPersonasReloadInflight) return;
+let mentionSourcesReadAt = 0;
+/** Throttled, because it is asked for on every keystroke. */
+async function refreshMentionSources(): Promise<void> {
   const now = Date.now();
-  if (now - mentionPersonasReloadAt < 1500) return;
-  mentionPersonasReloadAt = now;
-  mentionPersonasReloadInflight = true;
-  try {
-    await loadPersonasSnapshot(whimAPI);
-    const fresh = personaStore.getState().personas;
-    const changed = fresh.length !== personas.length
-      || fresh.some((p, i) => p.handle !== personas[i]?.handle);
-    if (changed) {
-      personas = fresh;
-      personaStore.setPersonas(personas);
-      // Re-render only if the dropdown is open or if the input still starts with @
-      if (descInput.value.startsWith('@')) refreshMentionDropdown();
-    }
-  } catch { /* leave cached personas in place */ }
-  finally {
-    mentionPersonasReloadInflight = false;
-  }
-}
-
-let mentionSkillsReloadAt = 0;
-let mentionSkillsReloadInflight = false;
-async function maybeRefreshSkills(): Promise<void> {
-  if (mentionSkillsReloadInflight) return;
-  const now = Date.now();
-  if (now - mentionSkillsReloadAt < 1500) return;
-  mentionSkillsReloadAt = now;
-  mentionSkillsReloadInflight = true;
-  try {
-    await loadSkillsSnapshot(whimAPI);
-    const fresh = skillStore.getState().skills;
-    const changed = fresh.length !== cachedSkills.length
-      || fresh.some((skill, i) => skill.id !== cachedSkills[i]?.id || skill.updated_at !== cachedSkills[i]?.updated_at);
-    if (changed) {
-      cachedSkills = fresh;
-      skillStore.setSkills(cachedSkills as unknown as SharedSkill[]);
-      if (descInput.value.startsWith('@')) refreshMentionDropdown();
-    }
-  } catch { /* leave cached skills in place */ }
-  finally {
-    mentionSkillsReloadInflight = false;
-  }
+  if (now - mentionSourcesReadAt < 1500) return;
+  mentionSourcesReadAt = now;
+  const before = JSON.stringify(mentionCandidates());
+  await Promise.all([loadPersonasSnapshot(whimAPI), loadSkillsSnapshot(whimAPI)]);
+  if (JSON.stringify(mentionCandidates()) !== before && document.activeElement === descInput) refreshMentionDropdown();
 }
 
 function renderMentionDropdown(): void {
-  mentionDropdown.innerHTML = '';
-  for (let i = 0; i < mentionMatches.length; i++) {
-    const p = mentionMatches[i];
+  mentionDropdown.replaceChildren(...mentionMatches.map((mention, index) => {
+    const selected = index === mentionSelectedIndex;
     const item = document.createElement('button');
     item.type = 'button';
-    item.className = `mention-item mention-item-${p.kind}${i === mentionSelectedIndex ? ' selected' : ''}`;
+    item.id = `mention-option-${index}`;
+    item.tabIndex = -1;
+    item.className = `mention-item mention-item-${mention.kind}${selected ? ' selected' : ''}`;
     item.setAttribute('role', 'option');
-    item.dataset.handle = p.handle;
-    item.dataset.kind = p.kind;
+    item.setAttribute('aria-selected', String(selected));
 
-    const handleEl = document.createElement('span');
-    handleEl.className = 'mention-item-handle';
-    const label = p.kind === 'skill' ? p.name : `@${p.handle}`;
-    handleEl.textContent = (p.emoji ? p.emoji + ' ' : '') + label;
-    item.appendChild(handleEl);
-
-    const description = p.kind === 'agent' ? p.instructions : p.description;
-    if (description) {
-      const instrEl = document.createElement('span');
-      instrEl.className = 'mention-item-instructions';
-      const firstLine = description.split('\n')[0];
-      instrEl.textContent = firstLine.length > 80 ? firstLine.slice(0, 77) + '...' : firstLine;
-      item.appendChild(instrEl);
+    const label = document.createElement('span');
+    label.className = 'mention-item-handle';
+    label.textContent = mention.emoji ? `${mention.emoji} ${mention.label}` : mention.label;
+    item.append(label);
+    const summary = mention.description?.split('\n')[0];
+    if (summary) {
+      const description = document.createElement('span');
+      description.className = 'mention-item-instructions';
+      description.textContent = summary.length > 80 ? `${summary.slice(0, 77)}…` : summary;
+      item.append(description);
     }
 
     item.addEventListener('mousedown', (e) => {
       // mousedown to fire before blur/input loses focus
       e.preventDefault();
-      acceptMentionAt(i);
+      acceptMention(mention);
     });
-    mentionDropdown.appendChild(item);
-  }
+    return item;
+  }));
   mentionDropdown.classList.remove('hidden');
+  descInput.setAttribute('aria-activedescendant', `mention-option-${mentionSelectedIndex}`);
 }
 
 function hideMentionDropdown(): void {
   mentionDropdown.classList.add('hidden');
+  descInput.removeAttribute('aria-activedescendant');
   mentionMatches = [];
   mentionSelectedIndex = 0;
 }
 
-function isMentionDropdownOpen(): boolean {
-  return !mentionDropdown.classList.contains('hidden');
-}
-
-/** Replace the leading @token with the selected mention token + trailing space. */
-function acceptMentionAt(index: number): void {
-  const mention = mentionMatches[index];
-  if (!mention) return;
-  const value = descInput.value;
-  const parsed = parseLeadingMentionToken(value);
-  if (!parsed) return;
-  const rest = value.slice(parsed.afterIndex);
-  const completion = rest.length > 0 && /^\s/.test(rest) ? '' : ' ';
-  descInput.value = `@${mention.handle}${completion}${rest}`;
-  // Place caret right after the trailing space.
-  const caret = ('@' + mention.handle).length + completion.length;
-  descInput.setSelectionRange(caret, caret);
-  selectedPersonaHandle = mention.kind === 'agent' ? mention.handle : null;
-  selectedSkillMentionId = mention.kind === 'skill' ? mention.skillId : null;
+function acceptMention(mention: PromptMention): void {
+  const { rest } = splitMention(descInput.value)!;
+  setCaptureText(`@${mention.handle} ${rest.trimStart()}`);
+  pickedMention = mention;
   hideMentionDropdown();
-  autoResize();
-  inputHints.classList.toggle('hidden', descInput.value.length > 0);
 }
 
-// Refresh dropdown on input changes.
 descInput.addEventListener('input', refreshMentionDropdown);
+descInput.addEventListener('blur', hideMentionDropdown);
 
-// Hide dropdown when filter changes (e.g. user switches tabs).
-window.addEventListener('blur', () => hideMentionDropdown());
-descInput.addEventListener('blur', () => {
-  // Delay so click on dropdown items can register.
-  setTimeout(() => hideMentionDropdown(), 100);
-});
+// ── Search ──────────────────────────────────────────────
+let searchTimer: ReturnType<typeof setTimeout> | undefined;
+/** What was being written when search took over the box. */
+let setAsideDraft = '';
 
-// Live search: filter list when in search mode (supports all tabs)
-descInput.addEventListener('input', () => {
-  if (searchTimeout) clearTimeout(searchTimeout);
+let searching: Promise<void> = Promise.resolve();
 
-  if (!searchMode) {
-    if (searchResults !== null) {
-      searchResults = null;
-      spaceStore.setSearchResults(null);
-      selectedIndex = -1;
-      render();
-    }
-    return;
-  }
-
+/** Search for what is in the box now, without waiting for the typing to pause. */
+function runSearch(): Promise<void> {
+  clearTimeout(searchTimer);
   const query = descInput.value.trim();
-  activeSearchQuery = query;
-  spaceStore.setActiveSearchQuery(query);
-
-  if (!query) {
-    searchResults = null;
-    spaceStore.setSearchResults(null);
-    selectedIndex = -1;
-    if (currentFilter === 'agents') renderAgentsList();
-    else if (currentFilter === 'skills') renderSkillsList();
-    else render();
-    void loadSpacesSnapshot(whimAPI, { invalidate: true, cursor: undefined }).catch(error => showStatus(String(error), true));
-    return;
+  if (query !== spaceStore.getState().activeSearchQuery) {
+    spaceStore.setSearch(true, query);
+    // The skill list is all here already and filters itself.
+    searching = currentTab() === 'skills' ? Promise.resolve() : loadTab();
   }
+  return searching;
+}
 
-  searchTimeout = setTimeout(async () => {
-    const generation = getWorkspaceGeneration();
-    const filter = currentFilter;
-    if (currentFilter === 'agents') {
-      renderAgentsList(query);
-    } else if (currentFilter === 'skills') {
-      renderSkillsList(query);
-    } else {
-      try {
-        await loadSpacesSnapshot(whimAPI, { invalidate: true, cursor: undefined });
-      } catch (error) {
-        if (generation === getWorkspaceGeneration() && query === activeSearchQuery) showStatus(String(error), true);
-        return;
-      }
-      if (generation !== getWorkspaceGeneration() || !searchMode
-        || query !== activeSearchQuery || filter !== currentFilter) return;
-      searchResults = spaceStore.getState().searchResults;
-      selectedIndex = -1;
-      render();
-    }
-  }, 150);
+descInput.addEventListener('input', () => {
+  if (!spaceStore.getState().searchMode) return;
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => void runSearch(), 150);
 });
 
 function enterSearchMode(): void {
-  searchMode = true;
-  spaceStore.setSearchMode(true);
-  descInput.classList.add('search-mode');
-  descInput.placeholder = getSearchPlaceholderForFilter(currentFilter);
-  descInput.value = '';
-  descInput.style.height = 'auto';
-  searchResults = null;
-  spaceStore.setSearchResults(null);
-  activeSearchQuery = '';
-  spaceStore.setActiveSearchQuery('');
-  selectedIndex = -1;
-  inputHints.classList.add('hidden');
-  updatePromptHint();
-  render();
+  setAsideDraft = descInput.value;
+  spaceStore.setSearch(true);
+  hideMentionDropdown();
+  setCaptureText('');
   descInput.focus();
 }
 
+/** Leave search and put back what was being written. */
 function exitSearchMode(): void {
-  searchMode = false;
-  spaceStore.setSearchMode(false);
-  descInput.classList.remove('search-mode');
-  descInput.placeholder = getPlaceholderForFilter(currentFilter);
-  descInput.value = '';
-  descInput.style.height = 'auto';
-  searchResults = null;
-  spaceStore.setSearchResults(null);
-  activeSearchQuery = '';
-  spaceStore.setActiveSearchQuery('');
-  void loadSpacesSnapshot(whimAPI, { invalidate: true, cursor: undefined }).catch(error => showStatus(String(error), true));
-  selectedIndex = -1;
-  inputHints.classList.remove('hidden');
-  updatePromptHint();
-  render();
-  descInput.focus();
+  clearTimeout(searchTimer);
+  const searched = spaceStore.getState().activeSearchQuery !== '';
+  spaceStore.setSearch(false);
+  setCaptureText(setAsideDraft);
+  setAsideDraft = '';
+  if (searched) void loadTab();
 }
 
-// Spacebar handling on the textarea
-//
-// Persona @-mention dropdown takes precedence: arrow/enter/tab/escape are
-// captured when the dropdown is open so they don't fall through to the
-// existing nav/submit/voice logic below.
+/** Open the first thing the search in the box finds. */
+async function openFirstMatch(): Promise<void> {
+  const query = descInput.value.trim();
+  await runSearch();
+  if (!spaceStore.getState().searchMode || descInput.value.trim() !== query) return;
+  const { failed } = currentTab() === 'agents' ? agentStore.getState() : spaceStore.getState();
+  if (failed) showStatus("whim couldn't search just now. Try again.", true);
+  else listEl.querySelector<HTMLElement>('[data-row-open]')?.click();
+}
+
+// ── Capture box keys ────────────────────────────────────
+// The mention list takes its keys before anything else in the box does.
 descInput.addEventListener('keydown', (e) => {
-  if (e.isComposing) return;
-  if (!isMentionDropdownOpen()) return;
-  if (e.key === 'ArrowDown') {
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    mentionSelectedIndex = (mentionSelectedIndex + 1) % mentionMatches.length;
+  if (e.isComposing || mentionMatches.length === 0) return;
+  const move = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? mentionMatches.length - 1 : 0;
+  if (move) {
+    mentionSelectedIndex = (mentionSelectedIndex + move) % mentionMatches.length;
     renderMentionDropdown();
-    return;
-  }
-  if (e.key === 'ArrowUp') {
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    mentionSelectedIndex = (mentionSelectedIndex - 1 + mentionMatches.length) % mentionMatches.length;
-    renderMentionDropdown();
-    return;
-  }
-  if (e.key === 'Enter' || e.key === 'Tab') {
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    acceptMentionAt(mentionSelectedIndex);
-    return;
-  }
-  if (e.key === 'Escape') {
-    e.preventDefault();
-    e.stopImmediatePropagation();
+  } else if (e.key === 'Enter' || e.key === 'Tab') {
+    acceptMention(mentionMatches[mentionSelectedIndex]);
+  } else if (e.key === 'Escape') {
     hideMentionDropdown();
+  } else {
     return;
   }
-  // Space: close dropdown but let the space character through naturally.
-  if (e.key === ' ') {
-    hideMentionDropdown();
-    return;
-  }
+  e.preventDefault();
+  e.stopImmediatePropagation();
 });
 
 descInput.addEventListener('keydown', (e) => {
-  // Toggle search mode on Spaces, Workers, and Skills tabs
+  if (e.isComposing) return;
+  const { searchMode } = spaceStore.getState();
   if (matchesHotkey(e, 'toggleSearch')) {
-    if (currentFilter === 'closed') return; // no search on History tab
     e.preventDefault();
     if (searchMode) exitSearchMode();
     else enterSearchMode();
     return;
   }
 
-  // Up arrow: go to filter bar (tabs are above the prompt now)
-  if (matchesHotkey(e, 'navigateUp')) {
+  // The tabs are above the box and the list is below it.
+  if (matchesHotkey(e, 'navigateUp') && !descInput.value.slice(0, descInput.selectionStart).includes('\n')) {
     e.preventDefault();
     e.stopPropagation();
     focusActiveFilter();
     return;
   }
-
-  // Down arrow: go to list items below
-  if (matchesHotkey(e, 'navigateDown')) {
+  if (matchesHotkey(e, 'navigateDown') && !descInput.value.slice(descInput.selectionEnd).includes('\n')) {
     e.preventDefault();
     e.stopPropagation();
-    if (currentFilter === 'agents') {
-      const items = listEl.querySelectorAll('.agent-card');
-      if (items.length > 0) {
-        selectedIndex = 0;
-        updateAgentSelection();
-        descInput.blur();
-      }
-    } else if (currentFilter === 'skills') {
-      const items = listEl.querySelectorAll('.skill-card');
-      if (items.length > 0) {
-        (items[0] as HTMLElement).focus();
-        descInput.blur();
-      }
-    } else if (displayedSpaces.length > 0) {
-      selectedIndex = 0;
-      updateSelection();
-      descInput.blur();
-    }
-    return;
-  }
-
-  // In search mode, Enter selects the first result instead of creating
-  if (e.key === 'Enter' && !e.shiftKey && searchMode) {
-    e.preventDefault();
-    if (currentFilter === 'agents' && renderedAgents.length > 0) {
-      openAgentChat(renderedAgents[0].agentId, renderedAgents[0].selectedText, renderedAgents[0].status, (renderedAgents[0] as any).source, renderedAgents[0].spaceId);
-    } else if (currentFilter === 'skills' && cachedSkills.length > 0) {
-      const q = activeSearchQuery.toLowerCase();
-      const match = q ? cachedSkills.find(s => s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q)) : cachedSkills[0];
-      if (match) openSkillEditor(match.id);
-    } else if (displayedSpaces.length > 0) {
-      openCanvas(displayedSpaces[0].id);
-    }
+    focusNextRow(listEl, 1);
     return;
   }
 
   // Enter submits by default; Shift+Enter inserts newline
-  if (e.key === 'Enter' && !e.shiftKey && !(e.metaKey || e.ctrlKey)) {
-    e.preventDefault();
-    const text = descInput.value.trim();
-    if (currentFilter === 'open' && !text) {
-      createAndOpenCanvas();
-    } else {
-      form.requestSubmit();
+  if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
+    if (e.metaKey || e.ctrlKey) {
+      // With nothing to save this is the shortcut for opening a row in a new window.
+      if (searchMode || !descInput.value.trim()) return;
+      e.stopPropagation();
     }
+    e.preventDefault();
+    if (!e.repeat) submit();
     return;
   }
 
-  if (e.key === ' ' && !e.repeat) {
-    if (isRecording) {
-      e.preventDefault();
-      stopRecording();
-      return;
-    }
-    if (descInput.value === '') {
-      e.preventDefault();
-      startRecording();
-      return;
-    }
+  // Holding Space down repeats it, and only the first press means "record".
+  if (e.key === ' ' && descInput.value === '') {
+    e.preventDefault();
+    if (!e.repeat) void voice.start();
   }
 });
 
-// ── Space CRUD ─────────────────────────────────────────
-
-/**
- * Optimistically add a freshly-created space to the store so its row renders
- * immediately, without the full three-call loadSpaces() reload. Background AI
- * refinement arrives through the bridge and reconciles the row in place.
- */
-function insertSpaceOptimistically(space: Space): void {
-  spaceStore.upsertSpace(space);
-  spaces = [...spaceStore.getState().spaces];
-  if (spaceStore.getState().hydrated) updateFocusBanner();
-}
-
-async function loadSpaces(): Promise<void> {
-  // Mutation callers invalidate an older flight; window/show readers use the
-  // bridge's shared hydration path without creating another refresh owner.
-  await refreshSpaceActivity(whimAPI);
-}
-
-function render(): void {
-  let displayList: Space[];
-
-  if (searchResults !== null) {
-    // Search mode on Spaces — show search results directly
-    displayList = searchResults;
-  } else if (currentFilter === 'agents') {
-    // Agents mode — render agent list (with search filter if active)
-    renderAgentsList(searchMode ? activeSearchQuery || undefined : undefined);
-    return;
-  } else if (currentFilter === 'skills') {
-    // Skills mode — render skills list (with search filter if active)
-    renderSkillsList(searchMode ? activeSearchQuery || undefined : undefined);
-    return;
-  } else if (currentFilter === 'closed') {
-    // History mode — render card-based combined view
-    renderHistoryView();
-    return;
-  } else {
-    // Normal mode — open spaces
-    displayList = spaces.filter(i => i.status !== 'done');
-  }
-  if (!spaceRowsOwnedByReact) displayedSpaces = displayList;
-
-  countEl.textContent = String(spaceStore.getState().page?.counts.open ?? spaces.filter(i => i.status !== 'done').length);
-
-  // DOM rendering is now owned by React (mounted on #space-list by the
-  // views/mount.tsx module). The store mutations earlier in this call chain
-  // (or in loadSpaces()) cause the React tree to re-render. Keep
-  // displayedSpaces and countEl in sync for the legacy keyboard nav and the
-  // filter-bar badge.
-  if (selectedIndex >= displayedSpaces.length) {
-    selectedIndex = -1;
-  }
-  updateSelection();
-}
-
-async function renderHistoryView(): Promise<void> {
-  displayedSpaces = [];
-  countEl.textContent = String(spaceStore.getState().page?.counts.open ?? spaces.filter(i => i.status !== 'done').length);
-
-  // React owns the History view DOM (HistoryView component reads spaces from
-  // spaceStore and events from historyStore). We still fetch events here so
-  // the store is populated for the React tree.
-  await loadHistorySnapshot(whimAPI);
-}
-
-function renderAgentSummary(_agents: Array<{ status: string; createdAt?: string }>): void {
-  // React owns the agent summary card (rendered by AgentSummary component
-  // from spaceStore + agentStore). Legacy callers are no-ops during the
-  // migration.
-}
-
-// ── Agent step & approval tracking ────────────────────────
-interface AgentStep {
-  toolCallId: string;
-  label: string;
-  status: 'running' | 'done' | 'failed';
-}
-const agentSteps = new Map<string, AgentStep[]>();
-const agentApprovals = new Map<string, { requestId: string; permissionKind: string; intention?: string; path?: string }>();
-const agentYoloState = new Map<string, boolean>();
-const agentRemoteState = new Map<string, { enabled: boolean; url?: string }>();
-const agentChatUnsubs = new Map<string, () => void>();
-
-function basename(filePath: string): string {
-  const parts = filePath.replace(/\\/g, '/').split('/').filter(Boolean);
-  return parts.length > 0 ? parts[parts.length - 1] : filePath;
-}
-
-function humanizeToolName(toolName: string, args?: Record<string, any>): string {
-  const fileName = args?.path ? basename(args.path) : '';
-
-  if (toolName === 'report_intent' && args?.intent) {
-    return String(args.intent).slice(0, 80);
-  }
-  if (toolName === 'bash' && args?.command) {
-    const cmd = String(args.command);
-    return cmd.length > 80 ? cmd.slice(0, 77) + '…' : cmd;
-  }
-  if (toolName === 'edit' && fileName) return `Editing ${fileName}`;
-  if (toolName === 'create' && fileName) return `Creating ${fileName}`;
-  if (toolName === 'view' && fileName) return `Reading ${fileName}`;
-
-  const map: Record<string, string> = {
-    bash: 'Running command',
-    edit: 'Editing file',
-    create: 'Creating file',
-    view: 'Reading file',
-    grep: 'Searching code',
-    glob: 'Finding files',
-    web_fetch: 'Fetching web page',
-    web_search: 'Searching the web',
-    sql: 'Running query',
-  };
-  return map[toolName] || toolName.replace(/[-_]/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
-}
-
-function subscribeAgentChat(agentId: string): void {
-  if (agentChatUnsubs.has(agentId)) return;
-  const unsub = whimAPI.onChatEvent(agentId, (event: any) => {
-    if (event.type === 'tool.start') {
-      const steps = agentSteps.get(agentId) || [];
-      const step = {
-        toolCallId: event.toolCallId,
-        label: humanizeToolName(event.toolName || 'Working', event.args),
-        status: 'running' as const,
-      };
-      steps.push(step);
-      if (steps.length > WORKER_PREVIEW_STEPS) steps.splice(0, steps.length - WORKER_PREVIEW_STEPS);
-      agentSteps.set(agentId, steps);
-      agentStore.addStep(agentId, step);
-      updateAgentCardSteps(agentId);
-    } else if (event.type === 'tool.progress') {
-      const steps = agentSteps.get(agentId);
-      if (steps) {
-        const step = steps.find(s => s.toolCallId === event.toolCallId);
-        if (step && event.message) step.label = String(event.message).slice(0, 160);
-        agentStore.setSteps(agentId, [...steps]);
-        updateAgentCardSteps(agentId);
-      }
-    } else if (event.type === 'tool.complete') {
-      const steps = agentSteps.get(agentId);
-      if (steps) {
-        const step = steps.find(s => s.toolCallId === event.toolCallId);
-        if (step) step.status = event.success ? 'done' : 'failed';
-        agentStore.setSteps(agentId, [...steps]);
-        updateAgentCardSteps(agentId);
-      }
-    } else if (event.type === 'approval.needed') {
-      agentApprovals.set(agentId, { requestId: event.requestId, permissionKind: event.permissionKind, intention: event.intention, path: event.path });
-      agentStore.setApproval(agentId, {
-        agentId,
-        requestId: event.requestId,
-        permissionKind: event.permissionKind,
-        intention: event.intention,
-        path: event.path,
-      });
-      updateAgentCardApproval(agentId);
-    }
-  });
-  agentChatUnsubs.set(agentId, unsub);
-}
-
-function unsubscribeAllAgentChats(): void {
-  for (const unsub of agentChatUnsubs.values()) unsub();
-  agentChatUnsubs.clear();
-}
-
-function updateAgentCardSteps(_agentId: string): void {
-  // React owns the agent step list (rendered by AgentsList from
-  // agentStore.steps). Legacy callers are no-ops during the migration —
-  // the store mutations in subscribeAgentChat drive the React re-render.
-}
-
-function describeApproval(approval: { permissionKind: string; intention?: string; path?: string }): { label: string; detail: string } {
-  // Use the SDK's intention if available (e.g. "Read file: /path/to/file")
-  let label: string;
-  const kind = approval.permissionKind;
-  if (kind.includes('file') || kind.includes('write')) label = 'Write to files';
-  else if (kind.includes('bash') || kind.includes('exec') || kind.includes('command')) label = 'Execute a command';
-  else if (kind.includes('read')) label = 'Read files';
-  else label = kind.replace(/_/g, ' ');
-
-  // Build a detail string with the specific path/intention
-  let detail = '';
-  if (approval.path) {
-    const parts = approval.path.replace(/\\/g, '/').split('/').filter(Boolean);
-    const shortPath = parts.length > 3
-      ? '…/' + parts.slice(-3).join('/')
-      : approval.path;
-    detail = shortPath;
-  } else if (approval.intention) {
-    detail = approval.intention;
-  }
-
-  return { label, detail };
-}
-
-function updateAgentCardApproval(_agentId: string): void {
-  // React owns the agent card approval panel (rendered by AgentsList from
-  // agentStore.approvals). Legacy callers are no-ops during the migration —
-  // the store mutations in subscribeAgentChat / the IPC bridge drive the
-  // React re-render.
-}
-
-// ── Skills rendering ────────────────────────────────────
-
-type SkillData = SharedSkill;
-
-let cachedSkills: SkillData[] = [];
-
-async function loadSkills(): Promise<SkillData[]> {
-  await loadSkillsSnapshot(whimAPI, { force: isCanvasMode });
-  return [...skillStore.getState().skills];
-}
-
-async function readCanvasPersonas(): Promise<AgentPersona[]> {
-  await loadPersonasSnapshot(whimAPI, { force: true });
-  return [...personaStore.getState().personas];
-}
-
-async function renderSkillsList(filterQuery?: string): Promise<void> {
-  const gen = ++renderGeneration;
-  displayedSpaces = [];
-  countEl.textContent = String(spaceStore.getState().page?.counts.open ?? spaces.filter(i => i.status !== 'done').length);
-
-  // React owns the skills list DOM (SkillsList component reads from
-  // skillStore). loadSkills() populates the store; client-side filtering
-  // happens inside the component using filterQuery from spaceStore.
-  await loadSkills();
-  if (gen !== renderGeneration) return;
-  // filterQuery is mirrored to spaceStore.activeSearchQuery by the search
-  // handlers below; SkillsList reads it from there.
-  void filterQuery;
-}
-
-async function createNewSkill(): Promise<void> {
-  const name = prompt('Skill name:');
-  if (!name || !name.trim()) return;
-
-  const result = await whimAPI.createSkill(name.trim());
-  if ('error' in result) {
-    showStatus(`Failed: ${result.error}`, true);
-    return;
-  }
-  showStatus(`✓ Created skill: ${result.name}`);
-  setTimeout(hideStatus, 2000);
-  render();
-}
-
-async function openSkillEditor(skillId: string): Promise<void> {
-  const skill = cachedSkills.find(s => s.id === skillId);
-  if (!skill) return;
-
-  // See openCanvas: the browser has no popout to hand a skill to either.
-  if (canvasPopsOut) {
-    whimAPI.openCanvasWindow({ kind: 'skill', id: skillId, title: skill.name });
-    return;
-  }
-
-  // ── Below draws the canvas in this window ──
-  await loadCanvasFeature();
-  const result = await whimAPI.readCanvas('__skill__' + skillId);
-  if (result.error) {
-    return;
-  }
-
-  canvasSpaceId = null;
-  canvasSkillId = skillId;
-  canvasPageSpaceId = null;
-  canvasPageName = null;
-
-  setCanvasHeaderTitle(skill.name);
-  canvasTitle.contentEditable = 'false';
-  canvasTitle.classList.remove('editing');
-  canvasTitleAI.classList.add('hidden');
-  canvasSaveStatus.textContent = '';
-  canvasDirty = false;
-  canvasSaveBtn.classList.add('hidden');
-  updateModeToggleUI('rendered');
-
-  // Configure dropdown for skill context
-  closeCanvasMenu();
-  updateCanvasMenuContext(true);
-
-  revealCanvasView();
-
-  const myGen = ++canvasMountGen;
-  const currentTheme = getResolvedTheme();
-
-  if (canvasMountGen !== myGen) return;
-
-  mountCanvas(canvasRoot, {
-    spaceId: '__skill__' + skillId,
-    content: result.content,
-    theme: currentTheme,
-    personas: [],
-    onDirtyChange: (dirty: boolean) => {
-      canvasDirty = dirty;
-      canvasSaveBtn.classList.toggle('hidden', !dirty);
-    },
-    onSaveStatus: (status: string) => {
-      canvasSaveStatus.textContent = status;
-    },
-    onAgentMentioned: () => {},
-  });
-}
-
-async function saveSkillFromCanvas(skillId: string, content: string): Promise<void> {
-  const { frontmatter, body } = parseFrontmatter<Record<string, unknown>>(content);
-  const result = await whimAPI.writeSkill(skillId, frontmatter, body);
-  if (result && 'error' in result) throw new Error(result.error || 'Skill save failed; local text retained.');
-}
-
-async function openSkillFolder(skillId: string): Promise<void> {
-  await whimAPI.openSkillFolder(skillId);
-}
-
-async function openInvokedSkillCanvas(space: { id?: string; description?: string }): Promise<void> {
-  setFilter('open');
-  await loadSpaces();
-  if (space.id) {
-    whimAPI.openNewCanvasWindow({ kind: 'space', id: space.id, title: space.description || '' });
-  }
-}
-
-async function createSpaceFromSkill(skillId: string): Promise<void> {
-  const result = await whimAPI.invokeSkill({ skillId, run: false, source: 'skill-card' });
-  if ('error' in result && !('space' in result)) {
-    showStatus(`Failed: ${result.error}`, true);
-    return;
-  }
-  showStatus(`✓ Created space with linked skill`);
-  setTimeout(hideStatus, 2000);
-  await openInvokedSkillCanvas(result.space);
-}
-
-async function deleteSkill(skillId: string): Promise<void> {
-  const skill = cachedSkills.find(s => s.id === skillId);
-  if (!confirm(`Delete skill "${skill?.name || skillId}"?`)) return;
-
-  const result = await whimAPI.deleteSkill(skillId);
-  if ('error' in result) showStatus(result.message, true);
-  render();
-}
-
-async function launchSkillAsSpace(
-  skillId: string,
-  source: 'skill-card' | 'skill-editor' = 'skill-editor',
-): Promise<void> {
-  const result = await whimAPI.invokeSkill({ skillId, run: true, source });
-  if ('error' in result && !('space' in result)) {
-    showStatus(`Failed: ${result.error}`, true);
-    return;
-  }
-  if (result.error) {
-    showStatus(`Created canvas, but launch failed: ${result.error}`, true);
-  } else {
-    showStatus(`✓ Running skill`);
-  }
-  setTimeout(hideStatus, 2000);
-  await openInvokedSkillCanvas(result.space);
-}
-
-function resolveSkillInvocationFromPrompt(raw: string): { skillId: string; intent: string } | null {
-  const parsed = parseLeadingMentionToken(raw);
-  if (!parsed) return null;
-  const token = parsed.token;
-  if (!token) return null;
-  const exactPersona = findExactPersona(token);
-  const selectedSkill = selectedSkillMentionId ? cachedSkills.find(s => s.id === selectedSkillMentionId) || null : null;
-  const exactSkill = selectedSkill && selectedSkill.id.toLowerCase() === normalizeMentionText(token)
-    ? selectedSkill
-    : findExactSkillMention(token);
-  if (!exactSkill || (exactPersona && !selectedSkill)) return null;
-  return {
-    skillId: exactSkill.id,
-    intent: raw.slice(parsed.afterIndex).trim(),
-  };
-}
-
-async function invokeSkillFromPrompt(raw: string): Promise<boolean> {
-  let invocation = resolveSkillInvocationFromPrompt(raw);
-  if (!invocation && raw.startsWith('@')) {
-    await loadSkills();
-    invocation = resolveSkillInvocationFromPrompt(raw);
-  }
-  if (!invocation) return false;
-
-  showStatus(`▶ Running ${cachedSkills.find(s => s.id === invocation.skillId)?.name || 'skill'}...`);
-  const result = await whimAPI.invokeSkill({
-    skillId: invocation.skillId,
-    intent: invocation.intent,
-    run: true,
-    source: 'side-panel',
-  });
-
-  if ('error' in result && !('space' in result)) {
-    showStatus(`Failed: ${result.error}`, true);
-    setTimeout(hideStatus, 3000);
-    return true;
-  }
-
-  if (descInput.value === raw) descInput.value = '';
-  descInput.style.height = 'auto';
-  selectedPersonaHandle = null;
-  selectedSkillMentionId = null;
-  hideMentionDropdown();
-  if (result.error) {
-    showStatus(`Created canvas, but launch failed: ${result.error}`, true);
-  } else {
-    hideStatus();
-  }
-  await openInvokedSkillCanvas(result.space);
-  return true;
-}
-
-/**
- * Run a skill immediately, from the skill card or the schedule picker.
- *
- * A manual run deliberately leaves `next_run_at` alone: "run it now" answers a
- * question you have now, and silently pushing the schedule out a day is not
- * something the button says it does.
- */
-async function runSkillNow(skillId: string): Promise<void> {
-  closeSchedulePicker();
-  const skill = cachedSkills.find(s => s.id === skillId);
-  showStatus(`▶ Running ${skill?.name || 'skill'}...`);
-  try {
-    await launchSkillAsSpace(skillId, 'skill-card');
-  } catch (error) {
-    showStatus(`Failed: ${error instanceof Error ? error.message : String(error)}`, true);
-  }
-}
-
-// Expose skill functions to onclick handlers
-(window as any).createNewSkill = createNewSkill;
-(window as any).openSkillFolder = openSkillFolder;
-(window as any).createSpaceFromSkill = createSpaceFromSkill;
-(window as any).launchSkillAsSpace = launchSkillAsSpace;
-(window as any).runSkillNow = runSkillNow;
-(window as any).deleteSkill = deleteSkill;
-(window as any).openSchedulePicker = openSchedulePicker;
-
-// ── Skill Schedule Helpers ──────────────────────────────
-
-const DAY_NAMES_FULL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-
-function formatTime12Hour(time: string | null): string {
-  const [hStr, mStr] = (time || '09:00').split(':');
-  let h = parseInt(hStr, 10);
-  if (isNaN(h)) h = 9;
-  const m = (mStr || '00').padStart(2, '0');
-  const period = h >= 12 ? 'PM' : 'AM';
-  h = h % 12;
-  if (h === 0) h = 12;
-  return m === '00' ? `${h} ${period}` : `${h}:${m} ${period}`;
-}
-
-function formatScheduleLabel(frequency: string, time: string | null, day: number | null): string {
-  const timePart = formatTime12Hour(time);
-  const dayIdx = day ?? 1;
-  const dayFull = DAY_NAMES_FULL[dayIdx] ?? DAY_NAMES_FULL[1];
-  switch (frequency) {
-    case 'daily': return `Daily at ${timePart}`;
-    case 'weekdays': return `Weekdays at ${timePart}`;
-    case 'weekly': return `${dayFull}s at ${timePart}`;
-    case 'biweekly': return `Every 2 weeks on ${dayFull} at ${timePart}`;
-    case 'monthly': return `Monthly at ${timePart}`;
-    default: return frequency;
-  }
-}
-
-function formatRelativeDate(isoDate: string): string {
-  return formatScheduleDate(isoDate);
-}
-
-function openSchedulePicker(skillId: string): void {
-  closeSchedulePicker();
-  const skill = cachedSkills.find(s => s.id === skillId);
-  if (!skill) {
-    showStatus('Skill not found', true);
-    return;
-  }
-  const previousFocus = document.activeElement;
-  const overlay = createSchedulePicker(skill, whimAPI, {
-    onClose: () => {
-      overlay.remove();
-      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
-    },
-    onSaved: (updatedSkill) => {
-      cachedSkills = cachedSkills.map(item => item.id === updatedSkill.id ? updatedSkill : item);
-      skillStore.setSkills(cachedSkills);
-      overlay.remove();
-      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
-      showStatus(updatedSkill.schedule ? '✓ Schedule saved' : '✓ Schedule removed');
-      setTimeout(hideStatus, 2000);
-      if (canvasSkillId) updateCanvasMenuContext(true);
-    },
-    onRunNow: () => { void runSkillNow(skillId); },
-  });
-  document.body.appendChild(overlay);
-}
-
-function closeSchedulePicker(): void {
-  const existing = document.getElementById('schedule-picker-overlay');
-  if (existing) existing.remove();
-}
-
-(window as any).closeSchedulePicker = closeSchedulePicker;
-
-async function renderAgentsList(filterQuery?: string): Promise<void> {
-  const gen = ++renderGeneration;
-  displayedSpaces = [];
-  countEl.textContent = String(spaceStore.getState().page?.counts.open ?? spaces.filter(i => i.status !== 'done').length);
-
-  // React owns the agents list DOM (AgentsList component reads from
-  // agentStore + spaceStore + personaStore). We still need to fetch the
-  // agents into the store and keep legacy module-level state
-  // (renderedAgents, agentApprovals, agentYoloState) in sync for the
-  // remaining non-list callers in this file.
-  await loadAgentsSnapshot(whimAPI, { invalidate: true });
-  const allAgents = agentStore.getState().agents;
-
-  // Bail if user switched away from agents while loading.
-  if (gen !== renderGeneration) return;
-
-  // Client-side filtering when in search mode (legacy renderedAgents).
-  let filteredAgents = allAgents;
-  if (filterQuery && !agentStore.getState().page) {
-    const q = filterQuery.toLowerCase();
-    filteredAgents = allAgents.filter(a =>
-      (a.selectedText || '').toLowerCase().includes(q) ||
-      (a.summary || '').toLowerCase().includes(q)
-    );
-  }
-  renderedAgents = filteredAgents;
-  selectedIndex = -1;
-
-  // Subscribe to chat events for live agents so steps + approvals flow.
-  for (const agent of allAgents) {
-    if (agent.status === 'running' || agent.status === 'waiting-approval') {
-      subscribeAgentChat(agent.agentId);
-    }
-  }
-}
-
-let renderedAgents: Array<{ agentId: string; sessionId: string; status: string; summary: string; selectedText: string; spaceId: string; createdAt?: string; source?: 'sdk' | 'cli' | 'cca' }> = [];
-
-function updateAgentSelection(): void {
-  // Push the selection to spaceStore so React applies kb-selected via JSX.
-  // Then scroll the selected row into view (read-only DOM access — safe).
-  spaceStore.setSelectedIndex(selectedIndex);
-  const items = listEl.querySelectorAll('.agent-card');
-  if (selectedIndex >= 0 && items[selectedIndex]) {
-    (items[selectedIndex] as HTMLElement).scrollIntoView({ block: 'nearest' });
-  }
-}
-
-function updateSelection(): void {
-  spaceStore.setSelectedIndex(selectedIndex);
-  const items = listEl.querySelectorAll('.space-item');
-  if (selectedIndex >= 0 && items[selectedIndex]) {
-    (items[selectedIndex] as HTMLElement).scrollIntoView({ block: 'nearest' });
-  }
-}
-
-function escapeHtml(str: string): string {
-  const div = document.createElement('div');
-  div.textContent = str;
-  return div.innerHTML;
-}
-
-function timeAgo(iso: string): string {
-  const diff = Date.now() - new Date(iso).getTime();
-  const mins = Math.floor(diff / 60000);
-  if (mins < 1) return 'just now';
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  const days = Math.floor(hrs / 24);
-  return `${days}d ago`;
-}
-
-function formatDueDate(due_at_utc: string | null, due_at: string | null): { text: string; overdue: boolean } {
-  if (!due_at_utc) {
-    return due_at ? { text: due_at, overdue: false } : { text: '', overdue: false };
-  }
-
-  const due = new Date(due_at_utc);
-  const now = new Date();
-  const diffMs = due.getTime() - now.getTime();
-  const diffDays = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
-  const overdue = diffMs < 0;
-
-  if (overdue) {
-    const absDays = Math.abs(diffDays);
-    if (absDays === 0) return { text: 'due today', overdue: true };
-    if (absDays === 1) return { text: '1d overdue', overdue: true };
-    return { text: `${absDays}d overdue`, overdue: true };
-  }
-
-  if (diffDays === 0) return { text: 'due today', overdue: false };
-  if (diffDays === 1) return { text: 'tomorrow', overdue: false };
-  if (diffDays <= 7) return { text: `in ${diffDays}d`, overdue: false };
-
-  // Absolute date for further out
-  return {
-    text: due.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }),
-    overdue: false,
-  };
-}
-
+// ── Capture ─────────────────────────────────────────────
 let captureFlight: Promise<void> | undefined;
-let voiceInputState: 'idle' | 'recording' | 'transcribing' = 'idle';
-async function submitCapture(): Promise<void> {
-  if (searchMode) return;
-  const generation = getWorkspaceGeneration();
-  const text = descInput.value.trim();
-  const submittedValue = descInput.value;
-  if (text && !currentWorkspacePath) {
-    showStatus('Select a workspace first; capture text has been kept.', true);
-    return;
-  }
-  if (text && await waitForCaptureStorage(whimAPI, () => generation === getWorkspaceGeneration()) !== 'ready') return;
 
-  if (text && await invokeSkillFromPrompt(descInput.value.trim())) {
-    return;
-  }
-  if (generation !== getWorkspaceGeneration()) return;
-
-  // ── Workers tab: launch an agent ──────────────────────
-  if (currentFilter === 'agents') {
-    if (!text) {
-      // Empty prompt → open new agent chat
-      openAgentChat(undefined as any, '', 'new');
-      return;
-    }
-
-    // Extract a leading @persona mention if present.  State (set when the
-    // user picks from the dropdown or types a complete handle) is the
-    // authoritative source; raw-text parse is a fallback for hand-typed
-    // handles that survived the dropdown hide.
-    const raw = descInput.value;
-    const mentionMatch = raw.match(/^@([a-z0-9][a-z0-9-]{0,31})(?:\s+([\s\S]*))?$/i);
-    let promptText = text;
-    let personaHandleArg: string | undefined;
-    if (mentionMatch) {
-      const candidate = mentionMatch[1].toLowerCase();
-      const fromState = selectedPersonaHandle && selectedPersonaHandle.toLowerCase() === candidate ? selectedPersonaHandle : null;
-      const persona = fromState ? findExactPersona(fromState) : findExactPersona(candidate);
-      if (persona) {
-        personaHandleArg = persona.handle;
-        promptText = (mentionMatch[2] || '').trim();
-        if (!promptText) {
-          // User hit submit with only "@handle" and no follow-up — open an
-          // empty chat seeded with the persona instead of launching with no work.
-          openAgentChat(undefined as any, '', 'new');
-          return;
-        }
-      }
-    }
-
-    showStatus(personaHandleArg ? `⚡ Launching @${personaHandleArg}...` : '⚡ Launching agent...');
-
-    const result = await whimAPI.quickLaunchAgent(promptText, personaHandleArg);
-    if (generation !== getWorkspaceGeneration()) return;
-    if ('error' in result && result.error) {
-      if (result.error === 'no_workspace') {
-        showStatus('Select a workspace first; capture text has been kept.', true);
-      } else {
-        showStatus(`Failed: ${result.error}`, true);
-      }
-      return;
-    }
-    if (descInput.value === submittedValue) descInput.value = '';
-    descInput.style.height = 'auto';
-    selectedPersonaHandle = null;
-    selectedSkillMentionId = null;
-    hideMentionDropdown();
-    descInput.focus();
-    hideStatus();
-
-    renderAgentsList();
-    return;
-  }
-
-  // ── Skills tab: create a skill from description ───────
-  if (currentFilter === 'skills') {
-    if (!text) return; // require a description
-    showStatus('✨ Creating skill...');
-    const result = await whimAPI.createSkillFromPrompt(text);
-    if (generation !== getWorkspaceGeneration()) return;
-    if ('error' in result && result.error) {
-      if (result.error === 'no_workspace') {
-        showStatus('Select a workspace first; capture text has been kept.', true);
-      } else {
-        showStatus(`Failed: ${result.error}`, true);
-      }
-      return;
-    }
-    if (descInput.value === submittedValue) descInput.value = '';
-    descInput.style.height = 'auto';
-    descInput.focus();
-    showStatus('✨ Creating skill...');
-    setTimeout(hideStatus, 4000);
-    return;
-  }
-
-  // ── Spaces tab: create an space (original behavior) ──
-  if (!text) return;
-
-  descInput.focus();
-  searchResults = null;
-  spaceStore.setSearchResults(null);
-
-  // Create as space with body
-  queryResult.classList.add('hidden');
-  listEl.classList.remove('hidden');
-  const finishSave = startTiming('save.capture');
-  const space = await whimAPI.create({ body: text }).then(result => {
-    finishSave(!('error' in result));
-    return result;
-  }, error => { finishSave(false); throw error; });
-  if (generation !== getWorkspaceGeneration()) return;
-  if ('error' in space && space.error === 'no_workspace') {
-    showStatus('Select a workspace first; capture text has been kept.', true);
-    return;
-  } else if ('error' in space) {
-    showStatus('Failed to create space', true);
-    return;
-  } else {
-    processingSpaces.add(space.id);
-    agentStore.addProcessingIntent(space.id);
-    insertSpaceOptimistically(space);
-  }
-  if (descInput.value === submittedValue) {
-    descInput.value = '';
-    descInput.style.height = 'auto';
-  }
-  hideStatus();
+/** Use what is in the box, one submission at a time. */
+function submit(): void {
+  if (captureFlight || voice.state() === 'recording') return;
+  const current = spaceStore.getState().searchMode ? openFirstMatch() : submitCapture();
+  captureFlight = current;
+  void current
+    .catch(error => showStatus(describeError(error, { fallback: "That didn't work. Your text is still here; try again." }), true))
+    .finally(() => { if (captureFlight === current) captureFlight = undefined; });
 }
 
 form.addEventListener('submit', (e) => {
   e.preventDefault();
-  if (captureFlight) return;
-  const current = submitCapture();
-  captureFlight = current;
-  void current.catch(error => showStatus(error instanceof Error ? error.message : String(error), true))
-    .finally(() => { if (captureFlight === current) captureFlight = undefined; });
+  submit();
 });
 
-// Listen for background LLM processing completion
-whimAPI.onSpaceProcessed((id: string) => {
-  processingSpaces.delete(id);
-});
-
-whimAPI.onSpaceTitleUpdated(({ spaceId, title }) => {
-  if (canvasSpaceId === spaceId) {
-    setCanvasHeaderTitle(title);
-  }
-});
-
-// Listen for recurrence evaluation results
-whimAPI.onRecurrenceResult((spaceId: string, result: RecurrenceResult) => {
-  if (!result.should_recur) return;
-
-  const dueText = result.next_due || result.next_due_utc || 'soon';
-  statusBar.innerHTML = `↻ Recurring — next due ${escapeHtml(dueText)} <button class="dismiss-recurrence" onclick="dismissRecurrence('${spaceId}')">✕</button>`;
-  statusBar.classList.remove('hidden', 'error');
-  statusBar.classList.add('recurrence');
-});
-
-// Listen for recurrence being applied (after undo window)
-whimAPI.onRecurrenceApplied((_intentId: string) => {
-  hideStatus();
-});
-
-// Listen for recall hints
-whimAPI.onRecallHint((spaceId: string, match: RecallMatch) => {
-  // Push the hint to spaceStore; the React SpaceRow reads it and renders.
-  spaceStore.setRecallHint(spaceId, match);
-  // Auto-dismiss after 5 seconds (React will hide once the hint is null).
-  setTimeout(() => {
-    spaceStore.setRecallHint(spaceId, null);
-  }, 5000);
-});
-
-// @ts-ignore - called from onclick in status bar HTML
-async function dismissRecurrence(spaceId: string): Promise<void> {
-  await whimAPI.dismissRecurrence(spaceId);
-  hideStatus();
+/** Commands answer a refusal instead of throwing it. Make it stop what follows like any other failure. */
+function unlessFailed<T>(result: T, fallback: string): Exclude<T, false | { error: string }> {
+  const { error, message } = Object(result) as { error?: unknown; message?: unknown };
+  if (result === false || error) throw new Error(describeError(message ?? error, { fallback }));
+  return result as Exclude<T, false | { error: string }>;
 }
 
-(window as any).dismissRecurrence = dismissRecurrence;
+async function submitCapture(): Promise<void> {
+  const generation = getWorkspaceGeneration();
+  const isCurrent = (): boolean => generation === getWorkspaceGeneration();
+  const submitted = descInput.value;
+  const text = submitted.trim();
+  const tab = currentTab();
+  if (!text && tab === 'agents') {
+    await openAgentChat();
+    return;
+  }
+  if (!text && tab === 'skills') return;
 
-// ── Session launch ──────────────────────────────────────
-// @ts-ignore - called from onclick in HTML
-async function launchSession(spaceId: string): Promise<void> {
-  const result = await whimAPI.launchSession(spaceId);
-  if (result.success) {
-    whimAPI.hideWindow();
-    await loadSpaces();
-  } else if (result.error === 'no_workspace') {
-    // Prompt to select workspace
-    showStatus('Select a workspace directory first');
-    const ws = await whimAPI.selectWorkspace();
-    if (ws.selected) {
-      updateWorkspaceDisplay(ws.path!);
-      // Retry launch
-      const retry = await whimAPI.launchSession(spaceId);
-      if (retry.success) {
-        whimAPI.hideWindow();
-        await loadSpaces();
-      } else {
-        showStatus(retry.error || 'Launch failed', true);
-      }
-    } else {
-      hideStatus();
+  await workspaceKnown;
+  if (!currentWorkspacePath) throw new Error('Choose a workspace folder first. Your text is still here.');
+  if (await waitForCaptureStorage(whimAPI, isCurrent) !== 'ready') return;
+
+  if (!text) {
+    await openBlankSpace();
+    return;
+  }
+
+  const mention = splitMention(text);
+  if (mention?.token) {
+    if (!resolveMention(mention.token)) await Promise.all([loadPersonasSnapshot(whimAPI), loadSkillsSnapshot(whimAPI)]);
+    if (!isCurrent()) return;
+    const named = resolveMention(mention.token);
+    const rest = mention.rest.trim();
+    if (named?.kind === 'skill') {
+      await runSkill({ skillId: named.handle, intent: rest, run: true, source: 'side-panel' });
+      clearCaptureText(submitted);
+      return;
     }
+    if (named && !rest) {
+      setCaptureText(`@${named.handle} `);
+      showStatus(`Say what @${named.handle} should do, then press Enter.`);
+      return;
+    }
+    if (named) {
+      await startWorker(rest, named.handle, submitted, isCurrent);
+      return;
+    }
+  }
+
+  if (tab === 'agents') {
+    await startWorker(text, undefined, submitted, isCurrent);
+  } else if (tab === 'skills') {
+    status.show('Creating your skill…', { lasting: true });
+    unlessFailed(await whimAPI.createSkillFromPrompt(text), "whim couldn't create that skill. Your text is still here; try again.");
+    if (!isCurrent()) return;
+    clearCaptureText(submitted);
+    showStatus('A worker is writing your skill. It shows up here when it is ready.');
   } else {
-    showStatus(result.error || 'Launch failed', true);
-    setTimeout(hideStatus, 3000);
+    const finishSave = startTiming('save.capture');
+    const space = await whimAPI.create({ body: text }).then(result => {
+      finishSave(!('error' in result));
+      return result;
+    }, error => { finishSave(false); throw error; });
+    if (!isCurrent()) return;
+    spaceStore.upsertSpace(unlessFailed(space, "whim couldn't save that. Your text is still here; try again."));
+    clearCaptureText(submitted);
+    hideStatus();
   }
 }
 
-(window as any).launchSession = launchSession;
+async function startWorker(
+  prompt: string, handle: string | undefined, submitted: string, isCurrent: () => boolean,
+): Promise<void> {
+  const who = handle ? `@${handle}` : 'A worker';
+  status.show(handle ? `Starting @${handle}…` : 'Starting a worker…', { lasting: true });
+  const worker = unlessFailed(await whimAPI.quickLaunchAgent(prompt, handle),
+    "whim couldn't start a worker. Your text is still here; try again.");
+  if (!isCurrent()) return;
+  clearCaptureText(submitted);
+  status.show(`${who} is on it.`, { actions: [{ label: 'Open', run: () => void openAgentChat(worker.agentId) }] });
+  void loadAgentsSnapshot(whimAPI, { invalidate: true });
+}
+
+/** Open an empty canvas to write in. It is discarded if nothing gets written. */
+async function openBlankSpace(): Promise<void> {
+  const space = unlessFailed(await whimAPI.create({ body: '' }), "whim couldn't make a new space. Try again.");
+  spaceStore.upsertSpace(space);
+  openDocument({ kind: 'space', id: space.id, title: space.description, isNew: true });
+}
 
 // ── Workspace setting ───────────────────────────────────
 let currentWorkspacePath: string | null = null;
+let markWorkspaceKnown!: () => void;
+/** Settled once whim has found out whether there is a workspace. */
+const workspaceKnown = new Promise<void>(resolve => { markWorkspaceKnown = resolve; });
 
 /** Folder name of the active workspace, used to label the Spaces tab. */
 function workspaceTabLabel(): string {
@@ -2586,10 +1246,12 @@ function updateWorkspaceDisplay(path: string | null): void {
   currentWorkspacePath = path;
   settingsController?.updateWorkspaceDisplay(path);
   renderWorkspaceTab();
+  markWorkspaceKnown();
 }
 
 // ── Workspace profiles ──────────────────────────────────
-const brandLogo = document.getElementById('brand-logo') as HTMLElement | null;
+const brandLogo = element<HTMLButtonElement>('brand-logo');
+const workspaceTabNameEl = element('workspace-tab-name');
 
 let profilesState: ProfilesState | null = null;
 
@@ -2615,6 +1277,13 @@ function applyActiveProfileTint(): void {
   applyProfileTint(getActiveProfile()?.tint ?? null);
 }
 
+/** Show the active profile's colour on a dot, if it has one. */
+function paintProfileDot(dot: HTMLElement | null | undefined, tint: string | null | undefined): void {
+  const visible = !!tint && isValidTint(tint);
+  if (visible) dot!.style.background = tint;
+  dot?.classList.toggle('hidden', !visible);
+}
+
 /**
  * Mark the "whim" logo with the active profile's tint dot. The name itself is
  * not repeated here — the leading Spaces tab already carries it, and two copies
@@ -2622,26 +1291,12 @@ function applyActiveProfileTint(): void {
  * when more than one exists.
  */
 function renderProfileBrand(): void {
-  if (!brandLogo) return;
-  const mark = brandLogo.querySelector('.profile-mark') as HTMLElement | null;
   const active = getActiveProfile();
-  if (!active) {
-    if (mark) mark.classList.add('hidden');
-    brandLogo.classList.remove('clickable');
-    brandLogo.removeAttribute('title');
-    return;
-  }
-  if (mark) {
-    if (active.tint && isValidTint(active.tint)) {
-      mark.style.background = active.tint;
-      mark.classList.remove('hidden');
-    } else {
-      mark.classList.add('hidden');
-    }
-  }
-  const canCycle = (profilesState?.profiles.length ?? 0) > 1;
+  const canCycle = !!active && profilesState!.profiles.length > 1;
+  paintProfileDot(brandLogo.querySelector<HTMLElement>('.profile-mark'), active?.tint);
   brandLogo.classList.toggle('clickable', canCycle);
-  brandLogo.title = canCycle ? `Switch profile — currently ${active.displayName}` : active.displayName;
+  brandLogo.disabled = !canCycle;
+  brandLogo.title = canCycle ? `Switch profile. You're in ${active.displayName}` : active?.displayName ?? '';
 }
 
 /**
@@ -2649,68 +1304,54 @@ function renderProfileBrand(): void {
  * oriented. Switching workspaces stays explicit (logo click / hotkey).
  */
 function renderWorkspaceTab(): void {
-  if (!workspaceTabNameEl) return;
   const active = getActiveProfile();
   const label = active?.displayName ?? workspaceTabLabel();
   workspaceTabNameEl.textContent = label;
-  const tab = workspaceTabNameEl.closest('.filter-btn') as HTMLElement | null;
-  if (tab) tab.title = active ? `${label}\n${active.path}` : label;
-  const dot = tab?.querySelector('.workspace-tab-dot') as HTMLElement | null;
-  if (dot) {
-    if (active?.tint && isValidTint(active.tint)) {
-      dot.style.background = active.tint;
-      dot.classList.remove('hidden');
-    } else {
-      dot.classList.add('hidden');
-    }
-  }
+  const tab = workspaceTabNameEl.closest<HTMLElement>('.filter-btn')!;
+  tab.title = active ? `Spaces in ${label}\n${active.path}` : 'Spaces';
+  tab.setAttribute('aria-label', label === 'Spaces' ? 'Spaces' : `Spaces in ${label}`);
+  paintProfileDot(tab.querySelector<HTMLElement>('.workspace-tab-dot'), active?.tint);
 }
 
 /** Brief visual confirmation that the profile switched. */
 function pulseProfileBrand(): void {
-  if (!brandLogo) return;
   brandLogo.classList.remove('profile-switched');
   // Force reflow so re-adding the class restarts the animation.
   void brandLogo.offsetWidth;
   brandLogo.classList.add('profile-switched');
 }
 
-/** Logo/hotkey action: cycle to the next profile (no-op with fewer than two). */
-async function cycleProfileFromUI(): Promise<void> {
-  const count = profilesState?.profiles.length ?? 0;
-  if (count < 2) return;
-  await whimAPI.cycleProfile();
-  // The profiles:changed broadcast updates the logo + tint.
+/** Logo/hotkey action: go to the next profile (no-op with fewer than two). */
+function cycleProfile(): void {
+  if ((profilesState?.profiles.length ?? 0) < 2) return;
+  attempt("whim couldn't switch profiles. Try again, or pick one in Settings.", async () => {
+    // The profiles:changed broadcast updates the logo and tint.
+    if (!(await whimAPI.cycleProfile()).ok) {
+      showStatus("whim couldn't open the next profile. Its folder may have been moved or deleted. Check it in Settings.", true);
+    }
+  });
 }
 
-/** Pull profile state from main and refresh the logo, tint, and settings list. */
-async function refreshProfiles(): Promise<void> {
-  try {
-    profilesState = await whimAPI.listProfiles();
-  } catch {
-    profilesState = { profiles: [], activeProfileId: null };
-  }
-  renderProfileBrand();
-  renderWorkspaceTab();
-  applyActiveProfileTint();
-  settingsController?.renderProfilesSettings();
-}
-
-function handleProfilesChanged(state: ProfilesState): void {
-  const prevActive = profilesState?.activeProfileId ?? null;
+function showProfiles(state: ProfilesState): void {
   profilesState = state;
   renderProfileBrand();
   renderWorkspaceTab();
   applyActiveProfileTint();
   settingsController?.renderProfilesSettings();
-  if (state.activeProfileId && state.activeProfileId !== prevActive) {
-    pulseProfileBrand();
-  }
 }
 
-if (brandLogo) {
-  brandLogo.addEventListener('click', () => { void cycleProfileFromUI(); });
+/** Pull profile state from main and refresh the logo, tint, and settings list. */
+async function refreshProfiles(): Promise<void> {
+  showProfiles(await whimAPI.listProfiles().catch(() => ({ profiles: [], activeProfileId: null })));
 }
+
+function handleProfilesChanged(state: ProfilesState): void {
+  const switched = !!state.activeProfileId && state.activeProfileId !== profilesState?.activeProfileId;
+  showProfiles(state);
+  if (switched) pulseProfileBrand();
+}
+
+brandLogo.addEventListener('click', cycleProfile);
 whimAPI.onProfilesChanged(handleProfilesChanged);
 void refreshProfiles();
 
@@ -2746,441 +1387,547 @@ function matchesHotkey(e: KeyboardEvent, hotkeyName: string): boolean {
   return eventMatchesAccelerator(e, accel, hotkeyPlatform);
 }
 
-// ── Inline editing ──────────────────────────────────────
-// @ts-ignore - called from onclick in HTML
-async function editDate(spaceId: string): Promise<void> {
-  const space = spaces.find(i => i.id === spaceId);
-  if (!space) return;
-
-  const itemEl = listEl.querySelector(`[data-id="${spaceId}"]`);
-  const badge = itemEl?.querySelector('.due-badge') as HTMLElement;
-  if (!badge || badge.querySelector('input')) return;
-
-  const input = document.createElement('input');
-  input.type = 'text';
-  input.className = 'inline-edit-input inline-edit-date';
-  input.placeholder = 'e.g. next Friday, May 1...';
-  input.value = space.due_at || '';
-
-  badge.textContent = '';
-  badge.appendChild(input);
-  input.focus();
-  input.select();
-
-  const save = async () => {
-    const dateText = input.value.trim();
-    if (dateText) {
-      badge.textContent = '📅 resolving...';
-      const resolved = await whimAPI.resolveDate(dateText);
-      await whimAPI.update(spaceId, { due_at: resolved?.due_at ?? null, due_at_utc: resolved?.due_at_utc ?? null });
-    } else {
-      // Clear the date
-      await whimAPI.update(spaceId, { due_at: null, due_at_utc: null });
-    }
-    await loadSpaces();
-  };
-
-  input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); save(); }
-    if (e.key === 'Escape') { loadSpaces(); }
-  });
-  input.addEventListener('blur', save);
-}
-
-(window as any).editDate = editDate;
-
-// ── Body toggle & edit ──────────────────────────────────
-function toggleBody(el: HTMLElement): void {
-  const isCollapsed = el.classList.contains('collapsed');
-  const preview = el.querySelector('.body-preview') as HTMLElement;
-  const full = el.querySelector('.body-full') as HTMLElement;
-  if (!preview || !full) return;
-
-  if (isCollapsed) {
-    el.classList.remove('collapsed');
-    el.classList.add('expanded');
-    preview.classList.add('hidden');
-    full.classList.remove('hidden');
-  } else {
-    el.classList.add('collapsed');
-    el.classList.remove('expanded');
-    preview.classList.remove('hidden');
-    full.classList.add('hidden');
-  }
-}
-
-(window as any).toggleBody = toggleBody;
-
-async function editBody(spaceId: string): Promise<void> {
-  const space = await whimAPI.getSpace(spaceId);
-  if (!space || !space.body) return;
-
-  const itemEl = listEl.querySelector(`[data-id="${spaceId}"]`);
-  let bodyEl = itemEl?.querySelector('.whim-body') as HTMLElement | null;
-
-  // If no body element exists, create one
-  const contentEl = itemEl?.querySelector('.whim-content') as HTMLElement;
-  if (!contentEl) return;
-
-  if (!bodyEl) {
-    bodyEl = document.createElement('div');
-    bodyEl.className = 'space-body expanded';
-    const descEl = contentEl.querySelector('.whim-desc');
-    if (descEl) descEl.after(bodyEl);
-    else contentEl.prepend(bodyEl);
-  }
-
-  if (bodyEl.querySelector('textarea')) return; // Already editing
-
-  const textarea = document.createElement('textarea');
-  textarea.className = 'inline-edit-body';
-  textarea.value = space.body;
-  textarea.rows = Math.min(space.body.split('\n').length + 1, 8);
-
-  bodyEl.innerHTML = '';
-  bodyEl.classList.remove('collapsed');
-  bodyEl.classList.add('expanded');
-  bodyEl.appendChild(textarea);
-  textarea.focus();
-
-  const save = async () => {
-    const newBody = textarea.value.trim();
-    if (newBody && newBody !== space.body) {
-      await whimAPI.update(spaceId, { body: newBody });
-    }
-    await loadSpaces();
-  };
-
-  textarea.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); save(); }
-    if (e.key === 'Escape') { loadSpaces(); }
-  });
-  textarea.addEventListener('blur', save);
-}
-
-(window as any).editBody = editBody;
-
-// ── Attachments ─────────────────────────────────────────
-async function addAttachment(spaceId: string): Promise<void> {
-  const space = await whimAPI.getSpace(spaceId);
-  if (!space) return;
-
-  const itemEl = listEl.querySelector(`[data-id="${spaceId}"]`);
-  const contentEl = itemEl?.querySelector('.whim-content') as HTMLElement;
-  if (!contentEl) return;
-
-  // Check if already has an input open
-  if (contentEl.querySelector('.attachment-input-row')) return;
-
-  const row = document.createElement('div');
-  row.className = 'attachment-input-row';
-  const input = document.createElement('input');
-  input.type = 'text';
-  input.className = 'inline-edit-input attachment-url-input';
-  input.placeholder = 'Paste a URL...';
-  row.appendChild(input);
-
-  const metaEl = contentEl.querySelector('.whim-meta');
-  if (metaEl) metaEl.before(row);
-  else contentEl.appendChild(row);
-  input.focus();
-
-  const save = async () => {
-    const url = input.value.trim();
-    if (url && /^https?:\/\//i.test(url)) {
-      // Auto-name from URL hostname + path
-      let name = '';
-      try {
-        const u = new URL(url);
-        const pathParts = u.pathname.split('/').filter(Boolean);
-        name = pathParts.length > 0 ? pathParts[pathParts.length - 1] : u.hostname;
-      } catch {
-        name = url.slice(0, 40);
-      }
-      const attachments = [...(space.attachments || []), { type: 'url' as const, name, url }];
-      await whimAPI.update(spaceId, { attachments });
-    } else if (url) {
-      // Not a valid URL — just remove the input
-    }
-    row.remove();
-    await loadSpaces();
-  };
-
-  input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); save(); }
-    if (e.key === 'Escape') { row.remove(); }
-  });
-  input.addEventListener('blur', save);
-}
-
-async function removeAttachment(spaceId: string, index: number): Promise<void> {
-  const space = await whimAPI.getSpace(spaceId);
-  if (!space) return;
-  const attachments = [...(space.attachments || [])];
-  attachments.splice(index, 1);
-  await whimAPI.update(spaceId, { attachments });
-  await loadSpaces();
-}
-
-(window as any).addAttachment = addAttachment;
-(window as any).removeAttachment = removeAttachment;
-
-// @ts-ignore - called from onclick in query result
-function dismissQuery(): void {
-  queryResult.classList.add('hidden');
-  listEl.classList.remove('hidden');
-}
-(window as any).dismissQuery = dismissQuery;
-
-// ── Focus mode ──────────────────────────────────────────
-async function setFocus(spaceId: string): Promise<void> {
-  if (focusedSpaceId === spaceId) {
-    // Toggle off
-    clearFocus();
-    return;
-  }
-  focusedSpaceId = spaceId;
-  spaceStore.setFocusedSpace(spaceId);
-  await whimAPI.setSetting('focused_intent', spaceId);
-  updateFocusBanner();
-  render();
-}
-
-function clearFocus(): void {
-  focusedSpaceId = null;
-  spaceStore.setFocusedSpace(null);
-  whimAPI.setSetting('focused_intent', '');
-  focusBanner.classList.add('hidden');
-  render();
-}
-
-function updateFocusBanner(): void {
-  // React owns the focus banner (FocusBanner component reads
-  // spaceStore.focusedSpaceId + spaces). Legacy callers no-op during the
-  // migration, except for the "drop focus if space is missing or done"
-  // guard which still applies to legacy state.
-  if (!focusedSpaceId) return;
-  const space = spaces.find(i => i.id === focusedSpaceId);
-  if (space?.status === 'done') {
-    clearFocus();
-  }
-}
-
-focusDone.addEventListener('click', async () => {
-  if (!focusedSpaceId) return;
-  await whimAPI.update(focusedSpaceId, { status: 'done' });
-  clearFocus();
-  await loadSpaces();
+// ── Spaces ──────────────────────────────────────────────
+spaceStore.subscribe(() => {
+  const { page, spaces } = spaceStore.getState();
+  countEl.textContent = String(page?.counts.open ?? spaces.length);
 });
 
-focusClear.addEventListener('click', clearFocus);
+/** Run something the user asked for, and say what went wrong if it did. */
+function attempt(fallback: string, task: () => Promise<unknown>): void {
+  void task().catch(error => {
+    console.error('[app]', fallback, error);
+    showStatus(describeError(error, { fallback }), true);
+  });
+}
 
-async function loadFocusState(): Promise<void> {
-  const generation = getWorkspaceGeneration();
-  const saved = await whimAPI.getSetting('focused_intent');
-  if (generation !== getWorkspaceGeneration()) return;
-  if (saved) {
-    focusedSpaceId = saved;
-    spaceStore.setFocusedSpace(saved);
-    const focused = await whimAPI.getSpace(saved);
-    if (generation !== getWorkspaceGeneration() || focusedSpaceId !== saved) return;
-    spaceStore.setFocusedSummary(focused);
-    if (!focused || focused.status === 'done') { clearFocus(); return; }
-    // The initial/hidden list may not have hydrated yet. Its next snapshot
-    // checks the saved target rather than clearing it against an empty cache.
-    if (spaceStore.getState().hydrated) updateFocusBanner();
+/** Show a document: in a canvas window, or in this one where that is all there is. */
+function openDocument(target: CanvasTarget, newWindow = false): void {
+  if (isWebRemote()) void openCanvasTarget(target);
+  else if (target.kind === 'page') whimAPI.openPageWindow(target);
+  else if (newWindow) whimAPI.openNewCanvasWindow(target);
+  else whimAPI.openCanvasWindow(target);
+}
+
+function openSpace(spaceId: string, newWindow = false): void {
+  openDocument({ kind: 'space', id: spaceId, title: spaceStore.getSpace(spaceId)?.description ?? '' }, newWindow);
+}
+
+function toggleDone(spaceId: string): void {
+  attempt("whim couldn't change that space. Try again.", async () => {
+    const space = spaceStore.getSpace(spaceId) ?? await whimAPI.getSpace(spaceId);
+    if (space?.status === 'done') {
+      restoreToSpaces(spaceId);
+      return;
+    }
+    await whimAPI.update(spaceId, { status: 'done' });
+    await refreshSpaceActivity(whimAPI);
+  });
+}
+
+function restoreToSpaces(spaceId: string): void {
+  attempt("whim couldn't move that back to Spaces. Try again.", async () => {
+    if (!await restoreSpace(whimAPI, spaceId)) throw new Error('not_found');
+    showStatus('Moved back to Spaces.');
+  });
+}
+
+function deleteSpace(spaceId: string): void {
+  attempt("whim couldn't delete that space. Try again.", async () => {
+    const title = spaceStore.getSpace(spaceId)?.description;
+    if (!await askToConfirm({
+      title: title ? `Delete “${title}”?` : 'Delete this space?',
+      detail: 'Its canvas, pages and files are deleted for good.',
+      confirm: 'Delete space',
+      danger: true,
+    })) return;
+    unlessFailed(await whimAPI.delete(spaceId), "whim couldn't delete that space. Try again.");
+    await refreshSpaceActivity(whimAPI);
+  });
+}
+
+function setFocus(spaceId: string | null): void {
+  // Not through the tracked API: a failure only matters at the next start, so it must not keep whim from closing.
+  focusOn(window.whimAPI, spaceId).catch(() =>
+    showStatus("whim couldn't save that, so it won't remember this space after a restart.", true));
+}
+
+/** Resolves with what to say if the date wasn't set. */
+async function setDue(spaceId: string, text: string): Promise<string | null> {
+  try {
+    const due = text ? await whimAPI.resolveDate(text) : null;
+    if (text && !due?.due_at_utc) return 'whim couldn’t tell which day that is. Try “Friday” or “12 January”.';
+    const updated = await whimAPI.update(spaceId, { due_at: due?.due_at ?? null, due_at_utc: due?.due_at_utc ?? null });
+    if (!updated) return 'This space was deleted.';
+    spaceStore.upsertSpace(updated);
+    void refreshSpaceActivity(whimAPI);
+    return null;
+  } catch (error) {
+    console.error('[due] could not set a due date', error);
+    return 'whim couldn’t save that date. Try again.';
   }
 }
 
-(window as any).setFocus = setFocus;
-
-// ── Timeline view ───────────────────────────────────────
-function showTimeline(): void {
-  mainView.classList.add('hidden');
-  timelineView.classList.remove('hidden');
-  loadTimeline();
+function openReport(spaceId: string, artifactId: string): void {
+  attempt("whim couldn't open that report.", async () => {
+    if (await openCanvasArtifact(whimAPI, spaceId, artifactId)) return;
+    showStatus(isWebRemote() ? 'Reports open in the desktop app.' : 'That report is no longer there.', true);
+  });
 }
 
-function hideTimeline(): void {
-  timelineView.classList.add('hidden');
-  mainView.classList.remove('hidden');
-  descInput.focus();
+// Listen for recurrence evaluation results
+let clearRecurrence: () => void = () => {};
+whimAPI.onRecurrenceResult((spaceId, result) => {
+  if (!result.should_recur) return;
+  clearRecurrence = status.show(`Repeats. Next due ${result.next_due || result.next_due_utc || 'soon'}.`, {
+    lasting: true,
+    actions: [{
+      label: 'Don’t repeat',
+      run: () => attempt("whim couldn't stop that from repeating. Try again.", () => whimAPI.dismissRecurrence(spaceId)),
+    }],
+  });
+});
+
+// Listen for recurrence being applied (after undo window)
+whimAPI.onRecurrenceApplied(() => clearRecurrence());
+
+// Listen for recall hints
+whimAPI.onRecallHint((spaceId, match) => {
+  spaceStore.setRecallHint(spaceId, match);
+  setTimeout(() => spaceStore.setRecallHint(spaceId, null), 5000);
+});
+
+// ── Workers ─────────────────────────────────────────────
+const workerEvents = new Map<string, () => void>();
+
+/** Follow what the workers on the list are doing, step by step. */
+function followWorkers(): void {
+  const live = new Set(agentStore.getState().agents
+    .filter(({ status }) => status === 'running' || status === 'waiting-approval')
+    .map(({ agentId }) => agentId));
+  for (const [agentId, stop] of workerEvents) {
+    if (live.has(agentId)) continue;
+    stop();
+    workerEvents.delete(agentId);
+  }
+  if (!isMainWindow || document.hidden || currentTab() !== 'agents') return;
+  for (const agentId of live) {
+    if (!workerEvents.has(agentId)) workerEvents.set(agentId, whimAPI.onChatEvent(agentId, event => noteStep(agentId, event)));
+  }
 }
 
-timelineBtn?.addEventListener('click', showTimeline);
-timelineBack.addEventListener('click', hideTimeline);
-
-async function loadTimeline(): Promise<void> {
-  const generation = getWorkspaceGeneration();
-  await loadHistorySnapshot(whimAPI);
-  if (generation !== getWorkspaceGeneration()) return;
-  const events = historyStore.getState().events;
-
-  if (events.length === 0) {
-    timelineContent.innerHTML = `
-      <div class="empty-state">
-        <span class="icon">📋</span>
-        <span>No activity yet.</span>
-      </div>`;
+function noteStep(agentId: string, event: any): void {
+  const { type, toolCallId } = event;
+  if (type === 'tool.start') {
+    agentStore.putStep(agentId, { toolCallId, label: humanizeToolName(event.toolName || 'Working', event.args), status: 'running' });
     return;
   }
+  const step = agentStore.getState().steps.get(agentId)?.find(known => known.toolCallId === toolCallId);
+  if (!step) return;
+  if (type === 'tool.progress' && event.message) agentStore.putStep(agentId, { ...step, label: String(event.message).slice(0, 160) });
+  if (type === 'tool.complete') agentStore.putStep(agentId, { ...step, status: event.success ? 'done' : 'failed' });
+}
 
-  // Group events by date
-  const groups = new Map<string, typeof events>();
-  for (const event of events) {
-    const date = new Date(event.created_at).toLocaleDateString('en-US', {
-      weekday: 'long', month: 'short', day: 'numeric'
-    });
-    if (!groups.has(date)) groups.set(date, []);
-    groups.get(date)!.push(event);
+agentStore.subscribe(() => {
+  followWorkers();
+  updateWorkersBadge();
+});
+
+function openWorker(agent: AgentListAllItem): void {
+  if (agent.source !== 'cca') {
+    void openAgentChat(agent.agentId);
+    return;
   }
+  attempt("whim couldn't find this worker's pull request. Try again.", async () => {
+    const { url } = await whimAPI.getCloudJobStatus(agent.agentId);
+    if (url) await whimAPI.openExternal(url);
+    else showStatus("This worker hasn't opened a pull request yet.");
+  });
+}
 
-  let html = '';
-  for (const [date, dateEvents] of groups) {
-    html += `<div class="timeline-date-group">
-      <div class="timeline-date">${date}</div>`;
+function approveWorker(agentId: string, requestId: string, approved: boolean): void {
+  attempt("whim couldn't send your answer. Try again.", async () => {
+    await whimAPI.approveAgent(agentId, requestId, approved);
+    agentStore.removePrompt(agentId, requestId);
+  });
+}
 
-    for (const event of dateEvents) {
-      const time = new Date(event.created_at).toLocaleTimeString('en-US', {
-        hour: 'numeric', minute: '2-digit'
-      });
-      const icon = event.event_type === 'completed' ? '✅' :
-                   event.event_type === 'recycled' ? '↻' :
-                   event.event_type === 'recurrence_dismissed' ? '✕' : '•';
-      const label = event.event_type === 'completed' ? 'Completed' :
-                    event.event_type === 'recycled' ? 'Rescheduled' :
-                    event.event_type === 'recurrence_dismissed' ? 'Recurrence dismissed' :
-                    event.event_type;
-      const desc = event.space_description ? escapeHtml(event.space_description) : 'Unknown space';
-      const sessionTag = event.session_id ? '<span class="timeline-session-tag">has session</span>' : '';
+function deleteWorker(agentId: string): void {
+  attempt("whim couldn't delete that worker. Try again.", async () => {
+    const agent = agentStore.getAgent(agentId);
+    const working = agent?.status === 'running' || agent?.status === 'waiting-approval';
+    if (working && !await askToConfirm({
+      title: 'Stop and delete this worker?',
+      detail: 'It is still working. What it has written so far stays.',
+      confirm: 'Delete worker',
+      danger: true,
+    })) return;
+    await whimAPI.deleteAgentSession(agentId);
+    agentStore.clearPrompts(agentId);
+    await loadAgentsSnapshot(whimAPI, { invalidate: true });
+  });
+}
 
-      html += `
-        <div class="timeline-event">
-          <span class="timeline-icon">${icon}</span>
-          <div class="timeline-event-content">
-            <div class="timeline-event-desc">${desc}</div>
-            <div class="timeline-event-meta">
-              <span>${label}</span>
-              ${event.due_at ? `<span>📅 ${escapeHtml(event.due_at)}</span>` : ''}
-              ${sessionTag}
-              <span>${time}</span>
-            </div>
-          </div>
-        </div>`;
-    }
-    html += `</div>`;
+function toggleWorkerRemote(agent: AgentListAllItem, remote: { enabled: boolean; url?: string } | undefined): void {
+  if (remote?.enabled && remote.url) {
+    // The chat shows the link and how to turn it off.
+    void openAgentChat(agent.agentId);
+    return;
   }
-
-  timelineContent.innerHTML = html;
+  attempt("whim couldn't change remote control for this worker. Try again.", async () => {
+    unlessFailed(remote?.enabled ? await whimAPI.disableRemote(agent.agentId) : await whimAPI.enableRemote(agent.agentId),
+      "whim couldn't change remote control for this worker. Try again.");
+  });
 }
 
+// ── Skills ──────────────────────────────────────────────
+personaStore.subscribe(() => {
+  const snapshot = personaStore.getState();
+  personas = [...snapshot.personas];
+  if (snapshot.hydrated && isMainWindow) {
+    // Preserve main-window @agent initialization, but never persist an empty
+    // fallback after a failed or deferred persona read.
+    ensureDefaultAgent();
+    personaStore.setPersonas(personas);
+  }
+});
 
-// @ts-ignore - called from onclick in HTML
-async function toggleStatus(id: string): Promise<void> {
-  const space = spaces.find(i => i.id === id);
-  if (!space) return;
-  const newStatus = space.status === 'done' ? 'captured' : 'done';
-  await whimAPI.update(id, { status: newStatus });
-  await loadSpaces();
+function openSkill(skillId: string, newWindow = false): void {
+  openDocument({ kind: 'skill', id: skillId, title: skillStore.getSkill(skillId)?.name ?? skillId }, newWindow);
 }
 
-// @ts-ignore - called from onclick in HTML
-async function deleteSpace(id: string): Promise<void> {
-  if (!confirm('Delete this space? Its folder and files will be permanently removed.')) return;
-  await whimAPI.delete(id);
-  await loadSpaces();
+function createNewSkill(): void {
+  attempt("whim couldn't create that skill. Try again.", async () => {
+    const name = await askForText({ title: 'Name your skill', confirm: 'Create skill' });
+    if (!name) return;
+    const skill = unlessFailed(await whimAPI.createSkill(name), "whim couldn't create that skill. Try again.");
+    await loadSkillsSnapshot(whimAPI, { invalidate: true });
+    openDocument({ kind: 'skill', id: skill.id, title: skill.name });
+  });
 }
 
-(window as any).toggleStatus = toggleStatus;
-(window as any).deleteSpace = deleteSpace;
+function deleteSkill(skillId: string): void {
+  attempt("whim couldn't delete that skill. Try again.", async () => {
+    if (!await askToConfirm({
+      title: `Delete “${skillStore.getSkill(skillId)?.name ?? skillId}”?`,
+      detail: 'The skill and its schedule are deleted for good. Spaces it made stay.',
+      confirm: 'Delete skill',
+      danger: true,
+    })) return;
+    unlessFailed(await whimAPI.deleteSkill(skillId), "whim couldn't delete that skill. Try again.");
+    await loadSkillsSnapshot(whimAPI, { invalidate: true });
+  });
+}
 
-// @ts-ignore - called from onclick in HTML
-async function unarchiveIntent(id: string): Promise<void> {
-  const result = await restoreSpace(whimAPI, id);
-  if (result) {
-    showStatus('✓ Restored to Spaces');
-    setTimeout(hideStatus, 2000);
+/** Make a space from a skill, run it there if asked to, and show it. */
+async function runSkill(input: SkillInvocationInput): Promise<void> {
+  const name = skillStore.getSkill(input.skillId)?.name ?? 'your skill';
+  if (input.run) status.show(`Starting ${name}…`, { lasting: true });
+  const result = await whimAPI.invokeSkill(input);
+  if (!('space' in result)) {
+    throw new Error(describeError(result.error, { fallback: `whim couldn't start ${name}. Try again.` }));
+  }
+  if (result.error) {
+    showStatus(`whim made the space, but ${name} didn't start. ${describeError(result.error, { fallback: 'Choose “Run canvas” there to try again.' })}`, true);
+  } else if (input.run) {
+    showStatus(`${name} is running.`);
+  } else {
+    hideStatus();
+  }
+  void refreshSpaceActivity(whimAPI);
+  if (result.space.id) openDocument({ kind: 'space', id: result.space.id, title: result.space.description ?? '' }, true);
+}
+
+/**
+ * Run a skill immediately, from the skill card, its document or the schedule picker.
+ *
+ * A manual run deliberately leaves `next_run_at` alone: "run it now" answers a
+ * question you have now, and silently pushing the schedule out a day is not
+ * something the button says it does.
+ */
+function runSkillNow(skillId: string, source: 'skill-card' | 'skill-editor' = 'skill-card'): void {
+  attempt("whim couldn't start that skill. Try again.", () => runSkill({ skillId, run: true, source }));
+}
+
+const DAY_NAMES_FULL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+function formatTime12Hour(time: string | null): string {
+  const [hStr, mStr] = (time || '09:00').split(':');
+  let h = parseInt(hStr, 10);
+  if (isNaN(h)) h = 9;
+  const m = (mStr || '00').padStart(2, '0');
+  const period = h >= 12 ? 'PM' : 'AM';
+  h = h % 12;
+  if (h === 0) h = 12;
+  return m === '00' ? `${h} ${period}` : `${h}:${m} ${period}`;
+}
+
+function formatScheduleLabel(frequency: string, time: string | null, day: number | null): string {
+  const timePart = formatTime12Hour(time);
+  const dayFull = DAY_NAMES_FULL[day ?? 1] ?? DAY_NAMES_FULL[1];
+  switch (frequency) {
+    case 'daily': return `Daily at ${timePart}`;
+    case 'weekdays': return `Weekdays at ${timePart}`;
+    case 'weekly': return `${dayFull}s at ${timePart}`;
+    case 'biweekly': return `Every 2 weeks on ${dayFull} at ${timePart}`;
+    case 'monthly': return `Monthly at ${timePart}`;
+    default: return frequency;
   }
 }
 
-(window as any).unarchiveIntent = unarchiveIntent;
+function openSchedulePicker(skillId: string): void {
+  document.getElementById('schedule-picker-overlay')?.remove();
+  const skill = skillStore.getSkill(skillId);
+  if (!skill) {
+    showStatus('That skill was deleted.', true);
+    return;
+  }
+  const previousFocus = document.activeElement;
+  const close = (): void => {
+    overlay.remove();
+    if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
+  };
+  const overlay = createSchedulePicker(skill, whimAPI, {
+    onClose: close,
+    onSaved: (saved) => {
+      skillStore.setSkills(skillStore.getState().skills.map(item => item.id === saved.id ? saved : item));
+      close();
+      showStatus(saved.schedule ? 'Schedule saved.' : 'Schedule removed.');
+      updateCanvasControls();
+    },
+    onRunNow: () => runSkillNow(skillId),
+  });
+  document.body.appendChild(overlay);
+}
 
 // ── Canvas view ─────────────────────────────────────────
-import { loadCanvasFeature, mountCanvas, unmountCanvas, getCanvasContent, saveCanvas as saveCanvasEditor, updateCanvasPresence, updateCanvasAgentThreadStatuses, updateCanvasAgentInteractions, updateCanvasDecorations, updateCanvasAgentUsers, updateCanvasFrontmatter, toggleCanvasMode, getCanvasEditorMode, replaceCanvasContent, appendCanvasLink, replaceCanvasText, getCanvasSelectedText, focusCanvasEditor, mountCanvasWorkerPanel, unmountCanvasWorkerPanel, isCanvasChatPaneOpen, closeCanvasChatPane } from './canvas/lazy-mount';
-import type { CanvasAgentInteraction, CanvasPresence, CanvasUser, CanvasDecoration, CanvasThreadAgentStatus } from './canvas/types';
-import type { MentionEvent } from './canvas/MarkdownCanvas';
-import { normalizeMentionLaunchText } from './canvas/editor/mentions';
+const canvasView = element('canvas-view');
+const canvasTitle = element('canvas-title');
+const canvasScheduleIndicator = element<HTMLButtonElement>('canvas-schedule-indicator');
+const canvasScheduleIndicatorLabel = element('canvas-schedule-indicator-label');
+const canvasSaveStatus = element('canvas-save-status');
+const canvasSaveBtn = element<HTMLButtonElement>('canvas-save');
+const canvasRoot = element('canvas-root');
+const canvasMessage = element('canvas-message');
+const canvasWorkerTilesRoot = element('canvas-worker-tiles-root');
+const canvasChatPane = element('canvas-chat-pane');
+const canvasHistoryPanel = element('canvas-history-panel');
+const canvasHistoryList = element('canvas-history-list');
+const canvasPreviewBanner = element('canvas-preview-banner');
+const canvasPreviewLabel = element('canvas-preview-label');
+const canvasPreviewRestore = element<HTMLButtonElement>('canvas-preview-restore');
+const canvasPinTopBtn = element<HTMLButtonElement>('canvas-pin-top');
+const modeToggleRendered = element<HTMLButtonElement>('mode-toggle-rendered');
+const modeToggleRaw = element<HTMLButtonElement>('mode-toggle-raw');
+const canvasSkillChips = element('canvas-skill-chips');
+const canvasSkillPicker = element('canvas-skill-picker');
+const chatView = element('chat-view');
 
-const canvasView = document.getElementById('canvas-view') as HTMLDivElement;
-const canvasBack = document.getElementById('canvas-back') as HTMLButtonElement;
-const canvasTitle = document.getElementById('canvas-title') as HTMLHeadingElement;
-const canvasTitleAI = document.getElementById('canvas-title-ai') as HTMLButtonElement;
-const canvasScheduleIndicator = document.getElementById('canvas-schedule-indicator') as HTMLButtonElement;
-const canvasScheduleIndicatorLabel = document.getElementById('canvas-schedule-indicator-label') as HTMLSpanElement;
-const canvasSkillLaunchBtn = document.getElementById('canvas-skill-launch') as HTMLButtonElement;
-const canvasSaveStatus = document.getElementById('canvas-save-status') as HTMLSpanElement;
-const canvasLaunchBtn = document.getElementById('canvas-launch') as HTMLButtonElement;
-const canvasSaveBtn = document.getElementById('canvas-save') as HTMLButtonElement;
-const canvasRoot = document.getElementById('canvas-root') as HTMLDivElement;
-const canvasWorkerTilesRoot = document.getElementById('canvas-worker-tiles-root') as HTMLDivElement;
-const canvasChatPane = document.getElementById('canvas-chat-pane') as HTMLDivElement;
-const canvasHistoryBtn = document.getElementById('canvas-history-btn') as HTMLButtonElement;
-const canvasHistoryPanel = document.getElementById('canvas-history-panel') as HTMLDivElement;
-const canvasHistoryClose = document.getElementById('canvas-history-close') as HTMLButtonElement;
-const canvasHistoryList = document.getElementById('canvas-history-list') as HTMLDivElement;
-const canvasPreviewBanner = document.getElementById('canvas-preview-banner') as HTMLDivElement;
-const canvasPreviewLabel = document.getElementById('canvas-preview-label') as HTMLSpanElement;
-const canvasPreviewRestore = document.getElementById('canvas-preview-restore') as HTMLButtonElement;
-const canvasPreviewBack = document.getElementById('canvas-preview-back') as HTMLButtonElement;
-const canvasPinTopBtn = document.getElementById('canvas-pin-top') as HTMLButtonElement;
-const canvasOpenFolder = document.getElementById('canvas-open-folder') as HTMLButtonElement;
-const modeToggleRendered = document.getElementById('mode-toggle-rendered') as HTMLButtonElement;
-const modeToggleRaw = document.getElementById('mode-toggle-raw') as HTMLButtonElement;
-const canvasMenuBtn = document.getElementById('canvas-menu-btn') as HTMLButtonElement;
-const canvasMenuDropdown = document.getElementById('canvas-menu-dropdown') as HTMLDivElement;
-const canvasShareBtn = document.getElementById('canvas-share-btn') as HTMLButtonElement;
-const canvasShareWrap = canvasShareBtn?.closest('.canvas-share-wrap') as HTMLDivElement | null;
-const canvasShareDropdown = document.getElementById('canvas-share-dropdown') as HTMLDivElement;
-const canvasShareDestinations = document.getElementById('canvas-share-destinations') as HTMLDivElement;
-const canvasShareManageDest = document.getElementById('canvas-share-manage-dest') as HTMLButtonElement;
-const canvasCopyMdBtn = document.getElementById('canvas-copy-md') as HTMLButtonElement | null;
-const canvasMarkComplete = document.getElementById('canvas-mark-complete') as HTMLButtonElement;
-const canvasSaveAsSkill = document.getElementById('canvas-save-as-skill') as HTMLButtonElement;
-const canvasManageSkills = document.getElementById('canvas-manage-skills') as HTMLButtonElement;
-const canvasSkillChips = document.getElementById('canvas-skill-chips') as HTMLDivElement;
-const canvasSkillPicker = document.getElementById('canvas-skill-picker') as HTMLDivElement;
-const canvasPinLabel = document.getElementById('canvas-pin-label') as HTMLSpanElement;
-const canvasLaunchLabel = document.getElementById('canvas-launch-label') as HTMLSpanElement;
-const canvasScheduleBtn = document.getElementById('canvas-schedule') as HTMLButtonElement;
-const canvasScheduleLabel = document.getElementById('canvas-schedule-label') as HTMLSpanElement;
-let canvasSpaceId: string | null = null;
-let canvasSkillId: string | null = null;
-let canvasPageName: string | null = null;
-let canvasPageSpaceId: string | null = null;
-let canvasFilePath: string | null = null;
 let canvasDirty = false;
-let canvasIsNewIntent = false;
-let canvasChatPaneOpen = false;
-let canvasMountGen = 0;
 let canvasLinkedSkillIds: string[] = [];
+/** The earlier version on screen instead of the document, if there is one. */
+let previewing: CanvasCommit | null = null;
+/** Text that reached the file while its document was still opening. */
+let arrived: { id: string; content: string } | null = null;
+/** A new space that nothing has happened in yet. Closing it like that discards it. */
+let unusedSpaceId: string | null = null;
+
+const SAVE_PROBLEMS = {
+  fallback: "whim couldn't save this. Your changes are still here; try again.",
+  recording_not_saved: "whim couldn't add your recording to this canvas. Try again, or it is lost.",
+  not_found: 'This was deleted. Copy your text to keep it.',
+  no_workspace: 'No workspace is open. Copy your text to keep it.',
+  not_in_workspace: 'This file is no longer in your workspace. Copy your text to keep it.',
+};
+
+const documents = createDocumentSession({
+  async read({ id }) {
+    // Agents and skills only add to a document, so it opens without them.
+    const extras = Promise.allSettled([loadCanvasSkills(), loadPersonasSnapshot(whimAPI, { force: true })]);
+    await loadCanvasFeature();
+    const result = await whimAPI.readCanvas(id);
+    await extras;
+    return result;
+  },
+  release: id => whimAPI.closeCanvas(id, null),
+
+  loading({ target }) {
+    arrived = null;
+    const known = target.kind === 'space' ? spaceStore.getSpace(target.id)?.description
+      : target.kind === 'skill' ? skillStore.getSkill(target.id)?.name : undefined;
+    setCanvasHeaderTitle(target.title || known || (target.kind === 'page' ? target.page : 'Untitled'));
+    showCanvasMessage('Opening…', true);
+    updateCanvasControls();
+    revealCanvasView();
+  },
+
+  show(doc, content) {
+    const { id, target } = doc;
+    if (arrived?.id === id) content = arrived.content;
+    if (target.kind === 'space' && target.isNew) unusedSpaceId = id;
+    mountDocument(doc, content);
+    updateCanvasControls();
+    showLinkedSkills(content);
+    // There is nothing to read in an empty document, only somewhere to write.
+    if (isBlank(content)) focusCanvasEditor();
+    if (target.kind === 'space') {
+      mountCanvasWorkerPanel(canvasWorkerTilesRoot, canvasChatPane, {
+        spaceId: id,
+        onChatPaneToggle: () => {},
+        onOpenCli: openAgentInCli,
+      });
+    }
+    if (owningSpaceId(target)) {
+      void refreshAgentDecorations();
+      // Show the agents still working in this document's comments.
+      void rehydrateCanvasAgents(id);
+    }
+  },
+
+  unavailable({ target }, error) {
+    updateCanvasControls();
+    showCanvasMessage(describeError(error, {
+      fallback: "whim couldn't open this. Close it and try again.",
+      not_found: DELETED[target.kind],
+      read_failed: DELETED[target.kind],
+      not_in_workspace: "This file isn't in your workspace, so whim can't open it.",
+    }));
+  },
+
+  async leave({ id }, save) {
+    // Nothing may be typed between the save and the close.
+    canvasRoot.inert = true;
+    try {
+      const content = getCanvasContent();
+      if (unusedSpaceId === id && (content === null || !isBlank(content))) unusedSpaceId = null;
+      const result = save && !previewing ? await unmountCanvas() : { success: true };
+      if (!result.success && !await askToConfirm({
+        title: "This canvas isn't saved",
+        detail: describeError(result.error, SAVE_PROBLEMS),
+        confirm: 'Close without saving',
+        cancel: 'Keep it open',
+        danger: true,
+      })) return false;
+      await unmountCanvas(false);
+      return true;
+    } finally {
+      canvasRoot.inert = false;
+    }
+  },
+
+  async left({ id }) {
+    while (closeCanvasPanels());
+    showPreviewing(null);
+    unmountCanvasWorkerPanel();
+    clearAgentDecorations();
+    resetCanvasAgentMaps();
+    setCanvasDirty(false);
+    canvasSaveStatus.textContent = '';
+    canvasLinkedSkillIds = [];
+    renderSkillChips();
+    if (unusedSpaceId !== id) return;
+    unusedSpaceId = null;
+    await whimAPI.delete(id).catch(error => console.error('[canvas] could not discard a blank space', error));
+  },
+});
+
+const DELETED: Record<CanvasTarget['kind'], string> = {
+  space: 'This space was deleted.',
+  page: 'This page was deleted.',
+  skill: 'This skill was deleted.',
+  file: 'This file was moved or deleted.',
+};
+
+function loadCanvasSkills(): Promise<void> {
+  return loadSkillsSnapshot(whimAPI, { force: true });
+}
+
+/** Still just as whim made it. */
+function isBlank(content: string): boolean {
+  const { body, threads } = splitComments(content);
+  return threads.length === 0 && ['', '# Untitled'].includes(body.trim());
+}
+
+/** Put the open document, or an earlier version of it, in the editor. */
+function mountDocument({ id, target }: WindowDocument, content: string, readOnly = false): void {
+  const spaceId = owningSpaceId(target);
+  const titleFallback = canvasTitle.textContent || 'Untitled';
+  if (spaceId) setCanvasHeaderTitle(deriveMarkdownTitle(content, titleFallback));
+  showCanvasMessage('');
+  mountCanvas(canvasRoot, {
+    spaceId: id,
+    content,
+    readOnly,
+    theme: getResolvedTheme(),
+    titleFallback,
+    onTitleChange: spaceId ? (title) => {
+      setCanvasHeaderTitle(title);
+      if (target.kind === 'space' && !readOnly) spaceStore.updateSpaceTitle(id, title);
+    } : undefined,
+    personas,
+    agentThreadStatuses: Array.from(canvasThreadAgentStatuses.values()),
+    agentInteractions: Array.from(canvasAgentInteractions.values()),
+    onDirtyChange: setCanvasDirty,
+    onSaveStatus: showSaveStatus,
+    ...(spaceId && !readOnly ? {
+      onAgentMentioned: (event: MentionEvent) => launchMentionedAgents(id, event),
+      onInlineMention: (handle: string, lineMarkdown: string, lineNumber: number) =>
+        launchInlineMention(id, handle, lineMarkdown, lineNumber),
+      onForkSelection: (markdown: string) => attempt("whim couldn't make a space from that. Try again.", async () => {
+        const space = unlessFailed(await whimAPI.create({ body: markdown }), "whim couldn't make a space from that. Try again.");
+        openDocument({ kind: 'space', id: space.id, title: space.description }, true);
+      }),
+      onExtractToPage: (markdown: string, replaceSelection: (markdown: string) => void) =>
+        extractToPage(spaceId, markdown, replaceSelection),
+    } : {}),
+  });
+  updateModeToggleUI('rendered');
+}
+
+let clearSaveProblem: () => void = () => {};
+
+/** Progress stays by the title. A problem has to be seen, so it goes where problems go. */
+function showSaveStatus(text: string): void {
+  const routine = /^(?:Saving|Saved|$)/.test(text);
+  canvasSaveStatus.textContent = routine ? text : '';
+  clearSaveProblem();
+  if (!routine) clearSaveProblem = status.show(text, { error: true });
+}
+
+function setCanvasDirty(dirty: boolean): void {
+  canvasDirty = dirty;
+  canvasSaveBtn.classList.toggle('hidden', !dirty);
+}
+
+function showCanvasMessage(text: string, opening = false): void {
+  canvasMessage.textContent = text;
+  canvasMessage.classList.toggle('hidden', !text);
+  canvasMessage.classList.toggle('opening', opening);
+}
+
+let beneathCanvas = mainView;
+let focusBeneathCanvas: HTMLElement | null = null;
 
 /**
  * Give the window over to the canvas, and take it back again.
  *
  * The popout does this once at startup because the canvas is all it ever
- * shows. Inline — which is how a browser sees it — the canvas and the spaces
- * list share one window, so the swap happens on every open and close. The
- * back button already exists in the header; only the popout hides it, so it
- * needs no new affordance here.
+ * shows. Inline — which is how a browser sees it — the canvas shares one
+ * window with the lists and the chat, and covers whichever it was opened from.
  */
 function revealCanvasView(): void {
+  if (canvasIsInline && canvasView.classList.contains('hidden')) {
+    beneathCanvas = chatView.classList.contains('hidden') ? mainView : chatView;
+    focusBeneathCanvas = document.activeElement as HTMLElement | null;
+    beneathCanvas.classList.add('hidden');
+  }
   canvasView.classList.remove('hidden');
-  if (canvasIsInline) mainView.classList.add('hidden');
 }
 
 function hideInlineCanvas(): void {
   canvasView.classList.add('hidden');
-  mainView.classList.remove('hidden');
+  beneathCanvas.classList.remove('hidden');
+  if (focusBeneathCanvas?.isConnected) focusBeneathCanvas.focus();
 }
 
 function setCanvasHeaderTitle(title: string): void {
@@ -3191,28 +1938,615 @@ function setCanvasHeaderTitle(title: string): void {
   }
 }
 
-function pageCanvasSpaceId(spaceId: string, pageName: string): string {
-  return `__page__${spaceId}/${encodeURIComponent(pageName)}`;
+/** Open a document in this window, saving and closing the one it shows. */
+async function openCanvasTarget(target: CanvasTarget): Promise<void> {
+  await documents.open(target);
 }
 
-function currentCanvasAgentSpaceId(): string | null {
-  if (canvasSpaceId) return canvasSpaceId;
-  if (canvasPageSpaceId && canvasPageName) return pageCanvasSpaceId(canvasPageSpaceId, canvasPageName);
-  return null;
+/** Close the document, and with it the window or the part of the page it was in. */
+async function closeCanvas(): Promise<void> {
+  if (!await documents.close()) return;
+  showCanvasMessage('');
+  if (shouldCloseWindowOnCanvasClose({ isWebRemote: isWebRemote() })) window.close();
+  else hideInlineCanvas();
 }
 
-/**
- * The id the export engine should load for the currently-open canvas. Mirrors
- * the canvas:read id scheme (real space, child page, or workspace .md file).
- * Returns null for targets that can't be exported yet (e.g. skills).
- */
-function currentCanvasExportId(): string | null {
-  if (canvasSpaceId) return canvasSpaceId;
-  if (canvasPageSpaceId && canvasPageName) return pageCanvasSpaceId(canvasPageSpaceId, canvasPageName);
-  if (canvasFilePath) return `__file__${encodeURIComponent(canvasFilePath)}`;
-  return null;
+// Where the canvas shares its window with the lists, links in a document open
+// here. Elsewhere the main process decides which window shows what.
+if (canvasIsInline) (window as any).openCanvasTarget = openCanvasTarget;
+
+whimAPI.onCanvasContentUpdated(({ spaceId: id, content }) => {
+  if (documents.current()?.id !== id) {
+    arrived = { id, content };
+    return;
+  }
+  if (!previewing) replaceCanvasContent(content);
+  showLinkedSkills(content);
+});
+
+whimAPI.onSpaceTitleUpdated(({ spaceId, title }) => {
+  if (documents.current()?.id === spaceId && !previewing) setCanvasHeaderTitle(title);
+});
+
+whimAPI.onSpaceDeleted(({ spaceId }) => {
+  if (owningSpaceId(documents.current()?.target ?? null) !== spaceId) return;
+  unusedSpaceId = null;
+  if (canvasDirty) {
+    // The last thing typed isn't in any file now. Leave it where it can be copied.
+    showStatus('This space was deleted. Copy your text to keep it.', true);
+    return;
+  }
+  void documents.discard().then(() => {
+    updateCanvasControls();
+    showCanvasMessage(DELETED.space);
+  });
+});
+
+canvasSaveBtn.addEventListener('click', () => void saveCanvasEditor());
+canvasSaveBtn.title = /mac/i.test(hotkeyPlatform) ? 'Save (⌘S)' : 'Save (Ctrl+S)';
+element('canvas-back').addEventListener('click', () => void closeCanvas());
+
+// ── Canvas menus ────────────────────────────────────────
+interface Menu { isOpen(): boolean; close(): void }
+const menus: Menu[] = [];
+
+/** A button with a list of actions under it. Only one is open at a time. */
+function createMenu(trigger: HTMLElement, dropdown: HTMLElement, onOpen: () => void): void {
+  const isOpen = (): boolean => !dropdown.classList.contains('hidden');
+  const close = (): void => {
+    if (!isOpen()) return;
+    if (dropdown.contains(document.activeElement)) trigger.focus();
+    dropdown.classList.add('hidden');
+    trigger.setAttribute('aria-expanded', 'false');
+  };
+  const items = (): HTMLElement[] => [...dropdown.querySelectorAll<HTMLElement>('button')].filter(item => !item.closest('.hidden'));
+
+  trigger.setAttribute('aria-expanded', 'false');
+  trigger.addEventListener('click', (e) => {
+    if (isOpen()) {
+      close();
+      return;
+    }
+    for (const menu of menus) menu.close();
+    onOpen();
+    dropdown.classList.remove('hidden');
+    trigger.setAttribute('aria-expanded', 'true');
+    // Opened from the keyboard, so the next key is for the menu.
+    if (e.detail === 0) items()[0]?.focus();
+  });
+  dropdown.addEventListener('click', (e) => { if ((e.target as Element).closest('button')) close(); });
+  dropdown.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    e.stopPropagation();
+    const all = items();
+    const index = all.indexOf(document.activeElement as HTMLElement);
+    all[(index + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]?.focus();
+  });
+  document.addEventListener('click', (e) => { if (!trigger.parentElement!.contains(e.target as Node)) close(); });
+  menus.push({ isOpen, close });
 }
 
+/** Close whatever is open on top of the document. False if nothing was. */
+function closeCanvasPanels(): boolean {
+  const menu = menus.find(({ isOpen }) => isOpen());
+  if (menu) menu.close();
+  else if (!canvasSkillPicker.classList.contains('hidden')) canvasSkillPicker.classList.add('hidden');
+  else if (historyPanelOpen) closeHistoryPanel();
+  else if (isCanvasChatPaneOpen()) closeCanvasChatPane();
+  else return false;
+  return true;
+}
+
+createMenu(element('canvas-menu-btn'), element('canvas-menu-dropdown'), () => void renderPages());
+createMenu(element('canvas-share-btn'), element('canvas-share-dropdown'), () => void renderShareDestinations());
+
+function menuItem(icon: string, label: string, run: () => void): HTMLButtonElement {
+  const item = document.createElement('button');
+  item.type = 'button';
+  item.className = 'canvas-menu-item';
+  const mark = document.createElement('span');
+  mark.className = 'canvas-menu-icon';
+  mark.setAttribute('aria-hidden', 'true');
+  mark.textContent = icon;
+  const text = document.createElement('span');
+  text.className = 'canvas-menu-label';
+  text.textContent = label;
+  item.append(mark, text);
+  item.addEventListener('click', run);
+  return item;
+}
+
+/** Show the buttons and menu items that mean something for the open document. */
+function updateCanvasControls(): void {
+  const target = documents.current()?.target;
+  for (const control of canvasView.querySelectorAll<HTMLElement>('[data-for]')) {
+    control.classList.toggle('hidden', !target || !control.dataset.for!.split(' ').includes(target.kind));
+  }
+  element('canvas-launch-label').textContent = target?.kind === 'skill' ? 'Run skill' : 'Run canvas';
+
+  const skill = target?.kind === 'skill' ? skillStore.getSkill(target.id) : undefined;
+  element('canvas-schedule-label').textContent = skill?.schedule ? 'Edit schedule…' : 'Set schedule…';
+  canvasScheduleIndicator.classList.toggle('hidden', !skill?.schedule);
+  if (skill?.schedule) {
+    const label = formatScheduleLabel(skill.schedule, skill.schedule_time, skill.schedule_day);
+    canvasScheduleIndicatorLabel.textContent = label;
+    canvasScheduleIndicator.title = [
+      `Scheduled: ${label}`,
+      skill.next_run_at && `Next: ${formatScheduleDate(skill.next_run_at)}`,
+      skill.last_run_at && `Last run: ${formatScheduleDate(skill.last_run_at)}`,
+    ].filter(Boolean).join('\n');
+  }
+}
+
+/** Do something with the open document, if it is one of these kinds. */
+function onCanvasAction<K extends CanvasTarget['kind']>(
+  id: string, kinds: K[], act: (target: Extract<CanvasTarget, { kind: K }>) => void,
+): void {
+  element(id).addEventListener('click', () => {
+    const target = documents.current()?.target;
+    if (target && (kinds as string[]).includes(target.kind)) act(target as Extract<CanvasTarget, { kind: K }>);
+  });
+}
+
+/** Save, so whoever works on the file next sees what is on screen. */
+async function saveOrThrow(): Promise<void> {
+  const result = await saveCanvasEditor();
+  if (!result.success) throw new Error(describeError(result.error, SAVE_PROBLEMS));
+}
+
+onCanvasAction('canvas-open-folder', ['space', 'page', 'skill'], target =>
+  attempt("whim couldn't open that folder.", () => target.kind === 'skill'
+    ? whimAPI.openSkillFolder(target.id) : whimAPI.openSpaceFolder(owningSpaceId(target)!)));
+
+for (const id of ['canvas-launch', 'canvas-skill-launch']) {
+  onCanvasAction(id, ['space', 'skill'], target => {
+    if (target.kind === 'skill') {
+      attempt("whim couldn't start that skill. Try again.", async () => {
+        await saveOrThrow();
+        await runSkill({ skillId: target.id, run: true, source: 'skill-editor' });
+      });
+      return;
+    }
+    attempt("whim couldn't start a worker. Try again.", async () => {
+      await saveOrThrow();
+      unusedSpaceId = null;
+      unlessFailed(await whimAPI.launchDocumentAgent(target.id), "whim couldn't start a worker. Try again.");
+      showStatus('A worker is on it.');
+    });
+  });
+}
+
+onCanvasAction('canvas-mark-complete', ['space'], ({ id }) =>
+  attempt("whim couldn't mark this as done. Try again.", async () => {
+    await saveOrThrow();
+    unusedSpaceId = null;
+    if (!await whimAPI.update(id, { status: 'done' })) throw new Error('not_found');
+    await closeCanvas();
+    showStatus('Done. You can find it under Activity.');
+  }));
+
+for (const id of ['canvas-schedule', 'canvas-schedule-indicator']) {
+  onCanvasAction(id, ['skill'], target => openSchedulePicker(target.id));
+}
+
+/** Fill a document that was just made. */
+async function fillDocument(id: string, content: string): Promise<CanvasSaveResult> {
+  const made = await whimAPI.readCanvas(id);
+  try {
+    return made.error ? { success: false, error: made.error } : await whimAPI.writeCanvas(id, content, made.content);
+  } finally {
+    void whimAPI.closeCanvas(id, null);
+  }
+}
+
+onCanvasAction('canvas-save-as-skill', ['space', 'page'], () =>
+  attempt("whim couldn't save this as a skill. Try again.", async () => {
+    const content = getCanvasContent();
+    if (content === null) return;
+    const name = await askForText({
+      title: 'Save as a skill',
+      detail: 'A copy of this canvas becomes a skill you can run again.',
+      confirm: 'Save skill',
+      value: canvasTitle.textContent ?? '',
+    });
+    if (!name) return;
+    const skill = unlessFailed(await whimAPI.createSkill(name), "whim couldn't save this as a skill. Try again.");
+    // What links this space to other skills and runs isn't part of the skill.
+    const { frontmatter: { skills: _, skill_invocation: __, ...properties }, body } =
+      parseFrontmatter<Record<string, unknown>>(splitComments(content).body);
+    const saved = await fillDocument(documentId({ kind: 'skill', id: skill.id, title: name }),
+      serializeFrontmatter({ description: '', ...properties, name }, body));
+    if (!saved.success) throw new Error("whim made the skill, but couldn't copy your text into it. Open it from Skills and paste the text.");
+    status.show('Saved as a skill.', {
+      actions: [{ label: 'Open', run: () => openDocument({ kind: 'skill', id: skill.id, title: name }, true) }],
+    });
+  }));
+
+// ── Pages ───────────────────────────────────────────────
+function openPage(spaceId: string, page: string, title = page): void {
+  openDocument({ kind: 'page', spaceId, page, title });
+}
+
+/** List the pages of the space this document belongs to. */
+async function renderPages(): Promise<void> {
+  const list = element('canvas-pages');
+  list.replaceChildren();
+  const doc = documents.current();
+  const spaceId = owningSpaceId(doc?.target ?? null);
+  if (!spaceId) return;
+  const { pages } = await whimAPI.listPages(spaceId).catch(() => ({ pages: [] }));
+  if (documents.current() !== doc) return;
+  const here = doc!.target.kind === 'page' ? doc!.target.page : null;
+  list.replaceChildren(
+    ...(here ? [menuItem('↰', 'Back to the canvas', () => openSpace(spaceId))] : []),
+    ...pages.filter(page => page !== here).map(page =>
+      menuItem('📄', page.charAt(0).toUpperCase() + page.slice(1).replace(/-/g, ' '), () => openPage(spaceId, page))),
+  );
+}
+
+/** Make a page and link to it from here, so it can be found again. */
+function createPage(): void {
+  const doc = documents.current();
+  const spaceId = owningSpaceId(doc?.target ?? null);
+  if (!spaceId || previewing) return;
+  attempt("whim couldn't make that page. Try again.", async () => {
+    const name = await askForText({ title: 'Name the new page', confirm: 'Create page' });
+    if (!name) return;
+    const { success, page, error } = await whimAPI.createPage(spaceId, name);
+    if (!success) throw new Error(error);
+    unusedSpaceId = null;
+    if (documents.current() === doc) appendCanvasLink(name, `${page}.md`);
+    openPage(spaceId, page, name);
+  });
+}
+
+onCanvasAction('canvas-new-page', ['space', 'page'], createPage);
+
+/** Move the selection to a page of its own and leave a link in its place. */
+function extractToPage(spaceId: string, markdown: string, replaceSelection: (markdown: string) => void): void {
+  attempt("whim couldn't move that to a page. Try again.", async () => {
+    const title = markdown.replace(/[^\p{L}\p{N}\s'-]+/gu, ' ').trim().split(/\s+/).slice(0, 5).join(' ') || 'Page';
+    // Page names become file names, which take Latin letters and digits only.
+    const name = /[a-z0-9]/i.test(title) ? title : 'Page';
+    let made = await whimAPI.createPage(spaceId, name);
+    for (let n = 2; !made.success && /already.exists/i.test(made.error ?? '') && n < 100; n++) {
+      made = await whimAPI.createPage(spaceId, `${name} ${n}`);
+    }
+    if (!made.success) throw new Error(made.error);
+    const id = documentId({ kind: 'page', spaceId, page: made.page, title });
+    const saved = await fillDocument(id, ensureMarkdownH1Title(markdown, title).content);
+    // The text leaves this document only once it is safe in the other one.
+    if (!saved.success) throw new Error('fill_failed');
+    replaceSelection(`[${title}](${made.page}.md)`);
+    openPage(spaceId, made.page, title);
+  });
+}
+
+// ── Canvas sharing ──────────────────────────────────────
+let sharing = false;
+
+/** Send the open document somewhere. `send` answers with what to say about it. */
+function share(send: (id: string) => Promise<string>): void {
+  const id = documents.current()?.id;
+  if (!id || sharing) return;
+  sharing = true;
+  attempt("whim couldn't share this canvas. Try again.", async () => {
+    try {
+      await saveOrThrow();
+      const outcome = await send(id);
+      if (outcome) showStatus(outcome);
+      else hideStatus();
+    } finally {
+      sharing = false;
+    }
+  });
+}
+
+for (const button of element('canvas-share-dropdown').querySelectorAll<HTMLElement>('[data-share-format]')) {
+  button.addEventListener('click', () => share(async (id) => {
+    status.show('Getting your file ready…', { lasting: true });
+    const result = unlessFailed(await whimAPI.shareCanvas(id, button.dataset.shareFormat as ExportFormat),
+      "whim couldn't make that file. Try another format.");
+    // Otherwise the system's own share sheet is open, and says it all.
+    return result.method === 'reveal' ? 'Your file is ready. It is selected in the folder that just opened.' : '';
+  }));
+}
+
+async function renderShareDestinations(): Promise<void> {
+  const list = element('canvas-share-destinations');
+  const destinations = await whimAPI.listExportDestinations().catch(() => []);
+  if (destinations.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'canvas-share-dest-empty';
+    empty.textContent = 'No folders yet. Add a synced folder (OneDrive, Google Drive…) in Settings to keep copies there.';
+    list.replaceChildren(empty);
+    return;
+  }
+  list.replaceChildren(...destinations.map(({ id: destination, label, path, defaultFormat }) => {
+    const item = menuItem('📁', label, () => share(async (id) => {
+      status.show(`Saving to ${label}…`, { lasting: true });
+      unlessFailed(await whimAPI.exportCanvasToDestination(id, destination), `whim couldn't save to ${label}. Try again.`);
+      return `Saved to ${label}.`;
+    }));
+    const format = document.createElement('span');
+    format.className = 'canvas-share-dest-format';
+    format.textContent = defaultFormat;
+    item.append(format);
+    item.title = `Save a ${defaultFormat.toUpperCase()} copy to ${path}`;
+    return item;
+  }));
+}
+
+element('canvas-copy-md').addEventListener('click', () => {
+  const content = getCanvasContent();
+  if (!content?.trim()) {
+    showStatus('There is nothing to copy yet.');
+    return;
+  }
+  navigator.clipboard.writeText(content).then(
+    () => showStatus('Copied as Markdown.'),
+    () => showStatus("whim couldn't copy that. Try again.", true),
+  );
+});
+
+element('canvas-share-manage-dest').addEventListener('click', () => whimAPI.openSettingsWindow({ tab: 'general' }));
+
+// ── Skills linked to a canvas ───────────────────────────
+
+/** Read the `skills` property. The user can type anything there. */
+function linkedSkillIds(content: string): string[] {
+  const { skills } = parseFrontmatter<{ skills?: unknown }>(content).frontmatter;
+  return (Array.isArray(skills) ? skills : [skills]).filter((id): id is string => typeof id === 'string' && id !== '');
+}
+
+function showLinkedSkills(content: string): void {
+  canvasLinkedSkillIds = documents.current()?.target.kind === 'space' ? linkedSkillIds(content) : [];
+  renderSkillChips();
+}
+
+function linkSkills(skillIds: string[]): void {
+  const content = getCanvasContent();
+  if (content === null || previewing) return;
+  const properties = tryParseFrontmatter<Record<string, unknown>>(content)?.frontmatter;
+  if (!properties) {
+    showStatus('The properties at the top of this canvas have a mistake in them. Fix that first, then link the skill.', true);
+    return;
+  }
+  const { skills: _, ...rest } = properties;
+  updateCanvasFrontmatter(skillIds.length > 0 ? { ...rest, skills: skillIds } : rest);
+  canvasLinkedSkillIds = skillIds;
+  renderSkillChips();
+}
+
+function textElement(tag: 'span' | 'div', className: string, text: string): HTMLElement {
+  const holder = document.createElement(tag);
+  holder.className = className;
+  holder.textContent = text;
+  return holder;
+}
+
+/** Render clickable chips for linked skills. */
+function renderSkillChips(): void {
+  canvasSkillChips.classList.toggle('hidden', canvasLinkedSkillIds.length === 0);
+  canvasSkillChips.replaceChildren(...canvasLinkedSkillIds.map(id => {
+    const skill = skillStore.getSkill(id);
+    const name = skill?.name ?? id;
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'skill-chip';
+    chip.title = `Open the skill ${name}`;
+    chip.append(textElement('span', 'skill-chip-emoji', skill?.emoji || '🧩'), textElement('span', 'skill-chip-name', name));
+    chip.addEventListener('click', () => openSkill(id, true));
+    return chip;
+  }));
+}
+
+function skillPickerItem({ id, name, emoji, description }: Skill): HTMLElement {
+  const item = document.createElement('label');
+  item.className = 'skill-picker-item';
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  checkbox.className = 'skill-picker-checkbox';
+  checkbox.checked = canvasLinkedSkillIds.includes(id);
+  checkbox.addEventListener('change', () => {
+    const others = canvasLinkedSkillIds.filter(linked => linked !== id);
+    linkSkills(checkbox.checked ? [...others, id] : others);
+    checkbox.checked = canvasLinkedSkillIds.includes(id);
+  });
+  const info = document.createElement('div');
+  info.className = 'skill-picker-info';
+  info.append(textElement('div', 'skill-picker-name', name));
+  if (description) info.append(textElement('div', 'skill-picker-desc', description.length > 60 ? `${description.slice(0, 57)}…` : description));
+  item.append(checkbox, textElement('span', 'skill-picker-emoji', emoji || '🧩'), info);
+  return item;
+}
+
+async function openSkillPicker(): Promise<void> {
+  await loadCanvasSkills().catch(() => {});
+  const header = document.createElement('div');
+  header.className = 'skill-picker-header';
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'skill-picker-close';
+  close.textContent = '✕';
+  close.setAttribute('aria-label', 'Close');
+  close.addEventListener('click', () => canvasSkillPicker.classList.add('hidden'));
+  header.append(textElement('span', 'skill-picker-title', 'Link skills'), close);
+
+  const { skills } = skillStore.getState();
+  const list = document.createElement('div');
+  if (skills.length > 0) {
+    list.className = 'skill-picker-list';
+    list.append(...skills.map(skillPickerItem));
+  } else {
+    list.className = 'skill-picker-empty';
+    list.textContent = 'No skills yet. Create one from the Skills tab first.';
+  }
+  canvasSkillPicker.replaceChildren(header, list);
+  canvasSkillPicker.classList.remove('hidden');
+  (list.querySelector('input') ?? close).focus();
+}
+
+onCanvasAction('canvas-manage-skills', ['space'], () => void openSkillPicker());
+
+// ── Version history ─────────────────────────────────────
+let historyPanelOpen = false;
+
+async function openHistoryPanel(): Promise<void> {
+  const doc = documents.current();
+  if (doc?.target.kind !== 'space') return;
+  if (!historyPanelOpen) {
+    historyPanelOpen = true;
+    closeCanvasChatPane();
+    canvasHistoryPanel.classList.remove('hidden');
+    canvasHistoryList.replaceChildren(textElement('div', 'history-loading', 'Loading…'));
+    element('canvas-history-close').focus();
+  }
+  const { commits, error } = await whimAPI.canvasHistory(doc.id)
+    .catch(() => ({ commits: [] as CanvasCommit[], error: 'read_failed' }));
+  if (documents.current() !== doc || !historyPanelOpen) return;
+  if (commits.length === 0) {
+    canvasHistoryList.replaceChildren(textElement('div', 'history-empty', error
+      ? "whim couldn't load earlier versions. Close this and try again."
+      : 'No earlier versions yet. whim keeps one each time you finish editing.'));
+    return;
+  }
+  canvasHistoryList.replaceChildren(...commits.map(createHistoryItem));
+  markPreviewedVersion();
+}
+
+function closeHistoryPanel(): void {
+  historyPanelOpen = false;
+  if (canvasHistoryPanel.contains(document.activeElement)) element('canvas-menu-btn').focus();
+  canvasHistoryPanel.classList.add('hidden');
+  leavePreview();
+}
+
+function createHistoryItem(commit: CanvasCommit): HTMLElement {
+  const item = document.createElement('div');
+  item.className = 'history-item';
+  item.dataset.sha = commit.sha;
+
+  item.append(textElement('div', 'history-item-meta', commit.relativeDate), textElement('div', 'history-item-message', commit.message));
+  const files = commit.filesChanged.map(file => file.split('/').pop()).join(', ');
+  if (files) item.append(textElement('div', 'history-item-files', files));
+
+  const actions = document.createElement('div');
+  actions.className = 'history-item-actions';
+  const button = (className: string, label: string, run: (button: HTMLButtonElement) => void): void => {
+    const control = document.createElement('button');
+    control.type = 'button';
+    control.className = className;
+    control.textContent = label;
+    control.setAttribute('aria-label', `${label} the version from ${commit.relativeDate}`);
+    control.addEventListener('click', (e) => { e.stopPropagation(); run(control); });
+    actions.append(control);
+  };
+  button('history-view-btn', 'View', () => enterPreview(commit));
+  button('history-restore-btn', 'Restore', control => restoreVersion(commit, control));
+  item.append(actions);
+
+  // Clicking the item itself also triggers preview
+  item.addEventListener('click', () => enterPreview(commit));
+  return item;
+}
+
+function markPreviewedVersion(): void {
+  for (const item of canvasHistoryList.querySelectorAll<HTMLElement>('.history-item')) {
+    item.classList.toggle('previewing', item.dataset.sha === previewing?.sha);
+  }
+}
+
+function showPreviewing(commit: CanvasCommit | null): void {
+  previewing = commit;
+  canvasPreviewLabel.textContent = commit ? `Viewing the version from ${commit.relativeDate}` : '';
+  canvasPreviewBanner.classList.toggle('hidden', !commit);
+  canvasView.classList.toggle('previewing', !!commit);
+  markPreviewedVersion();
+}
+
+/** Change what the editor shows for the open document. Nothing opens or closes meanwhile. */
+function changeVersion(fallback: string, change: (doc: WindowDocument) => Promise<void>): void {
+  attempt(fallback, () => documents.change(change));
+}
+
+function enterPreview(commit: CanvasCommit): void {
+  const fallback = "whim couldn't load that version. Try again.";
+  changeVersion(fallback, async (doc) => {
+    const version = await whimAPI.canvasPreviewVersion(doc.id, commit.sha);
+    if (version.error) throw new Error(describeError(version.error, { fallback }));
+    if (!previewing) {
+      const saved = await unmountCanvas();
+      if (!saved.success) throw new Error(describeError(saved.error, SAVE_PROBLEMS));
+      setCanvasDirty(false);
+    }
+    mountDocument(doc, version.content, true);
+    showPreviewing(commit);
+  });
+}
+
+function leavePreview(): void {
+  changeVersion("whim couldn't load the current version. Close this canvas and open it again.", async (doc) => {
+    if (previewing) await showCurrentVersion(doc);
+  });
+}
+
+/** Load the document again. Its file is the only place the current text is kept. */
+async function showCurrentVersion(doc: WindowDocument): Promise<void> {
+  // Reading starts following the file, so stop first or it is followed twice.
+  await whimAPI.closeCanvas(doc.id, null);
+  const result = await whimAPI.readCanvas(doc.id);
+  if (result.error) throw new Error(result.error);
+  await unmountCanvas(false);
+  showPreviewing(null);
+  mountDocument(doc, result.content);
+  showLinkedSkills(result.content);
+}
+
+function restoreVersion(commit: CanvasCommit, button: HTMLButtonElement): void {
+  const fallback = "whim couldn't restore that version. Your current text hasn't changed.";
+  changeVersion(fallback, async (doc) => {
+    button.disabled = true;
+    // Text typed from here on would be lost.
+    canvasRoot.inert = true;
+    try {
+      if (!previewing) await saveOrThrow();
+      const restored = await whimAPI.canvasRestore(doc.id, commit.sha);
+      if (!restored.success) throw new Error(describeError(restored.error, { fallback }));
+      await showCurrentVersion(doc);
+      showStatus(`Restored the version from ${commit.relativeDate}.`);
+    } finally {
+      button.disabled = false;
+      canvasRoot.inert = false;
+    }
+  });
+}
+
+element('canvas-preview-back').addEventListener('click', leavePreview);
+canvasPreviewRestore.addEventListener('click', () => { if (previewing) restoreVersion(previewing, canvasPreviewRestore); });
+onCanvasAction('canvas-history-btn', ['space'], () => void openHistoryPanel());
+element('canvas-history-close').addEventListener('click', closeHistoryPanel);
+
+// Refresh history panel when a new auto-commit happens
+whimAPI.onWorkspaceCommitted(() => { if (historyPanelOpen) void openHistoryPanel(); });
+
+// ── Rendered and raw ────────────────────────────────────
+function updateModeToggleUI(mode: string): void {
+  for (const [button, own] of [[modeToggleRendered, 'rendered'], [modeToggleRaw, 'raw']] as const) {
+    button.classList.toggle('active', mode === own);
+    button.setAttribute('aria-pressed', String(mode === own));
+  }
+}
+
+for (const [button, mode] of [[modeToggleRendered, 'rendered'], [modeToggleRaw, 'raw']] as const) {
+  button.addEventListener('click', () => {
+    if (!documents.current() || getCanvasEditorMode() === mode) return;
+    updateModeToggleUI(toggleCanvasMode().mode);
+  });
+}
+
+// ── Agents mentioned in a canvas ────────────────────────
 const MENTION_LAUNCH_DEDUPE_MS = 15_000;
 const mentionLaunchDedupeTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -3235,12 +2569,8 @@ function mentionAnchorKey(anchor: { prefix?: string; suffix?: string }): string 
   return `${normalizeMentionLaunchText(anchor.prefix ?? '')}|${normalizeMentionLaunchText(anchor.suffix ?? '')}`;
 }
 
-function showMentionLaunchError(error: unknown): void {
-  const message = typeof error === 'string'
-    ? error
-    : error instanceof Error ? error.message : 'Agent launch failed';
-  canvasSaveStatus.textContent = `✗ ${message}`;
-  setTimeout(() => { canvasSaveStatus.textContent = ''; }, 3000);
+function showMentionLaunchError(handle: string, error: unknown): void {
+  showStatus(describeError(error, { fallback: `whim couldn't start @${handle}. Try again.` }), true);
 }
 
 function beginOptimisticAgentDecoration(key: string, text: string): string | null {
@@ -3264,7 +2594,7 @@ function beginOptimisticThreadStatus(key: string, threadId: string, handle: stri
     threadId,
     agentId: optimisticId,
     status: 'starting',
-    label: `@${handle} starting...`,
+    label: `@${handle} is starting…`,
   });
   syncCanvasAgentThreadStatuses();
   return optimisticId;
@@ -3311,11 +2641,11 @@ function launchMentionedAgents(targetSpaceId: string, event: MentionEvent): void
       { quote: event.quote, ...event.anchor },
       handle,
       event.threadId,
-    ).then((result: any) => {
-      if (result?.error) {
+    ).then((result) => {
+      if ('error' in result) {
         clearOptimisticThreadStatus(event.threadId ?? '', optimisticId);
         releaseMentionLaunch(key);
-        showMentionLaunchError(result.error);
+        showMentionLaunchError(handle, result.error);
         return;
       }
       if (event.threadId) {
@@ -3324,7 +2654,7 @@ function launchMentionedAgents(targetSpaceId: string, event: MentionEvent): void
     }).catch((err) => {
       clearOptimisticThreadStatus(event.threadId ?? '', optimisticId);
       releaseMentionLaunch(key);
-      showMentionLaunchError(err);
+      showMentionLaunchError(handle, err);
     });
   }
 }
@@ -3341,11 +2671,11 @@ function launchInlineMention(targetSpaceId: string, handle: string, lineMarkdown
     { quote: lineMarkdown, ...inlineMentionAnchor(handle, lineMarkdown) },
     handle,
     null,
-  ).then((result: any) => {
-    if (result?.error) {
+  ).then((result) => {
+    if ('error' in result) {
       clearOptimisticAgentDecoration(optimisticId);
       releaseMentionLaunch(key);
-      showMentionLaunchError(result.error);
+      showMentionLaunchError(handle, result.error);
       return;
     }
     setTimeout(() => clearOptimisticAgentDecoration(optimisticId), 1500);
@@ -3353,1323 +2683,91 @@ function launchInlineMention(targetSpaceId: string, handle: string, lineMarkdown
   }).catch((err) => {
     clearOptimisticAgentDecoration(optimisticId);
     releaseMentionLaunch(key);
-    showMentionLaunchError(err);
+    showMentionLaunchError(handle, err);
   });
 }
 
-canvasTitle.contentEditable = 'false';
-canvasTitle.setAttribute('aria-readonly', 'true');
-canvasTitleAI.classList.add('hidden');
-
-// ── Canvas Dropdown Menu ────────────────────────────────
-function toggleCanvasMenu(): void {
-  canvasMenuDropdown.classList.toggle('hidden');
-}
-
-function closeCanvasMenu(): void {
-  canvasMenuDropdown.classList.add('hidden');
-}
-
-canvasMenuBtn.addEventListener('click', (e) => {
-  e.stopPropagation();
-  toggleCanvasMenu();
-});
-
-document.addEventListener('click', (e) => {
-  if (!canvasMenuDropdown.classList.contains('hidden') &&
-      !(e.target as HTMLElement).closest('.canvas-menu-wrap')) {
-    closeCanvasMenu();
-  }
-});
-
-// ── Canvas Share menu ───────────────────────────────────
-let shareInFlight = false;
-let shareStatusTimer: ReturnType<typeof setTimeout> | null = null;
-
-function flashCanvasStatus(msg: string): void {
-  canvasSaveStatus.textContent = msg;
-  if (shareStatusTimer) clearTimeout(shareStatusTimer);
-  shareStatusTimer = setTimeout(() => {
-    if (canvasSaveStatus.textContent === msg) canvasSaveStatus.textContent = '';
-    shareStatusTimer = null;
-  }, 3000);
-}
-
-function closeShareMenu(): void {
-  canvasShareDropdown?.classList.add('hidden');
-}
-
-function openShareMenu(): void {
-  void renderShareDestinations();
-  canvasShareDropdown.classList.remove('hidden');
-}
-
-function toggleShareMenu(): void {
-  if (canvasShareDropdown.classList.contains('hidden')) openShareMenu();
-  else closeShareMenu();
-}
-
-async function renderShareDestinations(): Promise<void> {
-  const destinations = await whimAPI.listExportDestinations();
-  canvasShareDestinations.innerHTML = '';
-  if (!destinations || destinations.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'canvas-share-dest-empty';
-    empty.textContent = 'No folders yet. Add a synced folder (OneDrive, Google Drive…) in settings to push copies there.';
-    canvasShareDestinations.appendChild(empty);
-    return;
-  }
-  for (const dest of destinations) {
-    const btn = document.createElement('button');
-    btn.className = 'canvas-menu-item';
-    btn.innerHTML =
-      '<span class="canvas-menu-icon">📁</span>' +
-      '<span class="canvas-share-dest-label"></span>' +
-      '<span class="canvas-share-dest-format"></span>';
-    (btn.querySelector('.canvas-share-dest-label') as HTMLElement).textContent = dest.label;
-    (btn.querySelector('.canvas-share-dest-format') as HTMLElement).textContent = dest.defaultFormat;
-    btn.title = `Save ${dest.defaultFormat.toUpperCase()} to ${dest.path}`;
-    btn.addEventListener('click', () => saveCanvasToDestination(dest.id));
-    canvasShareDestinations.appendChild(btn);
-  }
-}
-
-async function shareCanvasAs(format: ExportFormat): Promise<void> {
-  closeShareMenu();
-  const id = currentCanvasExportId();
-  if (!id || shareInFlight) return;
-  shareInFlight = true;
-  flashCanvasStatus('Preparing share…');
-  try {
-    // Flush pending edits so the export reflects the latest content.
-    if (canvasDirty) { try { await saveCanvasEditor(); } catch { /* fall back to on-disk content */ } }
-    const result = await whimAPI.shareCanvas(id, format);
-    if ('error' in result) {
-      flashCanvasStatus(`Share failed: ${result.error}`);
-    } else if (result.method === 'reveal') {
-      flashCanvasStatus('Exported — revealed in file manager');
-    } else {
-      // Native OS share sheet is open; nothing more to say.
-      canvasSaveStatus.textContent = '';
-    }
-  } finally {
-    shareInFlight = false;
-  }
-}
-
-async function saveCanvasToDestination(destinationId: string): Promise<void> {
-  closeShareMenu();
-  const id = currentCanvasExportId();
-  if (!id || shareInFlight) return;
-  shareInFlight = true;
-  flashCanvasStatus('Saving to folder…');
-  try {
-    // Flush pending edits so the export reflects the latest content.
-    if (canvasDirty) { try { await saveCanvasEditor(); } catch { /* fall back to on-disk content */ } }
-    const result = await whimAPI.exportCanvasToDestination(id, destinationId);
-    flashCanvasStatus('error' in result ? `Save failed: ${result.error}` : 'Saved to folder');
-  } finally {
-    shareInFlight = false;
-  }
-}
-
-canvasShareBtn?.addEventListener('click', (e) => {
-  e.stopPropagation();
-  toggleShareMenu();
-});
-
-async function copyCanvasMarkdown(): Promise<void> {
-  closeShareMenu();
-  if (shareInFlight) return;
-  // Flush pending edits so the copy reflects the latest content.
-  if (canvasDirty) { try { await saveCanvasEditor(); } catch { /* fall back to in-memory content */ } }
-  const md = getCanvasContent() ?? '';
-  if (!md.trim()) { flashCanvasStatus('Nothing to copy'); return; }
-  try {
-    await navigator.clipboard.writeText(md);
-    flashCanvasStatus('Copied as Markdown');
-  } catch {
-    flashCanvasStatus('Copy failed');
-  }
-}
-
-canvasCopyMdBtn?.addEventListener('click', () => void copyCanvasMarkdown());
-
-canvasShareDropdown?.querySelectorAll('[data-share-format]').forEach((el) => {
-  el.addEventListener('click', () => {
-    const format = (el as HTMLElement).dataset.shareFormat as ExportFormat;
-    void shareCanvasAs(format);
-  });
-});
-
-canvasShareManageDest?.addEventListener('click', () => {
-  closeShareMenu();
-  whimAPI.openSettingsWindow({ tab: 'general' });
-});
-
-document.addEventListener('click', (e) => {
-  if (canvasShareDropdown && !canvasShareDropdown.classList.contains('hidden') &&
-      !(e.target as HTMLElement).closest('.canvas-share-wrap')) {
-    closeShareMenu();
-  }
-});
-
-function updateCanvasMenuContext(isSkill: boolean): void {
-  // Items tagged data-context="space" are shown only for spaces
-  canvasMenuDropdown.querySelectorAll('[data-context="space"]').forEach(el => {
-    el.classList.toggle('hidden', isSkill);
-  });
-  // Items tagged data-context="skill" are shown only for skills
-  canvasMenuDropdown.querySelectorAll('[data-context="skill"]').forEach(el => {
-    el.classList.toggle('hidden', !isSkill);
-  });
-  canvasLaunchLabel.textContent = isSkill ? 'Run Skill' : 'Run Canvas';
-  canvasOpenFolder.classList.toggle('hidden', !(canvasSpaceId || canvasPageSpaceId));
-
-  // Sharing isn't supported for skill templates yet — hide the share control.
-  canvasShareWrap?.classList.toggle('hidden', isSkill);
-  if (isSkill) closeShareMenu();
-
-  // Skill-only header chrome: schedule indicator + launch button
-  const skill = isSkill && canvasSkillId ? cachedSkills.find(s => s.id === canvasSkillId) : null;
-
-  // Update the schedule menu label based on whether this skill already has one
-  if (isSkill && skill) {
-    canvasScheduleLabel.textContent = skill.schedule ? 'Edit Schedule…' : 'Set Schedule…';
-  }
-
-  // Inline schedule indicator (visible at-a-glance when skill is scheduled)
-  if (skill && skill.schedule) {
-    const label = formatScheduleLabel(skill.schedule, skill.schedule_time, skill.schedule_day);
-    canvasScheduleIndicatorLabel.textContent = label;
-    const tooltipParts: string[] = [`Scheduled: ${label}`];
-    if (skill.next_run_at) tooltipParts.push(`Next: ${formatRelativeDate(skill.next_run_at)}`);
-    if (skill.last_run_at) tooltipParts.push(`Last run: ${formatRelativeDate(skill.last_run_at)}`);
-    canvasScheduleIndicator.title = tooltipParts.join('\n');
-    canvasScheduleIndicator.classList.remove('hidden');
-  } else {
-    canvasScheduleIndicator.classList.add('hidden');
-  }
-
-  // Run-skill button (only meaningful for skill templates)
-  canvasSkillLaunchBtn.classList.toggle('hidden', !isSkill);
-}
-
-canvasMarkComplete.addEventListener('click', async () => {
-  closeCanvasMenu();
-  if (!canvasSpaceId) return;
-  const spaceId = canvasSpaceId;
-  const saveResult = await saveCanvasEditor();
-  if (!saveResult.success) {
-    showStatus('Save failed — canvas not completed', true);
-    setTimeout(hideStatus, 3000);
-    return;
-  }
-  await whimAPI.update(spaceId, { status: 'done' });
-  showStatus('✓ Marked complete');
-  setTimeout(hideStatus, 2000);
-  closeCanvas();
-});
-
-canvasScheduleBtn.addEventListener('click', () => {
-  closeCanvasMenu();
-  if (!canvasSkillId) return;
-  openSchedulePicker(canvasSkillId);
-});
-
-canvasScheduleIndicator.addEventListener('click', (e) => {
-  e.stopPropagation();
-  if (!canvasSkillId) return;
-  openSchedulePicker(canvasSkillId);
-});
-
-canvasSkillLaunchBtn.addEventListener('click', async (e) => {
-  e.stopPropagation();
-  if (!canvasSkillId) return;
-  await launchSkillAsSpace(canvasSkillId);
-});
-
-canvasSaveAsSkill.addEventListener('click', async () => {
-  closeCanvasMenu();
-  if (!canvasSpaceId) return;
-  const space = spaces.find(s => s.id === canvasSpaceId);
-  const defaultName = space?.description || 'New Skill';
-  const name = prompt('Skill name:', defaultName);
-  if (!name) return;
-
-  const content = getCanvasContent() ?? '';
-  const result = await whimAPI.createSkill(name);
-  if ('error' in result) {
-    showStatus(`Failed: ${(result as any).error}`, true);
-    setTimeout(hideStatus, 3000);
-    return;
-  }
-
-  // Parse frontmatter from canvas content if present, otherwise wrap content as skill body
-  const parsed = parseFrontmatter<Record<string, unknown>>(content);
-  const frontmatter: Record<string, unknown> = { name, description: '', ...parsed.frontmatter };
-  const body = parsed.body;
-  frontmatter.name = name;
-
-  await whimAPI.writeSkill(result.id, frontmatter, body);
-  showStatus('✓ Saved as skill');
-  setTimeout(hideStatus, 2000);
-});
-
-// ── Canvas Skill Linking ────────────────────────────────
-
-/** Parse the `skills` array from canvas frontmatter (YAML). */
-function parseLinkedSkillIds(content: string): string[] {
-  const { frontmatter } = parseFrontmatter<{ skills?: unknown }>(content);
-  const skills = frontmatter.skills;
-  if (Array.isArray(skills)) {
-    return skills.filter((skill): skill is string => typeof skill === 'string' && skill.length > 0);
-  }
-  return typeof skills === 'string' && skills.length > 0 ? [skills] : [];
-}
-
-/** Update the `skills` frontmatter in canvas content and save. */
-async function updateCanvasLinkedSkills(skillIds: string[]): Promise<void> {
-  if (!canvasSpaceId) return;
-
-  const content = getCanvasContent();
-  if (content === null) return;
-  const { frontmatter } = parseFrontmatter<Record<string, unknown>>(content);
-  const updatedFrontmatter = { ...frontmatter };
-  if (skillIds.length > 0) {
-    updatedFrontmatter.skills = skillIds;
-  } else {
-    delete updatedFrontmatter.skills;
-  }
-
-  updateCanvasFrontmatter(updatedFrontmatter);
-  canvasLinkedSkillIds = skillIds;
-  renderSkillChips();
-}
-
-/** Render clickable chips for linked skills. */
-function renderSkillChips(): void {
-  if (canvasLinkedSkillIds.length === 0) {
-    canvasSkillChips.classList.add('hidden');
-    canvasSkillChips.innerHTML = '';
-    return;
-  }
-
-  const chips = canvasLinkedSkillIds.map(id => {
-    const skill = cachedSkills.find(s => s.id === id);
-    const emoji = skill?.emoji || '🧩';
-    const name = skill?.name || id;
-    return `<button class="skill-chip" data-skill-id="${escapeHtml(id)}" title="Open ${escapeHtml(name)} skill">
-      <span class="skill-chip-emoji">${emoji}</span>
-      <span class="skill-chip-name">${escapeHtml(name)}</span>
-    </button>`;
-  }).join('');
-
-  canvasSkillChips.innerHTML = chips;
-  canvasSkillChips.classList.remove('hidden');
-
-  // Click handlers to open skill as canvas
-  canvasSkillChips.querySelectorAll('.skill-chip').forEach(chip => {
-    chip.addEventListener('click', () => {
-      const skillId = (chip as HTMLElement).dataset.skillId!;
-      const skill = cachedSkills.find(s => s.id === skillId);
-      whimAPI.openNewCanvasWindow({ kind: 'skill', id: skillId, title: skill?.name || skillId });
-    });
-  });
-}
-
-/** Show/hide the skill picker panel. */
-function toggleSkillPicker(): void {
-  const isHidden = canvasSkillPicker.classList.contains('hidden');
-  if (isHidden) {
-    renderSkillPicker();
-    canvasSkillPicker.classList.remove('hidden');
-  } else {
-    canvasSkillPicker.classList.add('hidden');
-  }
-}
-
-/** Render the skill picker with checkboxes. */
-async function renderSkillPicker(): Promise<void> {
-  const skills = await loadSkills();
-
-  if (skills.length === 0) {
-    canvasSkillPicker.innerHTML = `
-      <div class="skill-picker-header">
-        <span class="skill-picker-title">Link Skills</span>
-        <button class="skill-picker-close" onclick="this.closest('.canvas-skill-picker').classList.add('hidden')">✕</button>
-      </div>
-      <div class="skill-picker-empty">No skills available. Create a skill first.</div>
-    `;
-    return;
-  }
-
-  const items = skills.map(skill => {
-    const checked = canvasLinkedSkillIds.includes(skill.id) ? 'checked' : '';
-    const desc = skill.description.length > 60 ? skill.description.slice(0, 57) + '...' : skill.description;
-    return `<label class="skill-picker-item">
-      <input type="checkbox" class="skill-picker-checkbox" data-skill-id="${escapeHtml(skill.id)}" ${checked}>
-      <span class="skill-picker-emoji">${skill.emoji || '🧩'}</span>
-      <div class="skill-picker-info">
-        <div class="skill-picker-name">${escapeHtml(skill.name)}</div>
-        ${desc ? `<div class="skill-picker-desc">${escapeHtml(desc)}</div>` : ''}
-      </div>
-    </label>`;
-  }).join('');
-
-  canvasSkillPicker.innerHTML = `
-    <div class="skill-picker-header">
-      <span class="skill-picker-title">Link Skills</span>
-      <button class="skill-picker-close">✕</button>
-    </div>
-    <div class="skill-picker-list">${items}</div>
-  `;
-
-  // Close button
-  canvasSkillPicker.querySelector('.skill-picker-close')!.addEventListener('click', () => {
-    canvasSkillPicker.classList.add('hidden');
-  });
-
-  // Checkbox change handlers
-  canvasSkillPicker.querySelectorAll('.skill-picker-checkbox').forEach(cb => {
-    cb.addEventListener('change', () => {
-      const checkbox = cb as HTMLInputElement;
-      const skillId = checkbox.dataset.skillId!;
-      let updated: string[];
-      if (checkbox.checked) {
-        updated = [...canvasLinkedSkillIds, skillId];
-      } else {
-        updated = canvasLinkedSkillIds.filter(id => id !== skillId);
-      }
-      updateCanvasLinkedSkills(updated);
-    });
-  });
-}
-
-canvasManageSkills.addEventListener('click', () => {
-  closeCanvasMenu();
-  toggleSkillPicker();
-});
-
-// Create a new blank space and immediately open it in the full canvas editor
-async function createAndOpenCanvas(): Promise<void> {
-  const space = await whimAPI.create({ body: '' }) as any;
-  if (space.error === 'no_workspace') {
-    showStatus('Select a workspace directory first');
-    const ws = await whimAPI.selectWorkspace();
-    if (!ws.selected) { hideStatus(); return; }
-    updateWorkspaceDisplay(ws.path!);
-    const retry = await whimAPI.create({ body: '' }) as any;
-    if (retry.error) { showStatus('Failed to create space', true); return; }
-    await loadSpaces();
-    openCanvas(retry.id, true);
-    canvasIsNewIntent = true;
-    return;
-  }
-  await loadSpaces();
-  openCanvas(space.id, true);
-  canvasIsNewIntent = true;
-}
-
-/** Show an in-page input dialog (replaces window.prompt which Electron doesn't support). */
-function showCanvasInputDialog(label: string, onSubmit: (value: string) => void): void {
-  const dialog = document.createElement('dialog');
-  dialog.innerHTML = `
-    <form method="dialog">
-      <div class="persona-form-row">
-        <label class="persona-form-label" for="canvas-input"></label>
-        <input id="canvas-input" class="persona-form-input" type="text" autocomplete="off" required>
-      </div>
-      <div class="persona-form-actions">
-        <button type="button" class="workspace-btn">Cancel</button>
-        <button type="submit" class="persona-form-save" value="create">Create</button>
-      </div>
-    </form>`;
-  const input = dialog.querySelector('input')!;
-  dialog.querySelector('label')!.textContent = label;
-  dialog.setAttribute('aria-label', label);
-  dialog.querySelector('button')!.addEventListener('click', () => dialog.close());
-  // Escape closes the dialog on its own. It must not also close the canvas.
-  dialog.addEventListener('keydown', event => event.stopPropagation());
-  dialog.addEventListener('close', () => {
-    dialog.remove();
-    const value = input.value.trim();
-    if (dialog.returnValue === 'create' && value) onSubmit(value);
-  });
-  document.body.append(dialog);
-  dialog.showModal();
-  input.focus();
-}
-
-async function openCanvas(spaceId: string, expanded = false): Promise<void> {
-  const generation = getWorkspaceGeneration();
-  const space = spaces.find(i => i.id === spaceId) ?? await whimAPI.getSpace(spaceId);
-  if (generation !== getWorkspaceGeneration()) return;
-  if (!space) return;
-
-  // The desktop main window hands canvases to a dedicated window; the popout
-  // and the browser draw them here. See window-chrome.ts.
-  if (canvasPopsOut) {
-    whimAPI.openCanvasWindow({ kind: 'space', id: spaceId, title: space.description });
-    return;
-  }
-  await loadCanvasFeature();
-  if (generation !== getWorkspaceGeneration()) return;
-
-  // Inline, the canvas shares the window with the spaces list, so it has to
-  // take the space over rather than appear behind it — `revealCanvasView`
-  // below does that.
-  canvasSpaceId = spaceId;
-  canvasSkillId = null;
-  canvasPageSpaceId = null;
-  canvasPageName = null;
-  canvasLinkedSkillIds = [];
-  // Clear any comment-thread agent state carried over from a previously-open
-  // canvas so this document's editor mounts with a clean slate; the authoritative
-  // state is rehydrated from the main process after mount.
-  resetCanvasAgentMaps();
-  canvasSkillChips.classList.add('hidden');
-  canvasSkillPicker.classList.add('hidden');
-  setCanvasHeaderTitle(space.description);
-  canvasTitle.contentEditable = 'false';
-  canvasTitle.classList.remove('editing');
-  canvasTitleAI.classList.add('hidden');
-  canvasSaveStatus.textContent = '';
-  canvasDirty = false;
-  canvasSaveBtn.classList.add('hidden');
-  updateModeToggleUI('rendered');
-
-  // Configure dropdown for space context
-  closeCanvasMenu();
-  updateCanvasMenuContext(false);
-
-  revealCanvasView();
-
-  const myGen = ++canvasMountGen;
-
-  // Load all data in parallel
-  const [result, currentTheme, canvasPersonas] = await Promise.all([
-    whimAPI.readCanvas(spaceId),
-    Promise.resolve(getResolvedTheme()),
-    readCanvasPersonas(),
-    loadSkills(),
-  ]);
-
-  // Abort if user already switched to another space
-  if (canvasMountGen !== myGen) return;
-
-  if (result.error === 'no_workspace') {
-    return;
-  }
-
-  // Parse linked skills from canvas frontmatter and render chips
-  const parsedCanvas = parseFrontmatter<Record<string, unknown>>(result.content || '');
-  setCanvasHeaderTitle(deriveMarkdownTitle(result.content || '', space.description || 'Untitled'));
-  canvasLinkedSkillIds = parseLinkedSkillIds(result.content || '');
-  renderSkillChips();
-
-  // Mount the canvas editor
-  mountCanvas(canvasRoot, {
-    spaceId,
-    content: result.content || '',
-    theme: currentTheme,
-    titleFallback: space.description || 'Untitled',
-    onTitleChange: (title) => {
-      setCanvasHeaderTitle(title);
-      const current = spaces.find(s => s.id === spaceId);
-      if (current && current.description !== title) {
-        spaceStore.updateSpaceTitle(spaceId, title);
-      }
-    },
-    personas: canvasPersonas,
-    agentThreadStatuses: Array.from(canvasThreadAgentStatuses.values()),
-    agentInteractions: Array.from(canvasAgentInteractions.values()),
-    onDirtyChange: (dirty: boolean) => {
-      canvasDirty = dirty;
-      canvasSaveBtn.classList.toggle('hidden', !dirty);
-    },
-    onSaveStatus: (status: string) => {
-      canvasSaveStatus.textContent = status;
-    },
-    onAgentMentioned: (event) => launchMentionedAgents(spaceId, event),
-    onInlineMention: (handle, lineMarkdown, lineNumber) => {
-      launchInlineMention(spaceId, handle, lineMarkdown, lineNumber);
-    },
-    onForkSelection: async (selectedText) => {
-      const space = await whimAPI.create({ body: selectedText });
-      if (!space || (space as any).error || !space.id) return;
-      await loadSpaces();
-      whimAPI.openNewCanvasWindow({ kind: 'space', id: space.id, title: space.description });
-    },
-    onExtractToPage: (selectedText, replaceSelection) => {
-      if (!canvasSpaceId) return;
-      const sid = canvasSpaceId;
-      const pageName = selectedText.trim().split(/\s+/).slice(0, 5).join(' ');
-      whimAPI.createPage(sid, pageName).then(async (result) => {
-        if (result.error) return;
-        await whimAPI.writePage(sid, result.page, ensureMarkdownH1Title(selectedText, pageName).content);
-        replaceSelection(`[${pageName}](${result.page}.md)`);
-        whimAPI.openPageWindow({ kind: 'page', spaceId: sid, page: result.page, title: pageName });
-      });
-    },
-  });
-
-  // A space that was just created has nothing to read, so leaving the caret
-  // outside the editor means the first thing the user does is click. Focusing
-  // an empty document is safe wherever it opens — inline or in the popout —
-  // and needs no flag threaded through the window-open IPC.
-  if (!parsedCanvas.body.trim()) focusCanvasEditor();
-
-  // Mount worker tiles + chat side pane
-  mountCanvasWorkerPanel(canvasWorkerTilesRoot, canvasChatPane, {
-    spaceId,
-    onChatPaneToggle: (open: boolean) => {
-      canvasChatPaneOpen = open;
-    },
-    onOpenCli: (id: string) => { void openAgentInCli(id); },
-  });
-
-  // Load initial agent activity decorations
-  refreshAgentDecorations();
-
-  // Rehydrate comment-thread agents so the canvas shows any that are still
-  // alive/working (or failed and needing redeploy) after navigation, a pop-out,
-  // or an app restart.
-  void rehydrateCanvasAgents(spaceId);
-}
-
-async function openPage(spaceId: string, pageName: string): Promise<void> {
-  await loadCanvasFeature();
-  canvasSpaceId = null;
-  canvasSkillId = null;
-  canvasPageSpaceId = spaceId;
-  canvasPageName = pageName;
-  const pageSpaceId = pageCanvasSpaceId(spaceId, pageName);
-  // Clean slate before mount; rehydrated from main after mount.
-  resetCanvasAgentMaps();
-
-  setCanvasHeaderTitle(pageName);
-  canvasTitle.contentEditable = 'false';
-  canvasTitle.classList.remove('editing');
-  canvasTitleAI.classList.add('hidden');
-  canvasSaveStatus.textContent = '';
-  canvasDirty = false;
-  canvasSaveBtn.classList.add('hidden');
-  updateModeToggleUI('rendered');
-
-  closeCanvasMenu();
-  updateCanvasMenuContext(false);
-  revealCanvasView();
-
-  const [result, canvasPersonas] = await Promise.all([
-    whimAPI.readPage(spaceId, pageName),
-    readCanvasPersonas(),
-  ]);
-  if (result.error) return;
-  setCanvasHeaderTitle(deriveMarkdownTitle(result.content || '', pageName));
-
-  mountCanvas(canvasRoot, {
-    spaceId: pageSpaceId,
-    content: result.content || '',
-    theme: getResolvedTheme(),
-    titleFallback: pageName,
-    onTitleChange: setCanvasHeaderTitle,
-    personas: canvasPersonas,
-    agentThreadStatuses: Array.from(canvasThreadAgentStatuses.values()),
-    agentInteractions: Array.from(canvasAgentInteractions.values()),
-    onDirtyChange: (dirty: boolean) => {
-      canvasDirty = dirty;
-      canvasSaveBtn.classList.toggle('hidden', !dirty);
-    },
-    onSaveStatus: (status: string) => {
-      canvasSaveStatus.textContent = status;
-    },
-    onAgentMentioned: (event) => launchMentionedAgents(pageSpaceId, event),
-    onInlineMention: (handle, lineMarkdown, lineNumber) => {
-      launchInlineMention(pageSpaceId, handle, lineMarkdown, lineNumber);
-    },
-  });
-
-  void rehydrateCanvasAgents(pageSpaceId);
-}
-
-async function openWorkspaceFile(filePath: string, title: string): Promise<void> {
-  await loadCanvasFeature();
-  canvasSpaceId = null;
-  canvasSkillId = null;
-  canvasPageSpaceId = null;
-  canvasPageName = null;
-  canvasFilePath = filePath;
-
-  setCanvasHeaderTitle(title);
-  canvasTitle.contentEditable = 'false';
-  canvasTitle.classList.remove('editing');
-  canvasTitleAI.classList.add('hidden');
-  canvasSaveStatus.textContent = '';
-  canvasDirty = false;
-  canvasSaveBtn.classList.add('hidden');
-  updateModeToggleUI('rendered');
-
-  closeCanvasMenu();
-  updateCanvasMenuContext(false);
-  revealCanvasView();
-
-  const fileSpaceId = `__file__${encodeURIComponent(filePath)}`;
-  const result = await whimAPI.readCanvas(fileSpaceId);
-  if (result.error) return;
-
-  mountCanvas(canvasRoot, {
-    spaceId: fileSpaceId,
-    content: result.content || '',
-    theme: getResolvedTheme(),
-    personas: [],
-    onDirtyChange: (dirty: boolean) => {
-      canvasDirty = dirty;
-      canvasSaveBtn.classList.toggle('hidden', !dirty);
-    },
-    onSaveStatus: (status: string) => {
-      canvasSaveStatus.textContent = status;
-    },
-  });
-}
-
-async function saveCanvas(): Promise<void> {
-  await saveCanvasEditor();
-}
-
-/** Tear down the mounted canvas and clear the open-document state. Shared by
- * the normal save-then-close path and by the discard-on-deletion path, which
- * must skip saving entirely since there is nowhere left to save to. */
-async function resetOpenCanvasState(): Promise<void> {
-  canvasClosing = true;
-  if (previewActive) {
-    previewActive = false;
-    previewSha = null;
-    previewSavedContent = null;
-    canvasPreviewBanner.classList.add('hidden');
-  }
-  closeHistoryPanel();
-  unmountCanvasWorkerPanel();
-  clearAgentDecorations();
-  canvasChatPaneOpen = false;
-  await unmountCanvas(false);
-  canvasSpaceId = null;
-  canvasSkillId = null;
-  canvasPageSpaceId = null;
-  canvasPageName = null;
-  canvasFilePath = null;
-  canvasIsNewIntent = false;
-  canvasLinkedSkillIds = [];
-  canvasSkillChips.classList.add('hidden');
-  canvasSkillPicker.classList.add('hidden');
-}
-
-/** Close the popout window (desktop) or reveal the spaces list again (inline). */
-async function finalizeCanvasClose(): Promise<void> {
-  // Canvas always runs in the popout window now — close it.
-  // Keep canvasClosing=true so beforeunload doesn't double-save.
-  if (shouldCloseWindowOnCanvasClose({ isWebRemote: isWebRemote() })) {
-    window.close();
-    return;
-  }
-
-  // In a browser the canvas is drawn over the spaces list, and the tab is not
-  // ours to close — reveal the list again instead.
-  hideInlineCanvas();
-  canvasClosing = false;
-  await loadSpaces();
-}
-
-async function closeCanvas(): Promise<void> {
-  canvasRoot.inert = true;
-  try {
-  const wasPreviewActive = previewActive;
-  const savedContent = previewSavedContent;
-  const spaceId = canvasSpaceId;
-  const wasNewIntent = canvasIsNewIntent;
-  const skillId = canvasSkillId;
-  const pageSpaceId = canvasPageSpaceId;
-  const pageName = canvasPageName;
-  const filePath = canvasFilePath;
-
-  const saveResult = await saveCanvasEditor();
-  if (!saveResult.success) {
-    canvasSaveStatus.textContent = '✗ save failed — canvas kept open';
-    return;
-  }
-  const finalContent = (wasPreviewActive ? savedContent : getCanvasContent()) ?? '';
-
-  let closeResult: CanvasSaveResult = { success: true };
-  if (skillId) {
-    await saveSkillFromCanvas(skillId, finalContent);
-  } else if (filePath) {
-    closeResult = await whimAPI.closeCanvas(`__file__${encodeURIComponent(filePath)}`, finalContent);
-  } else if (pageSpaceId && pageName) {
-    closeResult = await whimAPI.closePage(pageSpaceId, pageName, finalContent);
-  } else if (spaceId) {
-    closeResult = await whimAPI.closeCanvas(spaceId, finalContent);
-  }
-
-  if (!closeResult.success) {
-    canvasSaveStatus.textContent = '✗ close save failed — canvas kept open';
-    return;
-  }
-  if (!wasPreviewActive && (getCanvasContent() ?? '') !== finalContent) {
-    canvasSaveStatus.textContent = 'Document changed while closing; newer edits kept open.';
-    return;
-  }
-
-  await resetOpenCanvasState();
-
-  if (spaceId) {
-    // If this was a new space created from Enter on empty input,
-    // trigger AI refinement using the canvas content as the body
-    if (wasNewIntent && finalContent.trim()) {
-      await whimAPI.update(spaceId, { body: finalContent.trim() });
-      processingSpaces.add(spaceId);
-      agentStore.addProcessingIntent(spaceId);
-    } else if (wasNewIntent && !finalContent.trim()) {
-      // Empty canvas — delete the blank space
-      await whimAPI.delete(spaceId);
-    }
-  }
-
-  canvasDirty = false;
-  await finalizeCanvasClose();
-  } finally { canvasRoot.inert = false; }
-}
-
-// If the space backing the open canvas is deleted from another window, the
-// folder it would save to is gone. Discard the in-memory draft instead of
-// leaving a stale canvas that fails every subsequent autosave (and would
-// otherwise surface a raw "not_found" error when quitting).
-whimAPI.onSpaceDeleted(({ spaceId }) => {
-  if (canvasSpaceId !== spaceId && canvasPageSpaceId !== spaceId) return;
-  canvasRoot.inert = true;
-  void (async () => {
-    try {
-      await resetOpenCanvasState();
-      canvasDirty = false;
-      canvasSaveStatus.textContent = 'This note was deleted in another window; unsaved edits were discarded.';
-      await finalizeCanvasClose();
-    } finally { canvasRoot.inert = false; }
-  })();
-});
-
-// Guard against double-save in beforeunload
-let canvasClosing = false;
-
-canvasSaveBtn.addEventListener('click', saveCanvas);
-canvasBack.addEventListener('click', closeCanvas);
-
-canvasOpenFolder.addEventListener('click', () => {
-  const folderSpaceId = canvasSpaceId ?? canvasPageSpaceId;
-  if (folderSpaceId) whimAPI.openSpaceFolder(folderSpaceId);
-});
-
-canvasLaunchBtn.addEventListener('click', async () => {
-  closeCanvasMenu();
-  if (canvasSkillId) {
-    await launchSkillAsSpace(canvasSkillId);
-  } else if (canvasSpaceId) {
-    const saveResult = await saveCanvasEditor();
-    if (!saveResult.success) {
-      showStatus('Save failed — agent not launched', true);
-      setTimeout(hideStatus, 3000);
-      return;
-    }
-
-    const result = await whimAPI.launchDocumentAgent(canvasSpaceId);
-    if ('error' in result) {
-      showStatus(result.error || 'Launch failed', true);
-      setTimeout(hideStatus, 3000);
-      return;
-    }
-    showStatus('✓ Running canvas');
-    setTimeout(hideStatus, 2000);
-  }
-});
-
-// ── Canvas History Panel ────────────────────────────────
-let historyPanelOpen = false;
-
-// ── Canvas Preview State ───────────────────────────────
-let previewActive = false;
-let previewSha: string | null = null;
-let previewSavedContent: string | null = null;
-
-function toggleHistoryPanel(): void {
-  if (historyPanelOpen) {
-    closeHistoryPanel();
-  } else {
-    openHistoryPanel();
-  }
-}
-
-async function openHistoryPanel(): Promise<void> {
-  if (!canvasSpaceId) return;
-  closeCanvasChatPane();
-  canvasHistoryPanel.classList.remove('hidden');
-  canvasHistoryBtn.classList.add('active');
-  historyPanelOpen = true;
-  canvasHistoryList.innerHTML = '<div class="history-loading">Loading history…</div>';
-
-  const result = await whimAPI.canvasHistory(canvasSpaceId);
-  if (result.error || result.commits.length === 0) {
-    canvasHistoryList.innerHTML = '<div class="history-empty">No history available</div>';
-    return;
-  }
-
-  canvasHistoryList.innerHTML = '';
-  for (const commit of result.commits) {
-    canvasHistoryList.appendChild(createHistoryItem(commit));
-  }
-}
-
-function closeHistoryPanel(): void {
-  canvasHistoryPanel.classList.add('hidden');
-  canvasHistoryBtn.classList.remove('active');
-  historyPanelOpen = false;
-  if (previewActive) {
-    exitPreview();
-  }
-}
-
-function createHistoryItem(commit: CanvasCommit): HTMLElement {
-  const item = document.createElement('div');
-  item.className = 'history-item';
-  item.dataset.sha = commit.sha;
-
-  const meta = document.createElement('div');
-  meta.className = 'history-item-meta';
-  meta.textContent = commit.relativeDate;
-
-  const msg = document.createElement('div');
-  msg.className = 'history-item-message';
-  msg.textContent = commit.message;
-
-  const files = document.createElement('div');
-  files.className = 'history-item-files';
-  const fileNames = commit.filesChanged.map(f => {
-    const parts = f.split('/');
-    return parts[parts.length - 1];
-  });
-  if (fileNames.length > 0) {
-    files.textContent = fileNames.join(', ');
-  }
-
-  const actions = document.createElement('div');
-  actions.className = 'history-item-actions';
-
-  const viewBtn = document.createElement('button');
-  viewBtn.className = 'history-view-btn';
-  viewBtn.textContent = 'View';
-  viewBtn.title = `Preview version ${commit.shortSha}`;
-  viewBtn.addEventListener('click', async (e) => {
-    e.stopPropagation();
-    await enterPreview(commit);
-  });
-
-  const restoreBtn = document.createElement('button');
-  restoreBtn.className = 'history-restore-btn';
-  restoreBtn.textContent = 'Restore';
-  restoreBtn.title = `Restore to ${commit.shortSha}`;
-  restoreBtn.addEventListener('click', async (e) => {
-    e.stopPropagation();
-    if (!canvasSpaceId) return;
-
-    restoreBtn.disabled = true;
-    restoreBtn.textContent = '…';
-
-    const result = await whimAPI.canvasRestore(canvasSpaceId, commit.sha);
-    if (result.success) {
-      // Exit preview mode if active (content is now the restored version)
-      if (previewActive) {
-        previewActive = false;
-        previewSha = null;
-        previewSavedContent = null;
-        canvasPreviewBanner.classList.add('hidden');
-      }
-      // Reload the canvas with restored content — re-mount in place
-      const readResult = await whimAPI.readCanvas(canvasSpaceId!);
-      if (!readResult.error) {
-        const spaceId = canvasSpaceId!;
-        await unmountCanvas();
-        canvasSpaceId = null;
-        await openCanvas(spaceId);
-      }
-      closeHistoryPanel();
-    } else {
-      restoreBtn.textContent = 'Failed';
-      setTimeout(() => {
-        restoreBtn.textContent = 'Restore';
-        restoreBtn.disabled = false;
-      }, 2000);
-    }
-  });
-
-  actions.appendChild(viewBtn);
-  actions.appendChild(restoreBtn);
-
-  item.appendChild(meta);
-  item.appendChild(msg);
-  if (fileNames.length > 0) item.appendChild(files);
-  item.appendChild(actions);
-
-  // Clicking the item itself also triggers preview
-  item.addEventListener('click', () => enterPreview(commit));
-
-  return item;
-}
-
-async function enterPreview(commit: CanvasCommit): Promise<void> {
-  if (!canvasSpaceId) return;
-
-  // Save current content before first preview
-  if (!previewActive) {
-    previewSavedContent = getCanvasContent();
-  }
-
-  previewSha = commit.sha;
-  previewActive = true;
-
-  // Update banner
-  canvasPreviewLabel.textContent = `Viewing version from ${commit.relativeDate}`;
-  canvasPreviewBanner.classList.remove('hidden');
-
-  // Highlight the previewed item in the history list
-  canvasHistoryList.querySelectorAll('.history-item').forEach(el => {
-    el.classList.toggle('previewing', (el as HTMLElement).dataset.sha === commit.sha);
-  });
-
-  // Fetch version content and mount read-only
-  const result = await whimAPI.canvasPreviewVersion(canvasSpaceId, commit.sha);
-  if (result.error) return;
-
-  const spaceId = canvasSpaceId!;
-  await unmountCanvas();
-  const currentTheme = getResolvedTheme();
-  setCanvasHeaderTitle(deriveMarkdownTitle(result.content, canvasTitle.textContent || 'Untitled'));
-  mountCanvas(canvasRoot, {
-    spaceId,
-    content: result.content,
-    readOnly: true,
-    theme: currentTheme,
-    titleFallback: canvasTitle.textContent || 'Untitled',
-    onTitleChange: setCanvasHeaderTitle,
-    agentThreadStatuses: Array.from(canvasThreadAgentStatuses.values()),
-    agentInteractions: Array.from(canvasAgentInteractions.values()),
-    onDirtyChange: () => {},   // no-op: preview edits are not tracked
-    onSaveStatus: () => {},    // no-op: preview edits are not saved
-  });
-}
-
-async function exitPreview(): Promise<void> {
-  if (!previewActive || !canvasSpaceId) return;
-
-  const savedContent = previewSavedContent;
-  previewActive = false;
-  previewSha = null;
-  previewSavedContent = null;
-  canvasPreviewBanner.classList.add('hidden');
-
-  // Remove highlight from history items
-  canvasHistoryList.querySelectorAll('.history-item.previewing').forEach(el => {
-    el.classList.remove('previewing');
-  });
-
-  // Remount with the original content
-  const spaceId = canvasSpaceId!;
-  await unmountCanvas();
-  const currentTheme = getResolvedTheme();
-  const canvasPersonas = await readCanvasPersonas();
-  setCanvasHeaderTitle(deriveMarkdownTitle(savedContent || '', canvasTitle.textContent || 'Untitled'));
-  mountCanvas(canvasRoot, {
-    spaceId,
-    content: savedContent || '',
-    theme: currentTheme,
-    titleFallback: canvasTitle.textContent || 'Untitled',
-    onTitleChange: (title) => {
-      setCanvasHeaderTitle(title);
-      const current = spaces.find(s => s.id === spaceId);
-      if (current && current.description !== title) {
-        spaceStore.updateSpaceTitle(spaceId, title);
-      }
-    },
-    personas: canvasPersonas,
-    agentThreadStatuses: Array.from(canvasThreadAgentStatuses.values()),
-    agentInteractions: Array.from(canvasAgentInteractions.values()),
-    onDirtyChange: (dirty: boolean) => {
-      canvasDirty = dirty;
-      canvasSaveBtn.classList.toggle('hidden', !dirty);
-    },
-    onSaveStatus: (status: string) => {
-      canvasSaveStatus.textContent = status;
-    },
-    onAgentMentioned: (event) => launchMentionedAgents(spaceId, event),
-    onInlineMention: (handle, lineMarkdown, lineNumber) => {
-      launchInlineMention(spaceId, handle, lineMarkdown, lineNumber);
-    },
-    onForkSelection: async (selectedText) => {
-      const space = await whimAPI.create({ body: selectedText });
-      if (!space || (space as any).error || !space.id) return;
-      await loadSpaces();
-      whimAPI.openNewCanvasWindow({ kind: 'space', id: space.id, title: space.description });
-    },
-    onExtractToPage: (selectedText, replaceSelection) => {
-      const sid = canvasPageSpaceId || canvasSpaceId;
-      if (!sid) return;
-      const pageName = selectedText.trim().split(/\s+/).slice(0, 5).join(' ');
-      whimAPI.createPage(sid, pageName).then(async (result) => {
-        if (result.error) return;
-        await whimAPI.writePage(sid, result.page, ensureMarkdownH1Title(selectedText, pageName).content);
-        replaceSelection(`[${pageName}](${result.page}.md)`);
-        whimAPI.openPageWindow({ kind: 'page', spaceId: sid, page: result.page, title: pageName });
-      });
-    },
-  });
-}
-
-async function restoreFromPreview(): Promise<void> {
-  if (!previewActive || !previewSha || !canvasSpaceId) return;
-
-  const sha = previewSha;
-  canvasPreviewRestore.disabled = true;
-  canvasPreviewRestore.textContent = '…';
-
-  const result = await whimAPI.canvasRestore(canvasSpaceId, sha);
-  if (result.success) {
-    previewActive = false;
-    previewSha = null;
-    previewSavedContent = null;
-    canvasPreviewBanner.classList.add('hidden');
-
-    const readResult = await whimAPI.readCanvas(canvasSpaceId!);
-    if (!readResult.error) {
-      const spaceId = canvasSpaceId!;
-      await unmountCanvas();
-      canvasSpaceId = null;
-      await openCanvas(spaceId);
-    }
-    closeHistoryPanel();
-  } else {
-    canvasPreviewRestore.textContent = 'Failed';
-    setTimeout(() => {
-      canvasPreviewRestore.textContent = 'Restore this version';
-      canvasPreviewRestore.disabled = false;
-    }, 2000);
-  }
-}
-
-canvasPreviewBack.addEventListener('click', exitPreview);
-canvasPreviewRestore.addEventListener('click', restoreFromPreview);
-
-canvasHistoryBtn.addEventListener('click', () => { closeCanvasMenu(); toggleHistoryPanel(); });
-canvasHistoryClose.addEventListener('click', closeHistoryPanel);
-
-// Refresh history panel when a new auto-commit happens
-whimAPI.onWorkspaceCommitted(() => {
-  if (historyPanelOpen && canvasSpaceId) {
-    openHistoryPanel();
-  }
-});
-
-function updateModeToggleUI(mode: string): void {
-  modeToggleRendered.classList.toggle('active', mode === 'rendered');
-  modeToggleRaw.classList.toggle('active', mode === 'raw');
-}
-
-modeToggleRendered.addEventListener('click', () => {
-  if (getCanvasEditorMode() === 'rendered') return;
-  const result = toggleCanvasMode();
-  updateModeToggleUI(result.mode);
-});
-
-modeToggleRaw.addEventListener('click', () => {
-  if (getCanvasEditorMode() === 'raw') return;
-  const result = toggleCanvasMode();
-  updateModeToggleUI(result.mode);
-});
-
-
-/**
- * Open a canvas target, saving and unmounting whatever is open first.
- *
- * The popout receives targets from the main process over
- * `canvas-window:load-target`. Inline — in a browser — nothing sends that
- * event, so navigation calls this directly. Both need the same
- * save-then-swap sequence, so it lives in one place rather than being
- * reimplemented on the side that came second.
- */
-async function saveAndUnmountCurrent(): Promise<boolean> {
-  canvasRoot.inert = true;
-  try {
-  const saveResult = await saveCanvasEditor();
-  if (!saveResult.success) {
-    canvasSaveStatus.textContent = '✗ save failed — current canvas kept open';
-    return false;
-  }
-  const finalContent = getCanvasContent() ?? '';
-  let closeResult: CanvasSaveResult = { success: true };
-  if (canvasSkillId) {
-    await saveSkillFromCanvas(canvasSkillId, finalContent);
-  } else if (canvasFilePath) {
-    const fileSpaceId = `__file__${encodeURIComponent(canvasFilePath)}`;
-    closeResult = await whimAPI.closeCanvas(fileSpaceId, finalContent);
-  } else if (canvasPageSpaceId && canvasPageName) {
-    closeResult = await whimAPI.closePage(canvasPageSpaceId, canvasPageName, finalContent);
-  } else if (canvasSpaceId) {
-    closeResult = await whimAPI.closeCanvas(canvasSpaceId, finalContent);
-  }
-  if (!closeResult.success) {
-    canvasSaveStatus.textContent = '✗ close save failed — current canvas kept open';
-    return false;
-  }
-  if ((getCanvasContent() ?? '') !== finalContent) {
-    canvasSaveStatus.textContent = 'Document changed while saving; newer edits kept open.';
-    return false;
-  }
-  await unmountCanvas(false);
-  canvasSkillId = null;
-  canvasFilePath = null;
-  canvasPageSpaceId = null;
-  canvasPageName = null;
-  canvasSpaceId = null;
-  resetCanvasAgentMaps();
-  syncCanvasAgentThreadStatuses();
-  return true;
-  } finally { canvasRoot.inert = false; }
-}
-
-async function openCanvasTarget(target: CanvasTarget): Promise<void> {
-  // If a canvas is already open, save and close it first
-  if (canvasSpaceId || canvasSkillId || canvasPageSpaceId || canvasFilePath) {
-    if (!await saveAndUnmountCurrent()) return;
-  }
-
-  if (target.kind === 'skill') {
-    await loadSkills();
-    await openSkillEditor(target.id);
-  } else if (target.kind === 'page') {
-    await openPage(target.spaceId, target.page);
-  } else if (target.kind === 'file') {
-    await openWorkspaceFile(target.filePath, target.title);
-  } else {
-    // Populate space data so openCanvas() can find it
-    const targetTitle = target.title?.trim();
-    if (!spaces.find(i => i.id === target.id)) {
-      spaceStore.upsertSpace({
-        id: target.id,
-        description: targetTitle || 'Untitled',
-        client: null,
-        due_at: null, due_at_utc: null, recurrence: null,
-        completed_at: null, folder: null, session_id: null,
-        source_skill_id: null,
-        status: 'captured',
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      });
-    } else {
-      const existing = spaces.find(i => i.id === target.id)!;
-      if (targetTitle) existing.description = targetTitle;
-    }
-
-    await openCanvas(target.id);
-  }
-}
-
-(window as any).openCanvas = openCanvas;
-
-// Inline navigation — `whim://` links inside a canvas, and anywhere else that
-// would have asked the main process for a window. Only meaningful where the
-// canvas shares this window; the popout is driven by the main process instead.
-if (!canvasPopsOut) {
-  (window as any).openCanvasTarget = openCanvasTarget;
-}
-
-// ── Agent Chat View ────────────────────────────────────
-import { loadChatFeature, mountChat, unmountChat } from './chat/lazy-mount';
-
-const chatView = document.getElementById('chat-view') as HTMLDivElement;
-const chatRoot = document.getElementById('chat-root') as HTMLDivElement;
+// ── Worker chat ─────────────────────────────────────────
+const chatRoot = element('chat-root');
 let chatOpenRequest = 0;
 
+const isChatOpen = (): boolean => !chatView.classList.contains('hidden');
+
 /** Continue a worker's session in the Copilot CLI, saying why when it can't. */
-async function openAgentInCli(agentId: string): Promise<void> {
-  const result = await whimAPI.openAgentCli(agentId);
-  if (result?.error) showStatus(result.error, true);
+function openAgentInCli(agentId: string): void {
+  const fallback = "whim couldn't open this worker in the Copilot CLI. Try again.";
+  attempt(fallback, async () => {
+    const { error } = await whimAPI.openAgentCli(agentId);
+    if (error) throw new Error(error);
+  });
 }
 
-async function openAgentChat(agentId: string | undefined, agentPrompt: string, agentStatus: string, agentSource?: 'sdk' | 'cli' | 'cca', spaceId?: string): Promise<void> {
+/** Show a worker's chat over the lists, or an empty one to start a worker from. */
+async function openAgentChat(agentId?: string): Promise<void> {
   const request = ++chatOpenRequest;
   const generation = getWorkspaceGeneration();
-  let detail: Awaited<ReturnType<typeof whimAPI.getAgent>> = null;
+  const isCurrent = (): boolean => request === chatOpenRequest && generation === getWorkspaceGeneration();
+  let agent: AgentListAllItem | null = null;
   try {
     await loadChatFeature();
-    if (agentId) detail = await whimAPI.getAgent(agentId);
+    if (agentId) agent = await whimAPI.getAgent(agentId);
   } catch (error) {
-    if (request === chatOpenRequest && generation === getWorkspaceGeneration()) {
-      showStatus(error instanceof Error ? error.message : 'Could not load worker details', true);
-    }
+    console.error('[chat] could not open a worker', error);
+    if (isCurrent()) showStatus("whim couldn't open that worker. Check your connection and try again.", true);
     return;
   }
-  if (request !== chatOpenRequest || generation !== getWorkspaceGeneration()) return;
-  if (agentId && !detail) {
-    showStatus('This worker is no longer available', true);
+  if (!isCurrent()) return;
+  if (agentId && !agent) {
+    showStatus('That worker was deleted.', true);
     return;
   }
-  if (detail) {
-    agentPrompt = detail.selectedText;
-    agentStatus = detail.status;
-    agentSource = detail.source;
-    spaceId = detail.spaceId;
+  // A browser shows one thing at a time, so save and close what is open first.
+  if (canvasIsInline && !canvasView.classList.contains('hidden')) {
+    if (!await documents.close() || !isCurrent()) return;
+    hideInlineCanvas();
   }
-  // Hide other views, show chat inline
   mainView.classList.add('hidden');
-  timelineView.classList.add('hidden');
-  canvasView.classList.add('hidden');
   chatView.classList.remove('hidden');
-
-  // Look up sandbox + yolo state from the most recent agent list data
-  const agentData = detail ?? renderedAgents?.find((a: any) => a.agentId === agentId);
-  const sandboxed = (agentData as any)?.sandboxed === true;
-  const yolo = (agentData as any)?.yoloMode === true;
 
   mountChat(chatRoot, {
     agentId,
-    agentPrompt,
-    agentStatus,
-    agentSource,
-    spaceId,
-    sandboxed,
-    yolo,
-    onClose: () => closeAgentChat(),
-    onOpenCli: (id: string) => { void openAgentInCli(id); },
-    onOpenCanvas: spaceId ? (id: string) => { void openCanvas(id); } : undefined,
+    agentPrompt: agent?.selectedText ?? '',
+    agentStatus: agent?.status ?? 'new',
+    agentSource: agent?.source,
+    spaceId: agent?.spaceId,
+    sandboxed: agent?.sandboxed ?? false,
+    yolo: agent?.yoloMode ?? false,
+    onClose: closeAgentChat,
+    onOpenCli: openAgentInCli,
+    onOpenCanvas: agent && documentTarget(agent.spaceId) ? openWorkerCanvas : undefined,
   });
+}
+
+/** Open the document a worker belongs to: a space, one of its pages, a skill or a file. */
+function openWorkerCanvas(id: string): void {
+  const target = documentTarget(id);
+  if (target?.kind === 'space') openSpace(target.id);
+  else if (target) openDocument(target);
 }
 
 function closeAgentChat(): void {
   ++chatOpenRequest;
   unmountChat();
-
   chatView.classList.add('hidden');
   mainView.classList.remove('hidden');
   descInput.focus();
-  // Refresh the agents list in case a new agent was created
-  if (currentFilter === 'agents') renderAgentsList();
+  void loadTab();
 }
 
-(window as any).openAgentChat = openAgentChat;
-
-// Listen for cross-window agent chat requests from canvas window
-if (!isCanvasMode) {
-  whimAPI.onOpenAgentChatInPanel((data) => {
-    openAgentChat(data.agentId, data.agentPrompt, data.agentStatus, data.agentSource, data.spaceId);
-  });
-}
+if (isMainWindow) whimAPI.onOpenAgentChatInPanel(({ agentId }) => void openAgentChat(agentId));
 
 // ── Agent Presence Management ──────────────────────────
+/** The open document, if workers can be started from its text. */
+function canvasAgentSpaceId(): string | null {
+  const doc = documents.current();
+  return doc && owningSpaceId(doc.target) ? doc.id : null;
+}
+
 const canvasAgentPresence = new Map<string, CanvasPresence>();
 const canvasAgentUserMap = new Map<string, CanvasUser>();
 // Agents anchored to a comment thread — presence handles their busy state,
@@ -4700,9 +2798,9 @@ function agentColor(handle: string): string {
 /** Map a raw agent status to a short label shown next to the presence cursor. */
 function presenceStatusLabel(status: string): string {
   switch (status) {
-    case 'running':          return 'Running…';
+    case 'running':          return 'Working…';
     case 'idle':             return 'Idle';
-    case 'waiting-approval': return 'Needs approval';
+    case 'waiting-approval': return 'Needs you';
     case 'completed':        return 'Done';
     case 'failed':           return 'Failed';
     case 'cancelled':        return 'Cancelled';
@@ -4741,11 +2839,11 @@ function threadStatusForAgent(agentId: string, status: string): CanvasThreadAgen
 
 function threadStatusLabel(status: CanvasThreadAgentStatus['status']): string {
   switch (status) {
-    case 'starting': return 'Agent starting...';
-    case 'active': return 'Agent working in this thread';
-    case 'waiting': return 'Agent waiting for you';
-    case 'completed': return 'Agent completed';
-    case 'failed': return 'Agent failed';
+    case 'starting': return 'Starting…';
+    case 'active': return 'Working on this comment';
+    case 'waiting': return 'Needs you';
+    case 'completed': return 'Done';
+    case 'failed': return 'Failed';
   }
 }
 
@@ -4783,7 +2881,7 @@ async function rehydrateCanvasAgents(spaceId: string): Promise<void> {
     return;
   }
   // Bail if the user navigated to a different canvas while we were fetching.
-  if (currentCanvasAgentSpaceId() !== spaceId) return;
+  if (canvasAgentSpaceId() !== spaceId) return;
 
   resetCanvasAgentMaps();
 
@@ -4862,7 +2960,7 @@ function canvasInteractionKey(kind: CanvasAgentInteraction['kind'], requestId: s
 }
 
 function shouldTrackCanvasInteraction(agentId: string, spaceId?: string, threadId?: string | null): boolean {
-  const activeSpaceId = currentCanvasAgentSpaceId();
+  const activeSpaceId = canvasAgentSpaceId();
   if (!activeSpaceId) return false;
   if (spaceId && spaceId !== activeSpaceId) return false;
   return !!threadId || commentThreadByAgent.has(agentId);
@@ -4895,7 +2993,7 @@ function markCanvasAgentInteractionResolved(
 }
 
 whimAPI.onAgentPresenceStarted((data) => {
-  const activeSpaceId = currentCanvasAgentSpaceId();
+  const activeSpaceId = canvasAgentSpaceId();
   if (!activeSpaceId || data.spaceId !== activeSpaceId) return;
   const cursor = data.threadId
     ? { threadId: data.threadId }
@@ -4923,12 +3021,6 @@ whimAPI.onAgentPresenceEnded((data) => {
   canvasAgentUserMap.delete(data.agentId);
   clearCommentThreadAgent(data.agentId);
   syncCanvasPresence();
-});
-
-whimAPI.onCanvasContentUpdated((data) => {
-  const activeSpaceId = currentCanvasExportId();
-  if (!activeSpaceId || data.spaceId !== activeSpaceId) return;
-  replaceCanvasContent(data.content);
 });
 
 // ── Agent Activity Decorations ─────────────────────────
@@ -4971,7 +3063,7 @@ function pickDecorationText(agent: { selectedText: string; quotedText?: string }
 
 /** Rebuild CanvasDecoration[] from the tracking map and push to canvas. */
 function syncCanvasDecorations(): void {
-  if (!currentCanvasAgentSpaceId()) return;
+  if (!canvasAgentSpaceId()) return;
 
   const decorations: CanvasDecoration[] = [];
   for (const entry of agentDecorationMap.values()) {
@@ -4991,12 +3083,12 @@ function syncCanvasDecorations(): void {
 
 /** Refresh agent decorations from the current canvas's agent list. */
 async function refreshAgentDecorations(): Promise<void> {
-  const activeSpaceId = currentCanvasAgentSpaceId();
+  const activeSpaceId = canvasAgentSpaceId();
   if (!activeSpaceId) return;
   try {
     const agents = await whimAPI.listAgents(activeSpaceId);
     // Remove stale entries
-    const activeIds = new Set(agents.map((a: any) => a.agentId));
+    const activeIds = new Set(agents.map(({ agentId }) => agentId));
     for (const id of agentDecorationMap.keys()) {
       if (!activeIds.has(id)) agentDecorationMap.delete(id);
     }
@@ -5004,14 +3096,10 @@ async function refreshAgentDecorations(): Promise<void> {
     for (const agent of agents) {
       // Comment-thread agents use presence for busy state — no text decoration
       if (commentThreadAgents.has(agent.agentId)) continue;
-      const text = pickDecorationText(agent);
-      if (agent.status === 'completed' || agent.status === 'failed') {
-        // Terminal states get a brief flash then removal
-        if (!agentDecorationMap.has(agent.agentId)) continue;
-        agentDecorationMap.set(agent.agentId, { status: agent.status, decorationText: text });
-      } else {
-        agentDecorationMap.set(agent.agentId, { status: agent.status, decorationText: text });
-      }
+      const ended = agent.status === 'completed' || agent.status === 'failed';
+      // Terminal states get a brief flash then removal
+      if (ended && !agentDecorationMap.has(agent.agentId)) continue;
+      agentDecorationMap.set(agent.agentId, { status: agent.status, decorationText: pickDecorationText(agent) });
     }
     syncCanvasDecorations();
   } catch { /* ignore — canvas may not be active */ }
@@ -5025,39 +3113,19 @@ function clearAgentDecorations(): void {
 }
 
 // ── Global agent status/approval listeners ─────────────
-whimAPI.onAgentStatusChanged((data: any) => {
-  // Clear steps if agent restarted
-  if (data.status === 'running' && !agentSteps.has(data.agentId)
-    && agentStore.getState().agents.some(agent => agent.agentId === data.agentId)) {
-    agentSteps.set(data.agentId, []);
-  }
-  // Clear approval and badge when agent is no longer waiting
-  if (data.status !== 'waiting-approval') {
-    agentApprovals.delete(data.agentId);
-    updateWorkersBadge();
-  }
-
+whimAPI.onAgentStatusChanged((data) => {
   // Update presence status badge so collaborators see live agent state next
   // to the cursor in the document.
-  const activeAgentSpaceId = currentCanvasAgentSpaceId();
+  const activeAgentSpaceId = canvasAgentSpaceId();
   if (!data.spaceId || data.spaceId === activeAgentSpaceId) {
     updateAgentPresenceStatus(data.agentId, data.status);
     updateCommentThreadAgentStatus(data.agentId, data.status, data.threadId);
   }
 
-  // If the agent serving the app-level remote URL completed or failed, clear
-  // stale state so the next click on the remote button reconciles.
-  if (
-    (data.status === 'completed' || data.status === 'failed') &&
-    appRemoteAgentId === data.agentId
-  ) {
-    appRemoteUrl = null;
-    appRemoteAgentId = null;
-    if (appRemoteOverlayEl) showAppRemoteOverlay();
-  }
+  if (data.status === 'completed' || data.status === 'failed') forgetAppRemote(data.agentId);
 
   // Update agent activity decorations on canvas (skip comment-thread agents — presence handles those)
-  if (currentCanvasAgentSpaceId() && !commentThreadAgents.has(data.agentId)) {
+  if (canvasAgentSpaceId() && !commentThreadAgents.has(data.agentId)) {
     if (data.status === 'completed' || data.status === 'failed') {
       // Flash terminal color for 2s, then remove
       const existing = agentDecorationMap.get(data.agentId);
@@ -5076,21 +3144,10 @@ whimAPI.onAgentStatusChanged((data: any) => {
   }
 });
 
-whimAPI.onAgentApprovalNeeded((data: any) => {
-  agentApprovals.set(data.agentId, {
-    requestId: data.requestId,
-    permissionKind: data.permissionKind || 'permission',
-    intention: data.intention,
-    path: data.path,
-  });
-  if (currentFilter === 'agents') {
-    updateAgentCardApproval(data.agentId);
-  }
-  updateWorkersBadge();
-
+whimAPI.onAgentApprovalNeeded((data) => {
   // Approval transitions don't always emit `agent:status-changed`, so update
-  // the presence badge directly so the "Needs approval" label appears next to
-  // the cursor in the canvas.
+  // the presence badge directly so "Needs you" appears next to the cursor in
+  // the canvas.
   updateAgentPresenceStatus(data.agentId, 'waiting-approval');
   if (shouldTrackCanvasInteraction(data.agentId, data.spaceId, data.threadId)) {
     upsertCanvasAgentInteraction({
@@ -5105,7 +3162,7 @@ whimAPI.onAgentApprovalNeeded((data: any) => {
   }
 
   // Update decoration to waiting-approval color (skip comment-thread agents)
-  if (currentCanvasAgentSpaceId() && !commentThreadAgents.has(data.agentId)) {
+  if (canvasAgentSpaceId() && !commentThreadAgents.has(data.agentId)) {
     refreshAgentDecorations();
   }
 });
@@ -5153,47 +3210,18 @@ whimAPI.onAgentElicitationResolved((data) => {
   });
 });
 
-whimAPI.onAgentYoloChanged((data: { agentId: string; enabled: boolean }) => {
-  agentYoloState.set(data.agentId, data.enabled);
-  // Update the yolo button if visible
-  const btn = document.querySelector(`.agent-card-yolo-btn[data-agent-id="${data.agentId}"]`) as HTMLElement | null;
-  if (btn) {
-    btn.classList.toggle('active', data.enabled);
-    btn.title = data.enabled ? 'Yolo mode ON — click to disable' : 'Enable yolo mode (auto-approve all)';
-  }
-});
-
-whimAPI.onAgentRemoteChanged((data: { agentId: string; enabled: boolean; remoteSteerable: boolean; url?: string }) => {
-  agentRemoteState.set(data.agentId, { enabled: data.enabled, url: data.url });
-  // Track the latest remote URL for the app-level overlay
+whimAPI.onAgentRemoteChanged((data) => {
   if (data.enabled && data.url && !appRemoteUrl) {
+    // Offer this link for the whole workspace too, as there is none yet.
     appRemoteUrl = data.url;
     appRemoteAgentId = data.agentId;
-    // Refresh the app-level overlay if it's open and was showing the no-link state
-    if (appRemoteOverlayEl) showAppRemoteOverlay();
-  } else if (appRemoteAgentId === data.agentId && (!data.enabled || !data.url)) {
-    // The agent backing the app-level URL lost remote — clear stale state so
-    // the next click can bootstrap a fresh worker.
-    appRemoteUrl = null;
-    appRemoteAgentId = null;
-    if (appRemoteOverlayEl) showAppRemoteOverlay();
-  }
-  // Update the remote button if visible
-  const btn = document.querySelector(`.agent-card-remote-btn[data-agent-id="${data.agentId}"]`) as HTMLElement | null;
-  if (btn) {
-    btn.classList.toggle('active', data.enabled);
-    btn.title = data.enabled ? 'Remote control ON — click to view link' : 'Enable remote control';
+    refreshAppRemoteOverlay();
+  } else if (!data.enabled || !data.url) {
+    forgetAppRemote(data.agentId);
   }
 });
 
-// ── Sandbox bubble-up handler ───────────────────────────
-// Pending sandbox blocks live in agentStore.sandboxBlocks and render inline
-// on each worker tile (canvas) and agent card (main app) via React. Cross-
-// window dismissal is driven by the broker broadcasting both
-// 'agent:sandbox-blocked' (set) and 'agent:sandbox-resolved' (clear).
-
-whimAPI.onAgentSandboxBlocked((data: any) => {
-  agentStore.setSandboxBlock(data);
+whimAPI.onAgentSandboxBlocked((data) => {
   if (shouldTrackCanvasInteraction(data.agentId, data.spaceId, data.threadId)) {
     upsertCanvasAgentInteraction({
       kind: 'sandbox_block',
@@ -5209,254 +3237,142 @@ whimAPI.onAgentSandboxBlocked((data: any) => {
       personaHandle: data.personaHandle,
     }, data.threadId);
   }
-  updateWorkersBadge();
 });
 
 whimAPI.onAgentSandboxResolved((data) => {
-  agentStore.clearSandboxBlock(data.agentId, data.requestId);
   markCanvasAgentInteractionResolved('sandbox_block', data.agentId, data.requestId, { decision: data.decision });
-  updateWorkersBadge();
 });
 
-// When the user clicks an OS notification, switch to Workers tab
-whimAPI.onNotificationApprovalClicked(() => {
-  setFilter('agents');
-});
-
-// ── Init ────────────────────────────────────────────────
-descInput.focus();
-loadSettings();
-loadFocusState();
-loadPinState();
-loadRemoteState();
-
-// Flush canvas saves when the window is about to close (app quit, reload)
-
-/** The renderer/main IPC layer reports save failures as short machine codes
- * (`not_found`, `no_workspace`, ...). Map the ones a user can actually hit to
- * plain text before they reach a dialog — a raw code like "not_found" in a
- * quit-time error box tells the user nothing actionable. */
-function describeCanvasSaveError(code: string): string {
-  switch (code) {
-    case 'not_found':
-      return 'This note no longer exists (it may have been deleted elsewhere); local edits could not be saved.';
-    case 'no_workspace':
-      return 'No workspace is open; local edits could not be saved.';
-    case 'not_in_workspace':
-      return 'This file moved outside the workspace; local edits could not be saved.';
-    case 'save_failed':
-      return 'Saving failed; local edits retained.';
-    default:
-      return code;
-  }
-}
-
+// ── Closing and leaving ─────────────────────────────────
+/** Save everything that isn't saved yet. Rejects with what is in the way. */
 async function flushLocalDrafts(): Promise<void> {
-  if (isRecording || voiceInputState === 'transcribing') throw new Error('Finish voice capture before closing.');
+  if (!await voice.finish()) {
+    throw new Error("whim couldn't turn your recording into text yet. Retry it or discard it, then close whim.");
+  }
   if (captureFlight) await captureFlight;
-  if (!isCanvasMode && !isSettingsMode && !searchMode && descInput.value.trim()) {
+  const { searchMode } = spaceStore.getState();
+  const draft = searchMode ? setAsideDraft : descInput.value;
+  if (isMainWindow && draft.trim()) {
     // A draft is saved as text, never executed as an agent/skill during quit.
-    const draft = descInput.value;
     const generation = getWorkspaceGeneration();
-    const result = await whimAPI.create({ body: draft });
-    if (!result || 'error' in result) throw new Error('Capture draft could not be saved; text retained.');
-    if (generation !== getWorkspaceGeneration()) throw new Error('Workspace changed while saving capture.');
-    insertSpaceOptimistically(result);
-    if (descInput.value !== draft) throw new Error('Capture changed while saving; newer text retained.');
-    descInput.value = '';
+    const space = unlessFailed(await whimAPI.create({ body: draft }), "whim couldn't save what you were writing. Copy your text to keep it.");
+    if (generation !== getWorkspaceGeneration()) throw new Error('The workspace changed while whim was saving. Try again.');
+    spaceStore.upsertSpace(space);
+    if (searchMode) setAsideDraft = '';
+    else clearCaptureText(draft);
   }
   await settingsLoading;
   settingsController?.commitFocused();
   await settingWrites.flush();
   settingsController?.assertClean();
-  const result = await saveCanvasEditor();
-  if (!result.success) throw new Error(result.error ? describeCanvasSaveError(result.error) : 'Editor could not save; local text retained.');
+  await saveOrThrow();
 }
 
-installSaveLifecycle(whimAPI, flushLocalDrafts, error => {
-  showStatus(error, true);
-  canvasSaveStatus.textContent = error;
-}, locked => { document.body.inert = locked; });
+installSaveLifecycle(whimAPI, flushLocalDrafts, message => showStatus(message, true), locked => { document.body.inert = locked; });
 
 window.addEventListener('beforeunload', (event) => {
-  if (canvasClosing) return;
-  const settingsDirty = settingsController?.hasEdits() ?? false;
-  if (!canvasDirty && !captureFlight && (!descInput.value.trim() || searchMode) && !settingsDirty) return;
+  const writing = descInput.value.trim() !== '' && !spaceStore.getState().searchMode || setAsideDraft.trim() !== '';
+  const speaking = voice.state() !== 'idle';
+  if (!canvasDirty && !captureFlight && !writing && !speaking && !settingsController?.hasEdits()) return;
   event.preventDefault();
   event.returnValue = '';
   // Browsers cannot await asynchronous work during unload. Keep the standard
   // leave-page guard; explicit in-app navigation uses the durable handshake.
 });
 
+// ── Keys ────────────────────────────────────────────────
+/** Close the topmost thing. The window itself is what is left when nothing else is open. */
+function closeTopmost(): void {
+  if (voice.state() === 'starting' || voice.state() === 'recording') voice.stop();
+  else if (appRemoteOverlayEl) hideAppRemoteOverlay();
+  else if (isSettingsMode) closeSettings();
+  else if (!canvasView.classList.contains('hidden')) {
+    if (!closeCanvasPanels()) void closeCanvas();
+  } else if (isChatOpen()) closeAgentChat();
+  else if (spaceStore.getState().searchMode) {
+    exitSearchMode();
+    descInput.focus();
+  } else slideOut();
+}
+
+/** A key that belongs to the control it was pressed on, such as a field or a dialog. */
+function belongsToControl(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && target !== descInput
+    && (target.isContentEditable || !!target.closest('input, textarea, select, pre, dialog, [role="dialog"]'));
+}
+
 document.addEventListener('keydown', (e) => {
-  if (e.defaultPrevented) return;
+  // A menu, popover or editor that handled the key has said so.
+  if (e.defaultPrevented || e.isComposing) return;
   // The tour has its own key handling (and Esc must not hide the pane there —
   // the whole point is teaching the global shortcut).
   if (tourActive) return;
-  // In Settings only the close shortcut is handled.
-  if (isSettingsMode) {
-    if (!e.defaultPrevented && matchesHotkey(e, 'close')) closeSettings();
-    return;
-  }
-
-  // Cycle workspace profiles (main window only — popouts close on switch).
-  if (!isCanvasMode && !isSettingsMode && matchesHotkey(e, 'switchProfile')) {
-    e.preventDefault();
-    void cycleProfileFromUI();
-    return;
-  }
-
-  // Arrow/Enter navigation in the space list
-  if (!mainView.classList.contains('hidden')) {
-    // Agent list navigation
-    if (currentFilter === 'agents') {
-      const agentItems = listEl.querySelectorAll('.agent-card');
-      if (matchesHotkey(e, 'navigateDown') && selectedIndex >= 0) {
-        e.preventDefault();
-        if (selectedIndex < renderedAgents.length - 1) {
-          selectedIndex++;
-          updateAgentSelection();
-        }
-        return;
-      }
-      if (matchesHotkey(e, 'navigateUp') && selectedIndex >= 0) {
-        e.preventDefault();
-        if (selectedIndex === 0) {
-          selectedIndex = -1;
-          updateAgentSelection();
-          newAgentBtn.classList.contains('hidden') ? descInput.focus() : newAgentBtn.focus();
-        } else {
-          selectedIndex--;
-          updateAgentSelection();
-        }
-        return;
-      }
-      // Pop out agent chat in a new canvas window
-      if (matchesHotkey(e, 'popOutWindow')) {
-        e.preventDefault();
-        const agent = selectedIndex >= 0
-          ? renderedAgents[selectedIndex]
-          : renderedAgents[0];
-        if (agent?.spaceId && agent.spaceId !== '__workspace__') {
-          const space = spaces.find(s => s.id === agent.spaceId);
-          whimAPI.openNewCanvasWindow({ kind: 'space', id: agent.spaceId, title: space?.description || agent.summary || 'Agent' });
-        }
-        return;
-      }
-      if (matchesHotkey(e, 'openSubmit') && selectedIndex >= 0 && document.activeElement !== newAgentBtn) {
-        e.preventDefault();
-        const agent = renderedAgents[selectedIndex];
-        if (agent) {
-          openAgentChat(agent.agentId, agent.selectedText, agent.status, agent.source, agent.spaceId);
-        }
-        return;
-      }
-    } else {
-      // Space list navigation
-      if (matchesHotkey(e, 'navigateDown') && selectedIndex >= 0) {
-        e.preventDefault();
-        if (selectedIndex < displayedSpaces.length - 1) {
-          selectedIndex++;
-          updateSelection();
-        }
-        return;
-      }
-      if (matchesHotkey(e, 'navigateUp') && selectedIndex >= 0) {
-        e.preventDefault();
-        if (selectedIndex === 0) {
-          selectedIndex = -1;
-          updateSelection();
-          descInput.focus();
-        } else {
-          selectedIndex--;
-          updateSelection();
-        }
-        return;
-      }
-      // Pop out: open canvas in a new window
-      if (matchesHotkey(e, 'popOutWindow')) {
-        e.preventDefault();
-        const target = selectedIndex >= 0
-          ? displayedSpaces[selectedIndex]
-          : displayedSpaces[0];
-        if (target) {
-          whimAPI.openNewCanvasWindow({ kind: 'space', id: target.id, title: target.description });
-        }
-        return;
-      }
-      // Open/Submit: open full editor for selected space
-      if (matchesHotkey(e, 'openSubmit') && selectedIndex >= 0 && document.activeElement !== descInput) {
-        e.preventDefault();
-        const space = displayedSpaces[selectedIndex];
-        if (space) openCanvas(space.id, true);
-        return;
-      }
-    }
-  }
-
-  // Stop voice recording
-  if (matchesHotkey(e, 'stopRecording') && isRecording) {
-    e.preventDefault();
-    stopRecording();
-    return;
-  }
-
   if (matchesHotkey(e, 'close')) {
-    if (isRecording) stopRecording();
-    if (!chatView.classList.contains('hidden')) {
-      closeAgentChat();
-      return;
-    }
-    if (!canvasView.classList.contains('hidden')) {
-      closeCanvas();
-      return;
-    }
-    if (!timelineView.classList.contains('hidden')) {
-      hideTimeline();
-      return;
-    }
-    slideOut();
+    e.preventDefault();
+    if (!e.repeat) closeTopmost();
+    return;
+  }
+  if (voice.state() === 'recording' && (matchesHotkey(e, 'stopRecording') || e.key === 'Enter')) {
+    e.preventDefault();
+    if (!e.repeat) voice.stop();
+    return;
+  }
+  if (!isMainWindow) return;
+  // Cycle workspace profiles (main window only — popouts close on switch).
+  if (matchesHotkey(e, 'switchProfile')) {
+    e.preventDefault();
+    cycleProfile();
+    return;
+  }
+  if (mainView.classList.contains('hidden') || belongsToControl(e.target)) return;
+
+  const row = focusedRow(listEl);
+  if (row && matchesHotkey(e, 'navigateDown')) {
+    e.preventDefault();
+    focusNextRow(listEl, 1);
+  } else if (row && matchesHotkey(e, 'navigateUp')) {
+    e.preventDefault();
+    if (focusNextRow(listEl, -1)) return;
+    if (currentTab() === 'closed') focusActiveFilter();
+    else descInput.focus();
+  } else if (matchesHotkey(e, 'popOutWindow')) {
+    const id = (row ?? listEl.querySelector<HTMLElement>('[data-row]'))?.dataset;
+    const agent = id?.agentId ? agentStore.getAgent(id.agentId) : undefined;
+    const target = id?.id ? documentTarget(id.id, spaceStore.getSpace(id.id)?.description)
+      : id?.skillId ? { kind: 'skill' as const, id: id.skillId, title: skillStore.getSkill(id.skillId)?.name ?? '' }
+      : agent ? documentTarget(agent.spaceId, agent.spaceTitle ?? '') : null;
+    if (!target) return;
+    e.preventDefault();
+    openDocument(target, true);
+  } else if (row && document.activeElement?.matches('[data-row-open]') && matchesHotkey(e, 'openSubmit')) {
+    // Enter already does this on its own; another shortcut has to be passed on.
+    e.preventDefault();
+    if (!e.repeat) (document.activeElement as HTMLElement).click();
   }
 });
 
+// ── Showing and hiding the pane ─────────────────────────
 whimAPI.onWindowShown((data) => {
   // Quick-start tour owns the window while it runs: don't reset the (hidden)
   // main view, just slide back in and credit whatever the user just did.
   if (tourActive) {
-    if (!data.expanded) {
-      slideIn(data.side);
-    } else {
-      appEl.classList.remove('app-hidden-left', 'app-hidden-right', 'app-no-transition');
-      windowVisualState = 'visible';
-    }
+    slideIn(data.side);
     noteTourShow(data.source);
     return;
   }
 
-  // Close any sub-views that were open when the window was hidden
-  if (!chatView.classList.contains('hidden')) closeAgentChat();
-  if (!canvasView.classList.contains('hidden')) closeCanvas();
-  if (!timelineView.classList.contains('hidden')) hideTimeline();
-
-  selectedIndex = -1;
-  searchResults = null;
-  spaceStore.setSearchResults(null);
-  if (searchMode) exitSearchMode();
-  // Always land on Spaces tab with focus in capture field
-  setFilter('open');
-  descInput.focus();
-  descInput.select();
-  hideStatus();
-  refreshGitSync();
-
-  // Slide in from the appropriate edge
-  if (!data.expanded) {
-    slideIn(data.side);
+  if (isChatOpen()) {
+    chatView.querySelector<HTMLElement>('textarea')?.focus();
   } else {
-    // Expanded mode: no slide, just make visible immediately
-    appEl.classList.remove('app-hidden-left', 'app-hidden-right', 'app-no-transition');
-    windowVisualState = 'visible';
+    if (spaceStore.getState().searchMode) exitSearchMode();
+    // Text in the box was meant for the tab it was written on.
+    if (!descInput.value.trim()) setFilter('open');
+    returnToFirstPages();
+    descInput.focus();
+    descInput.setSelectionRange(descInput.value.length, descInput.value.length);
   }
+  void refreshGitSync();
+  slideIn(data.side);
   void refreshVisibleCollections();
 });
 
@@ -5466,17 +3382,17 @@ whimAPI.onWindowToggle((data) => {
   slideOut();
 });
 
-whimAPI.onRequestHide(() => {
-  // The tour asks the user to hide the pane deliberately — an incidental blur
-  // hide would both confuse the lesson and lose the window mid-instruction.
-  if (tourActive) return;
-  // Blur-triggered hide: check if we should stay visible
-  const hasInput = descInput && descInput.value.trim().length > 0;
-  const canvasOpen = !canvasView.classList.contains('hidden');
-  const chatOpen = !chatView.classList.contains('hidden');
-  if (hasInput || canvasOpen || chatOpen) return;
+/** The pane was clicked away from. Losing sight of these would lose work or context. */
+function shouldStayOpen(): boolean {
+  return tourActive || isHelpOpen() || isChatOpen() || !!appRemoteOverlayEl
+    || voice.state() !== 'idle'
+    || descInput.value.trim() !== ''
+    || document.querySelector('dialog[open], #schedule-picker-overlay, .due-editor') !== null;
+}
 
-  slideOut();
+whimAPI.onRequestHide(() => {
+  if (shouldStayOpen()) whimAPI.keepWindowOpen();
+  else slideOut();
 });
 
 // ── Quick start tour (hotkey + tray coach, runs before setup) ──
@@ -5492,7 +3408,8 @@ let tourActive = false;
 let tourStep: TourStep = 'hotkey';
 let tourReturnTo: 'welcome' | 'main' = 'welcome';
 let tourToggleRegistered = true;
-let tourHotkeyRecording = false;
+/** Set while the next key press becomes the shortcut. Calling it stops that. */
+let stopTourRecording: (() => void) | null = null;
 let tourAdvanceTimer: number | null = null;
 const tourDone = { hide: false, show: false, trayHide: false, trayClick: false };
 
@@ -5528,36 +3445,33 @@ function syncToggleHotkeyLabels(): void {
     }
     if (!el.childElementCount) el.textContent = label;
   });
-  if (tourHotkeyChip && !tourHotkeyRecording) tourHotkeyChip.textContent = label;
-  if (tourTrayKeys) tourTrayKeys.textContent = label;
+  if (!stopTourRecording) tourHotkeyChip.textContent = label;
+  tourTrayKeys.textContent = label;
 }
 
 function setTourHint(message: string, warn = false): void {
-  if (!tourHotkeyHint) return;
   tourHotkeyHint.textContent = message;
   tourHotkeyHint.classList.toggle('warn', warn);
 }
 
 const TOUR_DEFAULT_HINT = 'Prefer a different combo? Click the shortcut above and press the keys you want.';
 
-function markCheck(el: HTMLElement | null, done: boolean, active: boolean): void {
-  if (!el) return;
+function markCheck(el: HTMLElement, done: boolean, active: boolean): void {
   el.classList.toggle('done', done);
   el.classList.toggle('active', !done && active);
 }
 
 function renderTour(): void {
-  if (!tourView) return;
   const onHotkey = tourStep === 'hotkey';
-  tourStepHotkey?.classList.toggle('hidden', !onHotkey);
-  tourStepTray?.classList.toggle('hidden', onHotkey);
+  tourStepHotkey.classList.toggle('hidden', !onHotkey);
+  tourStepTray.classList.toggle('hidden', onHotkey);
 
-  tourProgress?.querySelectorAll('[data-tour-dot]').forEach(dot => {
+  tourProgress.querySelectorAll('[data-tour-dot]').forEach(dot => {
     const key = (dot as HTMLElement).dataset.tourDot;
     dot.classList.toggle('active', key === tourStep);
     dot.classList.toggle('done', key === 'hotkey' && !onHotkey);
   });
-  tourProgress?.setAttribute('aria-valuenow', onHotkey ? '1' : '2');
+  tourProgress.setAttribute('aria-valuenow', onHotkey ? '1' : '2');
 
   markCheck(tourCheckHide, tourDone.hide, true);
   markCheck(tourCheckShow, tourDone.show, tourDone.hide);
@@ -5565,24 +3479,22 @@ function renderTour(): void {
   markCheck(tourCheckTrayClick, tourDone.trayClick, tourDone.trayHide);
 
   const hotkeyStepDone = tourDone.hide && tourDone.show;
-  if (tourHotkeyNext) {
-    tourHotkeyNext.textContent = hotkeyStepDone ? 'Nice — next' : 'Next';
-  }
+  tourHotkeyNext.textContent = hotkeyStepDone ? 'Nice — next' : 'Next';
   // Without a working global shortcut the user can't hide the pane themselves,
   // so offer a button that does it for them (the tray lesson still lands).
-  tourTrayHideFallback?.classList.toggle('hidden', tourToggleRegistered || tourDone.trayHide);
-  tourHotkeyReset?.classList.toggle('hidden', toggleAccelerator() === DEFAULT_HOTKEYS.toggleWindow);
+  tourTrayHideFallback.classList.toggle('hidden', tourToggleRegistered || tourDone.trayHide);
+  tourHotkeyReset.classList.toggle('hidden', toggleAccelerator() === DEFAULT_HOTKEYS.toggleWindow);
 
   syncToggleHotkeyLabels();
 }
 
 function tourGoToStep(step: TourStep): void {
+  stopTourRecording?.();
   tourStep = step;
   if (tourAdvanceTimer !== null) {
     window.clearTimeout(tourAdvanceTimer);
     tourAdvanceTimer = null;
   }
-  stopTourRecording?.();
   renderTour();
 }
 
@@ -5637,23 +3549,19 @@ function noteTourShow(source: string | undefined): void {
   }
 }
 
-/** Ends the recording in progress, which would otherwise swallow the next key typed anywhere. */
-let stopTourRecording: (() => void) | null = null;
-
 /** Record a replacement accelerator for the global toggle, inline in the tour. */
 function startTourHotkeyRecording(): void {
-  if (!tourHotkeyChip || tourHotkeyRecording) return;
-  tourHotkeyRecording = true;
+  if (stopTourRecording) return;
   tourHotkeyChip.classList.add('recording');
   tourHotkeyChip.textContent = 'Press shortcut…';
   setTourHint('Hold your modifiers and press a key. Esc cancels.');
 
-  const stop = stopTourRecording = (): void => {
+  const stop = (): void => {
     stopTourRecording = null;
-    tourHotkeyRecording = false;
     tourHotkeyChip.classList.remove('recording');
     document.removeEventListener('keydown', handler, true);
   };
+  stopTourRecording = stop;
 
   const handler = async (e: KeyboardEvent): Promise<void> => {
     e.preventDefault();
@@ -5683,9 +3591,9 @@ function startTourHotkeyRecording(): void {
     }
 
     stop();
-    const result = await whimAPI.setHotkey('toggleWindow', accel);
+    const result = await whimAPI.setHotkey('toggleWindow', accel).catch((error: unknown) => ({ error }));
     if ('error' in result) {
-      setTourHint(`⚠ ${result.error}`, true);
+      setTourHint(`⚠ ${describeError(result.error, { fallback: "whim couldn't use that shortcut. Try another one." })}`, true);
       renderTour();
       return;
     }
@@ -5699,7 +3607,8 @@ function startTourHotkeyRecording(): void {
 }
 
 async function showTourView(returnTo: 'welcome' | 'main' = 'welcome'): Promise<void> {
-  if (isCanvasMode || isSettingsMode) return;
+  if (!isMainWindow) return;
+  if (isChatOpen()) closeAgentChat();
   tourActive = true;
   void refreshVisibleCollections();
   tourReturnTo = returnTo;
@@ -5716,26 +3625,17 @@ async function showTourView(returnTo: 'welcome' | 'main' = 'welcome'): Promise<v
   // Platform wording: menu bar (top-right) on macOS, system tray (bottom-right)
   // everywhere else — where Windows may also tuck it behind the "^" overflow.
   tourView.classList.toggle('tray-bottom', !isMacTray);
-  if (tourTrayTitle) {
-    tourTrayTitle.textContent = isMacTray
-      ? 'whim also lives in your menu bar'
-      : 'whim also lives in your system tray';
-  }
-  if (tourTrayText) {
-    tourTrayText.textContent = isMacTray
-      ? 'Forget the shortcut? Click the whim icon in the menu bar and the pane comes right back.'
-      : 'Forget the shortcut? Click the whim icon in the system tray and the pane comes right back.';
-  }
-  if (tourTrayArrow) tourTrayArrow.textContent = isMacTray ? '↑' : '↓';
-  if (tourTrayCaption) {
-    tourTrayCaption.textContent = isMacTray
-      ? 'Look for it at the top-right of your screen.'
-      : 'Look for it near the clock — you may need to expand the “^” overflow first.';
-  }
-
-  if (tourTrayNext) {
-    tourTrayNext.textContent = returnTo === 'welcome' ? 'Continue to setup' : 'Done';
-  }
+  tourTrayTitle.textContent = isMacTray
+    ? 'whim also lives in your menu bar'
+    : 'whim also lives in your system tray';
+  tourTrayText.textContent = isMacTray
+    ? 'Forget the shortcut? Click the whim icon in the menu bar and the pane comes right back.'
+    : 'Forget the shortcut? Click the whim icon in the system tray and the pane comes right back.';
+  tourTrayArrow.textContent = isMacTray ? '↑' : '↓';
+  tourTrayCaption.textContent = isMacTray
+    ? 'Look for it at the top-right of your screen.'
+    : 'Look for it near the clock — you may need to expand the “^” overflow first.';
+  tourTrayNext.textContent = returnTo === 'welcome' ? 'Continue to setup' : 'Done';
   setTourHint(TOUR_DEFAULT_HINT);
 
   try {
@@ -5753,19 +3653,19 @@ async function showTourView(returnTo: 'welcome' | 'main' = 'welcome'): Promise<v
   }
 
   renderTour();
-  tourHotkeyChip?.focus();
+  tourHotkeyChip.focus();
 }
 
-async function finishTour(): Promise<void> {
+function finishTour(): void {
   if (!tourActive) return;
   tourActive = false;
+  stopTourRecording?.();
   if (tourAdvanceTimer !== null) {
     window.clearTimeout(tourAdvanceTimer);
     tourAdvanceTimer = null;
   }
-  stopTourRecording?.();
   tourView.classList.add('hidden');
-  // Setup goes on even if this can't be saved; the notice about it has a Retry.
+  // Setup goes on even when this can't be saved. The tour would only show once more.
   void whimAPI.setSetting('quick_start_completed', '1').catch(() => {});
   if (tourReturnTo === 'welcome') {
     void showWelcomeView();
@@ -5774,16 +3674,16 @@ async function finishTour(): Promise<void> {
     descInput.focus();
     // The tour suppressed the usual on-show refresh, so catch the list up.
     void refreshVisibleCollections();
-    refreshGitSync();
+    void refreshGitSync();
   }
 }
 
-tourHotkeyChip?.addEventListener('click', startTourHotkeyRecording);
+tourHotkeyChip.addEventListener('click', startTourHotkeyRecording);
 
-tourHotkeyReset?.addEventListener('click', async () => {
-  const result = await whimAPI.resetHotkeys('toggleWindow');
+tourHotkeyReset.addEventListener('click', async () => {
+  const result = await whimAPI.resetHotkeys('toggleWindow').catch((error: unknown) => ({ error }));
   if ('error' in result) {
-    setTourHint(`⚠ ${result.error}`, true);
+    setTourHint(`⚠ ${describeError(result.error, { fallback: "whim couldn't use that shortcut. Try another one." })}`, true);
     return;
   }
   currentHotkeys.toggleWindow = DEFAULT_HOTKEYS.toggleWindow;
@@ -5792,16 +3692,14 @@ tourHotkeyReset?.addEventListener('click', async () => {
   renderTour();
 });
 
-tourHotkeyNext?.addEventListener('click', () => tourGoToStep('tray'));
-tourHotkeySkip?.addEventListener('click', () => tourGoToStep('tray'));
-tourTrayHideFallback?.addEventListener('click', () => {
+tourHotkeyNext.addEventListener('click', () => tourGoToStep('tray'));
+tourHotkeySkip.addEventListener('click', () => tourGoToStep('tray'));
+tourTrayHideFallback.addEventListener('click', () => {
   tourDone.trayHide = true;
   renderTour();
   slideOut();
 });
-tourTrayNext?.addEventListener('click', () => void finishTour());
-tourTraySkip?.addEventListener('click', () => void finishTour());
-tourSkipAll?.addEventListener('click', () => void finishTour());
+for (const button of [tourTrayNext, tourTraySkip, tourSkipAll]) button.addEventListener('click', finishTour);
 
 // ── Welcome / Onboarding ────────────────────────────────
 let welcomeWorkspaceSelected = false;
@@ -5814,6 +3712,7 @@ function updateWelcomeStartBtn(): void {
 }
 
 async function showWelcomeView(): Promise<void> {
+  if (isChatOpen()) closeAgentChat();
   mainView.classList.add('hidden');
   welcomeView.classList.remove('hidden');
   const savedWorkspace = await whimAPI.getSetting('workspace_root');
@@ -5822,7 +3721,7 @@ async function showWelcomeView(): Promise<void> {
   welcomeModelSelected = false;
 
   // Reset step states
-  welcomeWorkspaceHint.textContent = savedWorkspace || 'A folder where your spaces, skills, and agent data will live.';
+  welcomeWorkspaceHint.textContent = savedWorkspace || 'A folder where your spaces, skills and workers’ files will live.';
   welcomeWorkspaceHint.title = savedWorkspace || '';
   welcomeWorkspaceBtn.textContent = savedWorkspace ? 'Change…' : 'Choose folder…';
   welcomeWorkspaceCheck.classList.toggle('hidden', !savedWorkspace);
@@ -5833,7 +3732,7 @@ async function showWelcomeView(): Promise<void> {
   welcomeStepModel.classList.remove('done');
   welcomeModelHint.textContent = WELCOME_MODEL_HINT;
   welcomeModelHint.style.color = '';
-  welcomeModelSelect.innerHTML = '<option value="">Waiting for sign-in…</option>';
+  showOnlyModelOption('Waiting for sign-in…');
   updateWelcomeStartBtn();
 
   // Copilot runs inside whim, so the only setup it needs is a GitHub account.
@@ -5856,14 +3755,14 @@ function onWelcomeAuthState(state: CopilotAuthState): void {
   welcomeSignInCheck.classList.toggle('hidden', !state.signedIn);
   welcomeStepSignIn.classList.toggle('done', state.signedIn);
   if (state.signedIn && !wasSignedIn) {
-    welcomeModelSelect.innerHTML = '<option value="">Loading models…</option>';
+    showOnlyModelOption('Loading models…');
     void loadWelcomeModels();
   } else if (!state.signedIn) {
     welcomeModelLoadToken++;
     welcomeModelSelected = false;
     welcomeModelCheck.classList.add('hidden');
     welcomeStepModel.classList.remove('done');
-    welcomeModelSelect.innerHTML = '<option value="">Waiting for sign-in…</option>';
+    showOnlyModelOption('Waiting for sign-in…');
   }
   updateWelcomeStartBtn();
 }
@@ -5871,44 +3770,43 @@ function onWelcomeAuthState(state: CopilotAuthState): void {
 /** Generation counter so a stale retry chain can't clobber a newer load. */
 let welcomeModelLoadToken = 0;
 
+/** Fill the model list with a single line that says what is going on. */
+function showOnlyModelOption(text: string): void {
+  welcomeModelSelect.replaceChildren(new Option(text, ''));
+}
+
 async function loadWelcomeModels(retries = 5, token = ++welcomeModelLoadToken): Promise<void> {
-  if (token !== welcomeModelLoadToken) return;
-  const { models, error } = await whimAPI.listModelsDetailed();
+  const [{ models, error }, saved] = await Promise.all([
+    whimAPI.listModelsDetailed().catch(() => ({ models: [], error: undefined })),
+    whimAPI.getSetting('model').catch(() => null),
+  ]);
   if (token !== welcomeModelLoadToken) return;
 
-  if (models.length === 0 && retries > 0) {
-    welcomeModelSelect.innerHTML = '<option value="">Loading models…</option>';
-    setTimeout(() => void loadWelcomeModels(retries - 1, token), 2000);
-    return;
-  }
-  welcomeModelSelect.innerHTML = '';
   if (models.length === 0) {
     welcomeModelSelected = false;
     updateWelcomeStartBtn();
-    // Surface *why* rather than a dead-end "No models available" — usually an
+    if (retries > 0) {
+      showOnlyModelOption('Loading models…');
+      setTimeout(() => {
+        if (token === welcomeModelLoadToken) void loadWelcomeModels(retries - 1, token);
+      }, 2000);
+      return;
+    }
+    // Say *why* rather than a dead-end "No models available" — usually an
     // account without Copilot access or a runtime that failed to start.
-    welcomeModelSelect.innerHTML = '<option value="">No models available</option>';
-    welcomeModelHint.textContent = error
-      ? `Couldn't load models: ${error}`
-      : "Couldn't load models. Check that this GitHub account has Copilot access.";
+    console.error('[welcome] no models', error);
+    showOnlyModelOption('No models available');
+    welcomeModelHint.textContent = describeError(error, {
+      fallback: "whim couldn't load any models. Check that this GitHub account has Copilot, then restart whim.",
+    });
     welcomeModelHint.style.color = 'var(--color-warning-text)';
     return;
   }
   welcomeModelHint.textContent = WELCOME_MODEL_HINT;
   welcomeModelHint.style.color = '';
-  const saved = await whimAPI.getSetting('model');
-  for (const m of models) {
-    const opt = document.createElement('option');
-    opt.value = m.id;
-    opt.textContent = m.name || m.id;
-    welcomeModelSelect.appendChild(opt);
-  }
-  if (saved && models.some(m => m.id === saved)) {
-    welcomeModelSelect.value = saved;
-  } else {
-    welcomeModelSelect.value = models[0].id;
-  }
-  welcomeModelSelected = !!welcomeModelSelect.value;
+  welcomeModelSelect.replaceChildren(...models.map(({ id, name }) => new Option(name || id, id)));
+  welcomeModelSelect.value = models.some(({ id }) => id === saved) ? saved : models[0].id;
+  welcomeModelSelected = true;
   welcomeModelCheck.classList.remove('hidden');
   welcomeStepModel.classList.add('done');
   updateWelcomeStartBtn();
@@ -5920,17 +3818,18 @@ function hideWelcomeView(): void {
   descInput.focus();
 }
 
-welcomeWorkspaceBtn.addEventListener('click', async () => {
-  const result = await whimAPI.selectWorkspace();
-  if (result.selected && result.path) {
+welcomeWorkspaceBtn.addEventListener('click', () => {
+  attempt("whim couldn't open that folder. Choose another one.", async () => {
+    const { selected, path } = await whimAPI.selectWorkspace();
+    if (!selected || !path) return;
     welcomeWorkspaceSelected = true;
-    welcomeWorkspaceHint.textContent = result.path;
-    welcomeWorkspaceHint.title = result.path;
+    welcomeWorkspaceHint.textContent = path;
+    welcomeWorkspaceHint.title = path;
     welcomeWorkspaceBtn.textContent = 'Change…';
     welcomeWorkspaceCheck.classList.remove('hidden');
     welcomeStepWorkspace.classList.add('done');
     updateWelcomeStartBtn();
-  }
+  });
 });
 
 welcomeModelSelect.addEventListener('change', () => {
@@ -5946,75 +3845,79 @@ welcomeModelSelect.addEventListener('change', () => {
   updateWelcomeStartBtn();
 });
 
-welcomeStartBtn.addEventListener('click', async () => {
+welcomeStartBtn.addEventListener('click', () => {
   if (!welcomeWorkspaceSelected || !welcomeSignedIn || !welcomeModelSelected) return;
-
-  // Save model selection
-  const model = welcomeModelSelect.value;
-  if (model) {
-    void whimAPI.setSetting('model', model).catch(() => {});
-  }
-
-  hideWelcomeView();
-  void refreshVisibleCollections();
-  void loadSkills();
-  refreshGitSync();
-  void maybeShowFirstRunHelp();
+  attempt("whim couldn't save that model. Try again.", async () => {
+    await whimAPI.setSetting('model', welcomeModelSelect.value);
+    hideWelcomeView();
+    void refreshVisibleCollections();
+    void loadSkillsSnapshot(whimAPI);
+    void refreshGitSync();
+    await maybeShowFirstRunHelp();
+  });
 });
 
 // ── Help / shortcuts overlay (first-run coach + on-demand) ──
-const helpOverlay = document.getElementById('help-overlay') as HTMLDivElement | null;
-const helpBtn = document.getElementById('help-btn') as HTMLButtonElement | null;
-const helpCloseBtn = document.getElementById('help-close') as HTMLButtonElement | null;
-const helpGotItBtn = document.getElementById('help-got-it') as HTMLButtonElement | null;
-const helpReplayTourBtn = document.getElementById('help-replay-tour') as HTMLButtonElement | null;
-const helpDismissBackdrop = helpOverlay?.querySelector('[data-help-dismiss]') as HTMLElement | null;
+const helpOverlay = element('help-overlay');
+const helpGotItBtn = element<HTMLButtonElement>('help-got-it');
+const helpReplayTourBtn = element<HTMLButtonElement>('help-replay-tour');
+let leaveHelp: (() => void) | null = null;
 
 function isHelpOpen(): boolean {
-  return !!helpOverlay && !helpOverlay.classList.contains('hidden');
+  return leaveHelp !== null;
 }
 
 function openHelp(): void {
-  if (!helpOverlay) return;
+  if (isHelpOpen()) return;
   syncToggleHotkeyLabels();
+  const focused = document.activeElement as HTMLElement | null;
+  // Keep the keyboard inside the dialog. Messages stay readable beside it.
+  const behind = [...document.body.children, ...appEl.children]
+    .filter((part): part is HTMLElement => part instanceof HTMLElement && !part.inert
+      && part !== appEl && part !== helpOverlay && part.id !== 'status-bar');
+  for (const part of behind) part.inert = true;
+  leaveHelp = () => {
+    leaveHelp = null;
+    for (const part of behind) part.inert = false;
+    if (focused?.isConnected && focused !== document.body) focused.focus();
+    else descInput.focus();
+  };
   helpOverlay.classList.remove('hidden');
-  helpGotItBtn?.focus();
+  helpGotItBtn.focus();
 }
 
 function closeHelp(): void {
-  if (!helpOverlay) return;
   helpOverlay.classList.add('hidden');
-  void whimAPI.setSetting('onboarding_tips_seen', '1');
-  descInput?.focus();
+  leaveHelp?.();
+  void whimAPI.setSetting('onboarding_tips_seen', '1').catch(() => {});
 }
 
-helpBtn?.addEventListener('click', openHelp);
-helpReplayTourBtn?.addEventListener('click', () => {
-  if (!helpOverlay) return;
-  helpOverlay.classList.add('hidden');
-  void whimAPI.setSetting('onboarding_tips_seen', '1');
+element('help-btn').addEventListener('click', openHelp);
+for (const button of [element('help-close'), helpGotItBtn, helpOverlay.querySelector<HTMLElement>('[data-help-dismiss]')!]) {
+  button.addEventListener('click', closeHelp);
+}
+// The tour teaches how to hide and show the pane, which only the pane can do.
+if (!isMainWindow || isWebRemote()) helpReplayTourBtn.remove();
+helpReplayTourBtn.addEventListener('click', () => {
+  closeHelp();
   void showTourView(welcomeView.classList.contains('hidden') ? 'main' : 'welcome');
 });
-helpCloseBtn?.addEventListener('click', closeHelp);
-helpGotItBtn?.addEventListener('click', closeHelp);
-helpDismissBackdrop?.addEventListener('click', closeHelp);
 
 // `?` opens help (unless typing); Esc closes it before other Esc handlers run.
 document.addEventListener('keydown', (e) => {
-  if (isHelpOpen() && e.key === 'Escape') {
-    e.preventDefault();
+  if (isHelpOpen()) {
     e.stopPropagation();
-    closeHelp();
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeHelp();
+    }
     return;
   }
-  if (e.key === '?' && !isHelpOpen() && !tourActive) {
-    const t = e.target as HTMLElement | null;
-    const editable = !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
-    if (!editable) {
-      e.preventDefault();
-      openHelp();
-    }
-  }
+  if (e.key !== '?' || tourActive || document.querySelector('dialog[open]')) return;
+  const target = e.target as HTMLElement | null;
+  if (target?.isContentEditable || target?.matches('input, textarea, select')) return;
+  e.preventDefault();
+  openHelp();
 }, true);
 
 // Show the coach once, right after a brand-new user finishes setup.
@@ -6023,454 +3926,220 @@ async function maybeShowFirstRunHelp(): Promise<void> {
   if (!seen) openHelp();
 }
 
-// ── Init ────────────────────────────────────────────────
-// Check if workspace is set — show welcome or main view
-
-/**
- * Mount the React tree for the four main lists, the agent summary card,
- * and the focus banner. Action callbacks delegate to the legacy window.*
- * globals defined elsewhere in this file. The mount is gated on
- * !isCanvasMode && !isSettingsMode because canvas/settings windows reuse
- * the same renderer bundle but render entirely different UIs.
- */
-function mountReactLists(): void {
-  if (isCanvasMode || isSettingsMode) return;
-  const spaceListHost = document.getElementById('space-list') as HTMLElement | null;
-  const agentSummaryHost = document.getElementById('agent-summary') as HTMLElement | null;
-  const focusBannerHost = document.getElementById('focus-banner') as HTMLElement | null;
-  if (!spaceListHost || !agentSummaryHost || !focusBannerHost) return;
-
-  // Clear any pre-existing legacy children so React's createRoot starts clean.
-  spaceListHost.innerHTML = '';
-  agentSummaryHost.innerHTML = '';
-  focusBannerHost.innerHTML = '';
-
-  mountLists({
-    spaceListHost,
-    agentSummaryHost,
-    focusBannerHost,
-    mainList: {
-      spacesActions: {
-        onVisibleSpacesChange: (visible) => {
-          const selectedId = displayedSpaces[selectedIndex]?.id;
-          spaceRowsOwnedByReact = true;
-          displayedSpaces = visible;
-          selectedIndex = selectedId ? visible.findIndex(space => space.id === selectedId) : -1;
-          spaceStore.setSelectedIndex(selectedIndex);
-        },
-        onSpaceClick: (id) => (window as any).openCanvas?.(id, true),
-        onToggleStatus: (id) => (window as any).toggleStatus?.(id),
-        onDelete: (id) => (window as any).deleteSpace?.(id),
-        onFocus: (id) => (window as any).setFocus?.(id),
-        onOpenArtifact: (spaceId, artifactId) => {
-          void openCanvasArtifactAndReconcile(whimAPI, spaceId, artifactId);
-        },
-        onAgentClick: (agentId, selectedText, status, source, spaceId) =>
-          (window as any).openAgentChat?.(agentId, selectedText, status, source, spaceId),
-      },
-      agentsActions: {
-        onAgentClick: async (agent) => {
-          if (agent.source === 'cca') {
-            try {
-              const apiStatus = await whimAPI.getCloudJobStatus(agent.agentId);
-              const url = (apiStatus as any)?.url || 'https://github.com';
-              whimAPI.openExternal(url);
-            } catch { /* ignore */ }
-            return;
-          }
-          (window as any).openAgentChat?.(agent.agentId, agent.selectedText, agent.status, agent.source, agent.spaceId);
-        },
-        onApprove: (agentId, requestId) => {
-          whimAPI.approveAgent(agentId, requestId, true);
-          agentApprovals.delete(agentId);
-          agentStore.clearApproval(agentId);
-          updateWorkersBadge();
-        },
-        onDeny: (agentId, requestId) => {
-          whimAPI.approveAgent(agentId, requestId, false);
-          agentApprovals.delete(agentId);
-          agentStore.clearApproval(agentId);
-          updateWorkersBadge();
-        },
-        onDelete: async (agentId) => {
-          await whimAPI.deleteAgentSession(agentId);
-          renderAgentsList();
-        },
-        onCanvas: (spaceId) => (window as any).openCanvas?.(spaceId, true),
-        onToggleYolo: (agentId, currentlyEnabled) => {
-          whimAPI.setAgentYolo(agentId, !currentlyEnabled);
-        },
-        onToggleSandbox: async (agentId) => {
-          await whimAPI.disableSandbox(agentId);
-          renderAgentsList();
-        },
-        onResolveSandboxBlock: (agentId, requestId, decision) => {
-          whimAPI.resolveSandboxBlock(agentId, requestId, decision);
-        },
-        onEditSandboxConfig: (personaHandle) => {
-          whimAPI.openPersonaSandboxEditor(personaHandle);
-        },
-        onToggleRemote: async (agentId, current, agent) => {
-          if (current?.enabled) {
-            if (current.url) {
-              (window as any).openAgentChat?.(agentId, agent.selectedText, agent.status, agent.source, agent.spaceId);
-            } else {
-              await whimAPI.disableRemote(agentId);
-            }
-          } else {
-            await whimAPI.enableRemote(agentId);
-          }
-        },
-      },
-      skillsActions: {
-        onSkillClick: (id) => { void openSkillEditor(id); },
-        onRunNow: (id) => (window as any).runSkillNow?.(id),
-        onSchedule: (id) => (window as any).openSchedulePicker?.(id),
-        onOpenResult: (spaceId: string) => {
-          void openInvokedSkillCanvas({ id: spaceId, description: spaces.find(space => space.id === spaceId)?.description })
-            .catch(error => showStatus(`Failed: ${error instanceof Error ? error.message : String(error)}`, true));
-        },
-        onCreateSpace: (id) => (window as any).createSpaceFromSkill?.(id),
-        onOpenFolder: (id) => (window as any).openSkillFolder?.(id),
-        onDelete: (id) => (window as any).deleteSkill?.(id),
-      },
-      historyActions: {
-        onCardClick: (id) => (window as any).openCanvas?.(id, true),
-        onUnarchive: (id) => (window as any).unarchiveIntent?.(id),
-      },
-    },
-    focusBanner: {
-      onComplete: async (id) => {
-        await whimAPI.update(id, { status: 'done' });
-        clearFocus();
-        await loadSpaces();
-      },
-      onClear: clearFocus,
-    },
-  });
-}
-
-// Store subscriptions keep imperative action/keyboard consumers current even
-// when a payload or bridge refresh (rather than a legacy load call) changed it.
-let mirroredSpaces = spaceStore.getState().spaces;
-let spacesHydrated = spaceStore.getState().hydrated;
-let mirroredAgents = agentStore.getState().agents;
-let mirroredSessions = agentStore.getState().activeSessionSpaces;
-spaceStore.subscribe(() => {
-  const snapshot = spaceStore.getState();
-  focusedSpaceId = snapshot.focusedSpaceId;
-  if (mirroredSpaces === snapshot.spaces && spacesHydrated === snapshot.hydrated) return;
-  mirroredSpaces = snapshot.spaces;
-  spacesHydrated = snapshot.hydrated;
-  spaces = [...snapshot.spaces];
-  searchResults = snapshot.searchResults;
-  countEl.textContent = String(snapshot.page?.counts.open ?? spaces.filter(space => space.status !== 'done').length);
-  if (currentFilter === 'open') {
-    const selectedId = displayedSpaces[selectedIndex]?.id;
-    displayedSpaces = snapshot.searchResults ?? spaces.filter(space => space.status !== 'done');
-    selectedIndex = selectedId ? displayedSpaces.findIndex(space => space.id === selectedId) : -1;
-    updateSelection();
-  }
-  if (snapshot.hydrated) updateFocusBanner();
-});
-agentStore.subscribe(() => {
-  const snapshot = agentStore.getState();
-  if (mirroredSessions !== snapshot.activeSessionSpaces) {
-    mirroredSessions = snapshot.activeSessionSpaces;
-    activeSessionSpaces = new Set(snapshot.activeSessionSpaces);
-  }
-  if (mirroredAgents !== snapshot.agents) {
-    mirroredAgents = snapshot.agents;
-    const visibleIds = new Set(snapshot.agents.map(agent => agent.agentId));
-    for (const [id, unsubscribe] of agentChatUnsubs) {
-      if (!visibleIds.has(id)) {
-        unsubscribe();
-        agentChatUnsubs.delete(id);
-        agentSteps.delete(id);
-      }
-    }
-    agentsBySpace = agentStore.getAgentsBySpace();
-    const selectedId = currentFilter === 'agents' ? renderedAgents[selectedIndex]?.agentId : undefined;
-    const query = searchMode ? activeSearchQuery.toLowerCase() : '';
-    renderedAgents = snapshot.agents.filter(agent => snapshot.page || !query
-      || agent.selectedText.toLowerCase().includes(query) || agent.summary.toLowerCase().includes(query));
-    if (currentFilter === 'agents') {
-      selectedIndex = selectedId ? renderedAgents.findIndex(agent => agent.agentId === selectedId) : -1;
-      updateAgentSelection();
-      if (!document.hidden && !isCanvasMode && !isSettingsMode) {
-        for (const agent of snapshot.agents) {
-          if (agent.status === 'running' || agent.status === 'waiting-approval') subscribeAgentChat(agent.agentId);
-        }
-      }
-    }
-  }
-  agentApprovals.clear();
-  for (const [id, approval] of snapshot.approvals) agentApprovals.set(id, approval);
-  agentYoloState.clear();
-  for (const [id, enabled] of snapshot.yoloMode) agentYoloState.set(id, enabled);
-  updateWorkersBadge();
-});
-skillStore.subscribe(() => { cachedSkills = [...skillStore.getState().skills]; });
-personaStore.subscribe(() => {
-  const snapshot = personaStore.getState();
-  personas = [...snapshot.personas];
-  if (snapshot.hydrated && !isCanvasMode && !isSettingsMode) {
-    // Preserve main-window @agent initialization, but never persist an empty
-    // fallback after a failed or deferred persona read.
-    ensureDefaultAgent();
-    personaStore.setPersonas(personas);
-  }
-});
-
+// ── Start ───────────────────────────────────────────────
 installIpcBridge(whimAPI, {
-  isListVisible: () => !isCanvasMode && !isSettingsMode && !document.hidden
+  isListVisible: () => isMainWindow && !document.hidden
     && !tourActive
     && (windowVisualState === 'visible' || windowVisualState === 'sliding-in'),
 });
+void loadThemeSetting();
 
-const bootWorkspaceGeneration = getWorkspaceGeneration();
-mountReactLists();
-finishShellTiming();
-const finishCaptureTiming = startTiming('startup.capture');
-whimAPI.getSetting('workspace_root').then(async ws => {
-  if (bootWorkspaceGeneration !== getWorkspaceGeneration()) {
-    mountReactLists();
-    return;
-  }
-  const setupRequired = !ws;
-  updateWorkspaceDisplay(ws);
-  if (setupRequired && !isCanvasMode && !isSettingsMode) {
-    // Brand-new install: teach the hotkey and the tray icon *before* the setup
-    // form, so the user can never lose the window without knowing how to get
-    // it back. Returning users (tour already done) go straight to setup.
-    const quickStartDone = await whimAPI.getSetting('quick_start_completed');
-    if (bootWorkspaceGeneration !== getWorkspaceGeneration()) {
-      mountReactLists();
-      return;
-    }
-    if (quickStartDone) {
-      showWelcomeView();
-    } else {
-      void showTourView('welcome');
-    }
-    // Still mount React so the lists are ready when a workspace is selected;
-    // they render empty states while no workspace is configured.
-    mountReactLists();
-  } else if (!isSettingsMode && !isCanvasMode) {
-    const readiness = await waitForCaptureStorage(whimAPI, () => bootWorkspaceGeneration === getWorkspaceGeneration());
-    if (readiness === 'superseded') {
-      finishCaptureTiming(false);
-      return;
-    }
-    finishCaptureTiming();
-    // Capture is usable before collection hydration and optional services.
-    await loadSpacesSnapshot(whimAPI);
-    refreshGitSync();
-    void loadCanvasArtifactsSnapshot(whimAPI);
-  }
-}).catch((err) => {
-  // Last line of defence. Everything above is now individually guarded, but
-  // an unguarded call added to this block later would otherwise reproduce the
-  // exact failure this catch exists to end: a page that renders nothing and
-  // says nothing. Mounting is idempotent, so recovering here is safe.
-  finishCaptureTiming(false);
-  if (bootWorkspaceGeneration !== getWorkspaceGeneration()) return;
-  console.error('[boot] startup failed', err);
-  showStatus("Couldn't open your workspace. Your text is still here; please try again shortly.", true);
-});
+if (isMainWindow) startMainWindow();
+if (isCanvasMode) startCanvasWindow();
+if (isSettingsMode) startSettingsWindow();
 
-// Load personas in the main window so the @-mention dropdown on the Workers
-// tab has data.  (Settings popout has its own loadPersonas() call.)
-if (!isCanvasMode && !isSettingsMode) {
-  void loadPersonasSnapshot(whimAPI);
+function startMainWindow(): void {
+  refreshCaptureBox();
+  for (const tab of tabs) tab.tabIndex = tab.dataset.filter === currentTab() ? 0 : -1;
+  mountLists({
+    spaceListHost: listEl,
+    agentSummaryHost: agentSummaryEl,
+    focusBannerHost: element('focus-banner'),
+    lists: {
+      spaces: {
+        onOpen: openSpace,
+        onToggleDone: toggleDone,
+        onDelete: deleteSpace,
+        onFocus: (id) => setFocus(spaceStore.getState().focusedSpaceId === id ? null : id),
+        onSetDue: setDue,
+        onOpenReport: openReport,
+        onOpenWorker: openWorker,
+      },
+      workers: {
+        onOpen: openWorker,
+        onNew: () => void openAgentChat(),
+        onApprove: approveWorker,
+        onDelete: deleteWorker,
+        onOpenCanvas: openWorkerCanvas,
+        onToggleYolo: (id, enabled) => attempt("whim couldn't change that. Try again.", async () =>
+          unlessFailed(await whimAPI.setAgentYolo(id, enabled), "whim couldn't change that. Try again.")),
+        onDisableSandbox: (id) => attempt("whim couldn't turn off the sandbox. Try again.", async () => {
+          unlessFailed(await whimAPI.disableSandbox(id), "whim couldn't turn off the sandbox. Try again.");
+          await loadAgentsSnapshot(whimAPI, { invalidate: true });
+        }),
+        onToggleRemote: toggleWorkerRemote,
+        onResolveSandboxBlock: (id, requestId, decision) => attempt("whim couldn't send your answer. Try again.", async () => {
+          unlessFailed(await whimAPI.resolveSandboxBlock(id, requestId, decision), "whim couldn't send your answer. Try again.");
+          agentStore.removePrompt(id, requestId);
+        }),
+        onEditSandbox: handle => whimAPI.openPersonaSandboxEditor(handle),
+      },
+      skills: {
+        onOpen: openSkill,
+        onNew: createNewSkill,
+        onRun: runSkillNow,
+        onSchedule: openSchedulePicker,
+        onOpenResult: (spaceId) => openSpace(spaceId, true),
+        onCreateSpace: (skillId) => attempt("whim couldn't make that space. Try again.", () => runSkill({ skillId, run: false, source: 'skill-card' })),
+        onOpenFolder: (skillId) => attempt("whim couldn't open that folder.", () => whimAPI.openSkillFolder(skillId)),
+        onDelete: deleteSkill,
+      },
+      activity: { onOpen: openSpace, onRestore: restoreToSpaces },
+    },
+    focusBanner: { onOpen: openSpace, onDone: toggleDone, onClear: () => setFocus(null) },
+  });
+  descInput.focus();
+  finishShellTiming();
+  void openWorkspace();
+
+  void whimAPI.getPinned().then(showPinned, () => {});
+  void whimAPI.getAppRemoteStatus().then(showAppRemote, () => {});
+
+  // A canvas can have changed titles, dates and workers.
+  whimAPI.onCanvasWindowClosed(() => void refreshSpaceActivity(whimAPI));
 }
 
-// Refresh the space list when the canvas popout window is closed
-whimAPI.onCanvasWindowClosed(() => {
-  if (!isCanvasMode && !isSettingsMode) void loadSpaces();
-});
+/** Get ready to capture first, then load what there is. */
+async function openWorkspace(): Promise<void> {
+  const generation = getWorkspaceGeneration();
+  const isCurrent = (): boolean => generation === getWorkspaceGeneration();
+  const finishCaptureTiming = startTiming('startup.capture');
+  try {
+    const path = await whimAPI.getSetting('workspace_root');
+    if (!isCurrent()) return;
+    updateWorkspaceDisplay(path);
+    if (!path) {
+      // Brand-new install: teach the hotkey and the tray icon *before* the setup
+      // form, so the user can never lose the window without knowing how to get
+      // it back. Returning users (tour already done) go straight to setup.
+      const quickStartDone = await whimAPI.getSetting('quick_start_completed');
+      if (isCurrent()) void (quickStartDone ? showWelcomeView() : showTourView('welcome'));
+      return;
+    }
+    const readiness = await waitForCaptureStorage(whimAPI, isCurrent);
+    finishCaptureTiming(readiness === 'ready');
+    if (readiness !== 'ready') return;
+    // Capture is usable before collection hydration and optional services.
+    await Promise.all([
+      loadSpacesSnapshot(whimAPI), loadSkillsSnapshot(whimAPI), loadPersonasSnapshot(whimAPI), loadPromptsSnapshot(whimAPI),
+      loadFocus(whimAPI, isCurrent).catch(error => console.error('[focus] could not load the focused space', error)),
+      refreshGitSync(),
+    ]);
+  } catch (error) {
+    // Never leave a page that renders nothing and says nothing.
+    finishCaptureTiming(false);
+    if (!isCurrent()) return;
+    console.error('[boot] startup failed', error);
+    showStatus(describeError(error, {
+      fallback: "whim couldn't open your workspace. Your text is still here; try again shortly.",
+    }), true);
+  }
+}
 
 // Listen for theme changes broadcast from other windows
-if (!isCanvasMode && !isSettingsMode) {
-  whimAPI.onCanvasThemeChanged((theme: string) => {
-    const choice = normalizeChoice(theme);
-    applyTheme(choice);
-  });
-}
+whimAPI.onCanvasThemeChanged((theme) => {
+  const choice = normalizeChoice(theme);
+  applyTheme(choice);
+  settingsController?.syncThemeControl(choice);
+});
+// The editor has its own colours, also when the system switches by itself.
+new MutationObserver(() => { if (documents.current()) setCanvasTheme(getResolvedTheme()); })
+  .observe(document.body, { attributes: true, attributeFilter: ['class'] });
 
 // Reload all data when workspace changes (select or clear)
-whimAPI.onWorkspaceChanged((path: string | null) => {
-  renderGeneration += 1;
-  if (searchTimeout) clearTimeout(searchTimeout);
-  unsubscribeAllAgentChats();
-  agentSteps.clear();
-  agentApprovals.clear();
-  agentYoloState.clear();
-  agentRemoteState.clear();
-  processingSpaces.clear();
-  if (searchMode) {
-    descInput.classList.remove('search-mode');
-    descInput.value = '';
-    descInput.style.height = 'auto';
-    descInput.placeholder = getPlaceholderForFilter(currentFilter);
-    inputHints.classList.remove('hidden');
-  }
-  searchResults = null;
-  searchMode = false;
-  activeSearchQuery = '';
-  selectedIndex = -1;
-  if (isCanvasMode || isSettingsMode) {
-    // In canvas/settings window, close it — the workspace changed underneath
+whimAPI.onWorkspaceChanged((path) => {
+  if (!isMainWindow) {
+    // The workspace changed underneath this window's document or settings.
     window.close();
     return;
   }
+  for (const stop of workerEvents.values()) stop();
+  workerEvents.clear();
+  clearTimeout(searchTimer);
+  // The lists have left search already, so the box still holds what was searched for.
+  if (descInput.classList.contains('search-mode')) setCaptureText(setAsideDraft);
+  setAsideDraft = '';
   updateWorkspaceDisplay(path);
+  updateGitSyncBar(null);
+  // What is open belongs to the workspace that was just left.
+  if (isChatOpen()) closeAgentChat();
   if (path) {
-    void loadFocusState();
-    refreshGitSync();
+    const generation = getWorkspaceGeneration();
+    void loadFocus(whimAPI, () => generation === getWorkspaceGeneration())
+      .catch(error => console.error('[focus] could not load the focused space', error));
+    void refreshGitSync();
   } else {
-    // Workspace cleared — show welcome view
-    spaces = [];
-    cachedSkills = [];
-    render();
-    showWelcomeView();
-    gitSyncAvailable = false;
-    syncGitBarVisibility();
-    gitSyncInitialized = false;
+    void showWelcomeView();
   }
 });
 
 // ── Canvas popout window mode ───────────────────────────
-if (isCanvasMode) {
+function startCanvasWindow(): void {
   // Hide everything except canvas view
   mainView.classList.add('hidden');
+  updateCanvasControls();
   revealCanvasView();
   document.body.classList.add('canvas-window');
 
   // ── Always-on-top toggle ────────────────────────────────
-  async function toggleCanvasOnTop(): Promise<void> {
-    closeCanvasMenu();
-    const current = await whimAPI.getCanvasAlwaysOnTop();
-    const next = !current;
-    whimAPI.setCanvasAlwaysOnTop(next);
-    canvasPinTopBtn.classList.toggle('active', next);
-    canvasPinLabel.textContent = next ? 'Unpin from Top' : 'Pin to Top';
-    canvasPinTopBtn.title = next ? 'Unpin from Top' : 'Pin to Top';
-  }
-
-  canvasPinTopBtn.addEventListener('click', toggleCanvasOnTop);
+  const showOnTop = (onTop: boolean): void => {
+    const label = onTop ? "Don't keep on top" : 'Keep on top';
+    canvasPinTopBtn.classList.toggle('active', onTop);
+    canvasPinTopBtn.title = label;
+    canvasPinTopBtn.setAttribute('aria-label', label);
+    canvasPinTopBtn.setAttribute('aria-pressed', String(onTop));
+  };
+  const toggleOnTop = (): void => {
+    const onTop = !canvasPinTopBtn.classList.contains('active');
+    whimAPI.setCanvasAlwaysOnTop(onTop);
+    showOnTop(onTop);
+  };
+  canvasPinTopBtn.addEventListener('click', toggleOnTop);
+  void whimAPI.getCanvasAlwaysOnTop().then(showOnTop, () => {});
 
   // Canvas keyboard shortcuts — use capture phase so the editor can't swallow them
   window.addEventListener('keydown', (e) => {
-    if (matchesHotkey(e, 'canvasPinToTop')) {
-      e.preventDefault();
-      e.stopPropagation();
-      toggleCanvasOnTop();
-      return;
-    }
-
-    if (matchesHotkey(e, 'canvasNewPage')) {
-      if (!canvasSpaceId) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const spaceId = canvasSpaceId;
-      const selected = getCanvasSelectedText().trim();
-
-      if (selected) {
-        // Derive page name from first few words of selection
-        const pageName = selected.split(/\s+/).slice(0, 5).join(' ');
-        whimAPI.createPage(spaceId, pageName).then(async (result) => {
-          if (result.error) return;
-          await whimAPI.writePage(spaceId, result.page, ensureMarkdownH1Title(selected, pageName).content);
-          replaceCanvasText(selected, `[${selected}](${result.page}.md)`);
-          whimAPI.openPageWindow({ kind: 'page', spaceId, page: result.page, title: pageName });
-        });
-      } else {
-        showCanvasInputDialog('New page name', (name) => {
-          whimAPI.createPage(spaceId, name).then(result => {
-            if (result.error) return;
-            appendCanvasLink(name, `${result.page}.md`);
-            whimAPI.openPageWindow({ kind: 'page', spaceId, page: result.page, title: name });
-          });
-        });
-      }
-    }
+    const run = matchesHotkey(e, 'canvasPinToTop') ? toggleOnTop : matchesHotkey(e, 'canvasNewPage') ? createPage : null;
+    if (!run || document.querySelector('dialog[open]')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.repeat) run();
   }, true);
 
-  // Sync initial state
-  whimAPI.getCanvasAlwaysOnTop().then(pinned => {
-    canvasPinTopBtn.classList.toggle('active', pinned);
-    canvasPinLabel.textContent = pinned ? 'Unpin from Top' : 'Pin to Top';
-    canvasPinTopBtn.title = pinned ? 'Unpin from Top' : 'Pin to Top';
-  });
-
-  // Apply the stored theme and follow live changes from the main window
-  whimAPI.getSetting('theme').then(v => applyTheme(normalizeChoice(v)));
-
-  whimAPI.onCanvasThemeChanged((theme: string) => {
-    applyTheme(normalizeChoice(theme));
-  });
   // Load a target handed over by the main process.
-  whimAPI.onLoadCanvasTarget(openCanvasTarget);
+  whimAPI.onLoadCanvasTarget(target => void openCanvasTarget(target));
 
   // Hide-on-close path: main intercepts the user's close click and asks
   // the renderer to flush unsaved edits before actually hiding. This keeps
-  // the renderer warm so the next canvas-window:open is instant. Reset
-  // the shell back to its post-pre-warm state (empty title, no dirty
-  // marker) so the next open paints cleanly.
-  whimAPI.onCanvasRequestHide(async () => {
-    try {
-      if (canvasSpaceId || canvasSkillId || canvasPageSpaceId || canvasFilePath) {
-        const saved = await saveAndUnmountCurrent();
-        if (!saved) return;
-      }
+  // the renderer warm so the next canvas-window:open is instant. Close the
+  // document, so the next open starts from an empty window.
+  whimAPI.onCanvasRequestHide(() => {
+    void documents.close().then(closed => {
+      if (!closed) return;
       canvasTitle.textContent = '';
-      canvasTitle.contentEditable = 'false';
-      canvasTitle.classList.remove('editing');
-      canvasTitleAI.classList.add('hidden');
-      canvasSaveStatus.textContent = '';
-      canvasDirty = false;
-      canvasSaveBtn.classList.add('hidden');
-      canvasSkillChips.classList.add('hidden');
-      canvasSkillPicker.classList.add('hidden');
-      closeCanvasMenu();
-      // Reset the beforeunload guard so the next session's unsaved edits
-      // (e.g. on app quit) still flush via the beforeunload listener.
-      canvasClosing = false;
+      showCanvasMessage('');
+      updateCanvasControls();
       whimAPI.canvasHideReady();
-    } catch (error) {
-      console.error('[canvas] failed to save before close:', error);
-      canvasSaveStatus.textContent = '✗ save failed';
-    }
+    });
   });
-
-  // Target metadata is supplied by onLoadCanvasTarget; a prewarmed popout
-  // must not hydrate the main window's collections.
 }
 
 // ── Settings popout window mode ─────────────────────────
-if (isSettingsMode) {
+function startSettingsWindow(): void {
   // Hide everything except settings overlay
   mainView.classList.add('hidden');
   document.body.classList.add('settings-window');
 
-  // Show the settings content as full page (not overlay)
   settingsOverlay.classList.remove('hidden');
 
-  // Apply the stored theme and follow live changes from the main window.
-  // (settings popout also runs loadThemeSetting() below, which sets the control.)
-  whimAPI.onCanvasThemeChanged((theme: string) => {
-    applyTheme(normalizeChoice(theme));
-  });
-
   const settings = loadSettingsControls();
-  void settings.catch(error => showStatus(errorText(error), true));
+  settings.catch(error => showStatus(
+    describeError(error, { fallback: "whim couldn't open Settings. Close this window and try again." }), true));
 
   // The window is hidden (not destroyed) on close, so without this its controls
   // would keep showing what was loaded the first time. Main sends it, with the
   // place to open, every time the window is shown.
   whimAPI.onSettingsRefresh(target => { void settings.then(controller => controller.refresh(target)).catch(() => {}); });
-
 }
 
 // ES modules and their static dependencies may finish after navigation events.
