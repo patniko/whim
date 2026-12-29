@@ -3047,6 +3047,8 @@ body.dark .workers-badge {
   animation: slideIn 0.2s ease;
   box-shadow: var(--card-shadow);
   backdrop-filter: var(--card-backdrop);
+  position: relative;
+  cursor: pointer;
 }
 
 @keyframes slideIn {
@@ -3057,6 +3059,10 @@ body.dark .workers-badge {
 .space-item:hover {
   background: var(--card-hover-bg);
   box-shadow: var(--card-hover-shadow);
+}
+
+.space-item.focused {
+  border-color: var(--color-accent-border);
 }
 
 .space-item.done .space-desc {
@@ -3104,7 +3110,8 @@ body.dark .workers-badge {
 
 .space-meta {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 3px 8px;
   margin-top: 4px;
   font-size: var(--fs-caption);
   color: rgba(0, 0, 0, 0.65);
@@ -3122,15 +3129,6 @@ body.dark .workers-badge {
 }
 
 /* ── Skill card styling ──────────────────────────────── */
-
-.skill-card {
-  position: relative;
-}
-
-.skill-card .space-meta {
-  flex-wrap: wrap;
-  row-gap: 3px;
-}
 
 .skill-emoji {
   display: inline-block;
@@ -3192,20 +3190,6 @@ body.dark .skill-schedule {
 
 body.dark .skill-next-run {
   background: rgba(167, 139, 250, 0.12);
-}
-
-/* Over the card's corner, so the text gets the full width while they are hidden. */
-.skill-actions {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  display: flex;
-  gap: 2px;
-  padding: 3px;
-  border-radius: 8px;
-  background: var(--surface);
-  box-shadow: 0 0 0 1px var(--surface-border);
-  transition: opacity var(--motion-base) ease;
 }
 
 /* ── Schedule picker overlay ─────────────────────────── */
@@ -5725,10 +5709,6 @@ body.dark .canvas-voice-waveform-bar:hover {
 }
 
 /* Make space items clickable */
-.space-item {
-  cursor: pointer;
-}
-
 /* ── Agent cards ──────────────────────────────────────── */
 .agent-card {
   background: var(--card-bg);
@@ -9087,12 +9067,26 @@ body.dark .profile-mark { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2); 
 .row-action--success[aria-pressed='true'] { background: var(--color-success-subtle); color: var(--color-success-text); }
 .row-action--info[aria-pressed='true'] { background: var(--color-info-subtle); color: var(--color-info-text); }
 
+/* Over the card's corner, so the text gets the full width while they are hidden. */
+.row-actions {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: calc(var(--btn-radius) + 3px);
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--surface-border);
+  transition: opacity var(--motion-base) ease;
+}
+
 @media (hover: hover) {
-  [data-row]:not(:hover, :focus-within) :is(.row-action:not([aria-pressed='true']), .skill-actions) { opacity: 0; }
+  [data-row]:not(:hover, :focus-within) :is(.row-action:not([aria-pressed='true']), .row-actions) { opacity: 0; }
 }
 @media (hover: none) {
-  .skill-card { flex-wrap: wrap; }
-  .skill-actions { position: static; padding: 0; background: none; box-shadow: none; }
+  .space-item { flex-wrap: wrap; }
+  .row-actions { position: static; padding: 0; background: none; box-shadow: none; }
 }
 .canvas-title-wrap:focus-within .canvas-title-folder { opacity: 1; visibility: visible; }
 

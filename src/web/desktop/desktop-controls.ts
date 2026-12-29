@@ -11,7 +11,7 @@ export const DESKTOP_CONTROLS: ReadonlyArray<readonly [selector: string, channel
   ['#canvas-open-folder', 'canvas:open-folder'],
   ['#canvas-pin-top', 'canvas-window:set-always-on-top'],
   ['.canvas-share-dropdown > :not(#canvas-copy-md)', 'canvas:share'],
-  ['.skill-actions [title="Open folder"]', 'skill:open-folder'],
+  ['.skill-card [title="Open folder"]', 'skill:open-folder'],
   ['.sandbox-block-btn-edit', 'settings-window:open'],
 ];
 

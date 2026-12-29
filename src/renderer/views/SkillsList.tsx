@@ -81,7 +81,7 @@ const SkillRow = React.memo(function SkillRow({ skill, actions }: { skill: Skill
           </button>
         ) : null}
       </div>
-      <div className="skill-actions">
+      <div className="row-actions">
         <RowButton icon={Play} label="Run now" onClick={() => actions.onRun(skill.id)} />
         <RowButton icon={AlarmClock} label={skill.schedule ? 'Edit schedule' : 'Create schedule'} onClick={() => actions.onSchedule(skill.id)} />
         <RowButton icon={Plus} label="New space for this skill" onClick={() => actions.onCreateSpace(skill.id)} />

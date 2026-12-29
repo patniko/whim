@@ -150,20 +150,22 @@ const SpaceRow = React.memo(function SpaceRow({
           </div>
         ) : null}
       </div>
-      {done ? null : (
-        <>
-          {space.due_at || space.due_at_utc ? null : (
-            <RowButton icon={Calendar} label="Set a due date" onClick={() => setEditingDue(true)} />
-          )}
-          <RowButton
-            icon={Target}
-            label={isFocused ? 'Stop focusing on this space' : 'Focus on this space'}
-            pressed={isFocused}
-            onClick={() => actions.onFocus(space.id)}
-          />
-        </>
-      )}
-      <RowButton icon={Trash2} tone="danger" label="Delete space" onClick={() => actions.onDelete(space.id)} />
+      <div className="row-actions">
+        {done ? null : (
+          <>
+            {space.due_at || space.due_at_utc ? null : (
+              <RowButton icon={Calendar} label="Set a due date" onClick={() => setEditingDue(true)} />
+            )}
+            <RowButton
+              icon={Target}
+              label={isFocused ? 'Stop focusing on this space' : 'Focus on this space'}
+              pressed={isFocused}
+              onClick={() => actions.onFocus(space.id)}
+            />
+          </>
+        )}
+        <RowButton icon={Trash2} tone="danger" label="Delete space" onClick={() => actions.onDelete(space.id)} />
+      </div>
     </div>
   );
 });
