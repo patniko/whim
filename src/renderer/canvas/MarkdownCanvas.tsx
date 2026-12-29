@@ -656,6 +656,7 @@ export const MarkdownCanvas = forwardRef<MarkdownCanvasHandle, MarkdownCanvasPro
                 onSandboxResolve={(agentId, requestId, decision) => {
                   void whimAPI.resolveSandboxBlock(agentId, requestId, decision);
                 }}
+                onOpenLink={url => void followLink(spaceId, url, notify)}
                 onReply={body => replyTo(activeThread, body)}
                 onResolve={() => changeThread(activeThread.id, thread => ({
                   ...thread, resolvedAt: thread.resolvedAt ? undefined : new Date().toISOString(),

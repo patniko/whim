@@ -5127,7 +5127,8 @@ button.md-comment-item > span { display: block; }
   cursor: pointer;
 }
 .md-unplaced-note { margin: 0; font-size: var(--fs-caption); color: var(--text-muted); }
-.md-comment-body { font-size: var(--fs-body); white-space: pre-wrap; word-break: break-word; }
+.md-comment-body { font-size: var(--fs-body); line-height: 1.45; word-break: break-word; }
+.md-comment-body p { white-space: pre-wrap; }
 .md-comment-meta { font-size: var(--fs-meta); margin-top: 3px; color: var(--text-muted); }
 .md-comment-input {
   width: 100%;

@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import Markdown, { defaultUrlTransform } from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { Bold, Italic, Strikethrough, Code, Link, MessageSquarePlus, MessageSquareOff, GitFork, FileOutput, Check, RotateCcw, Trash2, CornerDownLeft } from 'lucide-react';
 import type { SandboxDecision } from '../../../shared/chat-types';
 import type { CanvasAgentInteraction, CanvasThreadAgentStatus, CommentThread } from '../types';
@@ -462,6 +464,27 @@ export function UnplacedComments({ threads, onOpen }: {
   );
 }
 
+/** A comment. Agents answer in Markdown, and link to what they made. */
+function CommentBody({ body, onOpenLink }: { body: string; onOpenLink: (url: string) => void }) {
+  return (
+    <div className="md-comment-body chat-assistant-content">
+      <Markdown
+        remarkPlugins={[remarkGfm]}
+        urlTransform={url => url.startsWith('whim://') ? url : defaultUrlTransform(url)}
+        components={{
+          a: ({ href, children }) => href
+            ? <a href={href} onClick={event => { event.preventDefault(); onOpenLink(href); }}>{children}</a>
+            : <span>{children}</span>,
+          // Loading a picture would tell its server that the comment was read.
+          img: ({ alt }) => <span>{alt}</span>,
+        }}
+      >
+        {body}
+      </Markdown>
+    </div>
+  );
+}
+
 /** Thread popover: existing comments + reply box + resolve/delete. */
 export function CommentPopover({
   thread,
@@ -476,6 +499,7 @@ export function CommentPopover({
   onUserInputRespond,
   onElicitationRespond,
   onSandboxResolve,
+  onOpenLink,
   onReply,
   onResolve,
   onDelete,
@@ -494,6 +518,7 @@ export function CommentPopover({
   onUserInputRespond?: (requestId: string, answer: string, wasFreeform: boolean) => void;
   onElicitationRespond?: (requestId: string, action: 'accept' | 'decline' | 'cancel', content?: Record<string, unknown>) => void;
   onSandboxResolve?: (agentId: string, requestId: string, decision: SandboxDecision) => void;
+  onOpenLink: (url: string) => void;
   onReply: (body: string) => void;
   onResolve: () => void;
   onDelete: () => void;
@@ -530,7 +555,7 @@ export function CommentPopover({
         <div className="md-comment-list">
           {thread.comments.map((c, i) => (
             <div className="md-comment-item" key={i}>
-              <div className="md-comment-body">{c.body}</div>
+              <CommentBody body={c.body} onOpenLink={onOpenLink} />
               <div className="md-comment-meta">{formatTime(c.updatedAt)}</div>
             </div>
           ))}
