@@ -77,13 +77,10 @@ import {
   openArtifactWindow,
   reloadArtifactWindow,
   setArtifactWindowTitle,
-  getOpenArtifactWindows,
-  focusArtifactWindow,
   findArtifactWindowByInstance,
   closeArtifactWindow,
   closeAllArtifactWindows,
   onArtifactWindowClosed,
-  onArtifactWindowsChanged,
   resetArtifactWindowsForTests,
 } from './artifact-window';
 import { ARTIFACT_PARTITION } from './artifact-protocol';
@@ -129,7 +126,7 @@ describe('artifact window hardening', () => {
     expect(openExternal).not.toHaveBeenCalled();
   });
 
-  it('blocks navigation away from the artifact origin, and only opens links the user can see', () => {
+  it('stays on the report whatever is clicked, and sends web links to the browser', () => {
     openArtifactWindow({ ...KEY, focus: true });
     const win = createdWindows[0];
     const event = { preventDefault: vi.fn() };
@@ -138,9 +135,9 @@ describe('artifact window hardening', () => {
     expect(event.preventDefault).toHaveBeenCalled();
     expect(openExternal).toHaveBeenCalledWith('https://evil.example');
 
-    const sameOrigin = { preventDefault: vi.fn() };
-    win.__fireWc('will-navigate', sameOrigin, 'whim-artifact://space/space-1/open-questions/index.html');
-    expect(sameOrigin.preventDefault).not.toHaveBeenCalled();
+    const relativeLink = { preventDefault: vi.fn() };
+    win.__fireWc('will-navigate', relativeLink, 'whim-artifact://space/space-1/src/foo.ts');
+    expect(relativeLink.preventDefault).toHaveBeenCalled();
   });
 
   it('does not launch the browser from a window the user is not looking at', () => {
@@ -205,16 +202,6 @@ describe('artifact window lifecycle', () => {
     openArtifactWindow({ ...KEY, focus: false });
     expect(createdWindows[0].show).not.toHaveBeenCalled();
     expect(createdWindows[0].focus).not.toHaveBeenCalled();
-    // A silently created window is not in the tray list until it is shown.
-    expect(getOpenArtifactWindows()).toHaveLength(0);
-  });
-
-  it('shows and focuses by default, and appears in the tray list', () => {
-    openArtifactWindow({ ...KEY, title: 'Open questions' });
-    expect(createdWindows[0].show).toHaveBeenCalled();
-    expect(getOpenArtifactWindows()).toEqual([
-      { winId: 1, spaceId: 'space-1', artifactId: 'open-questions', title: 'Open questions' },
-    ]);
   });
 
   it('focuses an existing hidden window on reopen', () => {
@@ -235,7 +222,6 @@ describe('artifact window lifecycle', () => {
     openArtifactWindow({ ...KEY, title: 'Open questions' });
     setArtifactWindowTitle(KEY, 'Open questions — 7 found');
     expect(createdWindows[0].setTitle).toHaveBeenLastCalledWith('Open questions — 7 found');
-    expect(getOpenArtifactWindows()[0].title).toBe('Open questions — 7 found');
   });
 
   it('tracks the bound canvas instance', () => {
@@ -280,21 +266,7 @@ describe('artifact window lifecycle', () => {
 
     closeAllArtifactWindows();
 
-    expect(getOpenArtifactWindows()).toHaveLength(0);
     expect(createdWindows[0].close).toHaveBeenCalled();
     expect(createdWindows[1].close).toHaveBeenCalled();
-  });
-
-  it('emits change events for tray refreshes', () => {
-    const onChange = vi.fn();
-    onArtifactWindowsChanged(onChange);
-    openArtifactWindow(KEY);
-    expect(onChange).toHaveBeenCalled();
-  });
-
-  it('focuses by window id', () => {
-    const opened = openArtifactWindow({ ...KEY, focus: false });
-    focusArtifactWindow(opened.winId);
-    expect(createdWindows[0].focus).toHaveBeenCalled();
   });
 });
