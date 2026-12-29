@@ -9,9 +9,12 @@ import React from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react-dom/test-utils';
 import { createRoot, type Root } from 'react-dom/client';
-import { Editor, rootCtx, defaultValueCtx, editorViewCtx } from '@milkdown/kit/core';
+import { Editor, rootCtx, defaultValueCtx, editorViewCtx, parserCtx } from '@milkdown/kit/core';
 import { commonmark } from '@milkdown/kit/preset/commonmark';
 import { gfm } from '@milkdown/kit/preset/gfm';
+import { undoDepth } from '@milkdown/kit/prose/history';
+import type { Node as ProseNode } from '@milkdown/kit/prose/model';
+import { TextSelection } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import { $prose } from '@milkdown/kit/utils';
 import { typingEffectsPlugin, typingEffectsPluginKey } from './plugins/typing-effects-plugin';
@@ -130,6 +133,57 @@ describe('canvas editor — what it reports', () => {
     await act(async () => { editor.insert('four'); });
     expect(onEdit).toHaveBeenCalledOnce();
     expect(editor.getMarkdown()).toBe('# New title\n\n1. one\n1. three\n\nfour\n');
+  });
+
+  it('shows any outside change exactly, without moving the caret or adding to undo', async () => {
+    let seed = 3;
+    const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const words = ['Review', 'Send', 'the', 'plan', 'to', 'team', 'update', 'draft', 'budget', '100', '1000'];
+    const line = () => Array.from({ length: 1 + random(4) }, () => words[random(words.length)]).join(' ');
+    const layouts: Array<(lines: string[]) => string> = [
+      lines => lines.join('\n\n'),
+      lines => lines.map(l => `- ${l}`).join('\n'),
+      lines => lines.map(l => `- [ ] ${l}`).join('\n'),
+      lines => lines.map((l, i) => `${i % 2 ? '  - ' : '- '}${l}`).join('\n'),
+      lines => lines.map((l, i) => `${i + 1}. ${l}`).join('\n'),
+      lines => `| a | b |\n| - | - |\n${lines.map(l => `| ${l} | ${l.length} |`).join('\n')}`,
+      lines => lines.map(l => `## ${l}\n\n${l}`).join('\n\n'),
+      lines => lines.map(l => [l, `> ${l}`, `\`\`\`\n${l}\n\`\`\``, `- ${l}\n- ${l}`][l.length % 4]).join('\n\n'),
+    ];
+    const make = vi.spyOn(Editor, 'make');
+    const editor = await render('x', {});
+    const { ctx } = make.mock.results[0].value as Editor;
+    make.mockRestore();
+    const view = ctx.get(editorViewCtx);
+    // Headings get their ids from the editor, so a fresh document has none.
+    const content = (doc: ProseNode) => JSON.stringify(doc.toJSON()).replace(/"id":"[^"]*"/g, '');
+
+    for (let round = 0; round < 240; round++) {
+      const layout = layouts[round % layouts.length];
+      const title = round % 3 ? '# Title\n\n' : '';
+      const lines = ['CARET here', ...Array.from({ length: 1 + random(6) }, line)];
+      const changed = [...lines];
+      for (let edits = 0; edits <= random(3); edits++) {
+        const at = 1 + random(changed.length);
+        const op = random(3);
+        if (op === 0) changed.splice(at, 1);
+        else changed.splice(at, op - 1, line());
+      }
+      const after = `${title}${layout(changed)}\n`;
+      act(() => { editor.setMarkdown(`${title}${layout(lines)}\n`); });
+      let caret = -1;
+      view.state.doc.descendants((node, pos) => { if (caret < 0 && node.text?.startsWith('CARET')) caret = pos + 3; });
+      act(() => { view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, caret))); });
+      const undoable = undoDepth(view.state);
+
+      act(() => { editor.setMarkdown(after); });
+
+      expect(editor.getMarkdown()).toBe(after);
+      expect(content(view.state.doc)).toBe(content(ctx.get(parserCtx)(after)));
+      const { $from } = view.state.selection;
+      expect([$from.parent.textContent, $from.parentOffset]).toEqual(['CARET here', 3]);
+      expect(undoDepth(view.state)).toBe(undoable);
+    }
   });
 
   it('keeps applying and reporting edits even if host callbacks throw', async () => {
