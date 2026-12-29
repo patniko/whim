@@ -350,7 +350,7 @@ export function loadConfig(): AppConfig {
       // when the persisted config predates a newly-added SandboxPolicy field.
       config.sandboxDefaultPolicy = {
         ...DEFAULT_SANDBOX_POLICY,
-        ...(parsed.sandboxDefaultPolicy || {}),
+        ...parsed.sandboxDefaultPolicy,
       };
       // Auto-mark V2 migration done for existing installs (anyone past the
       // initial seed). The legacy cca/cloud rename migration ran in their
@@ -576,7 +576,7 @@ export function setConfigValue<K extends keyof AppConfig>(key: K, value: AppConf
 
 /** Returns effective hotkeys with user overrides merged on top of defaults. */
 export function getResolvedHotkeys(): HotkeyConfig {
-  return { ...DEFAULT_HOTKEYS, ...(config.hotkeys || {}) };
+  return { ...DEFAULT_HOTKEYS, ...config.hotkeys };
 }
 
 /**

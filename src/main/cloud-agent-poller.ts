@@ -233,7 +233,7 @@ export function stopAllCloudPollers(): void {
     clearTimeout(restoreRetryTimer);
     restoreRetryTimer = null;
   }
-  for (const id of [...activePollers.keys()]) stopCloudJobPoller(id);
+  for (const id of activePollers.keys()) stopCloudJobPoller(id);
 }
 
 /**
