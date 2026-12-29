@@ -56,6 +56,7 @@ export interface AppConfig {
   personasMigratedV2: boolean;      // true after legacy runLocation rename (cloud→cca) has run
   personasSandboxSeeded: boolean;   // true after @sandbox demo persona has been topped up once for existing installs
   personasArtifactSeeded: boolean;  // true after @artifact persona has been topped up once for existing installs
+  personasCloudKept: boolean;       // true after @cloud stopped hiding its finished runs, once for existing installs
   cliTools: CliToolDefinition[];
   mcpServers: CustomMcpServer[];   // user-added MCP servers
   sandboxDefaultPolicy: SandboxPolicy;  // default policy for sandboxed personas
@@ -207,7 +208,6 @@ Guidelines:
     model: '',
     runLocation: 'cloud',
     emoji: '☁️',
-    ephemeral: true,
   },
   {
     id: 'default-secret-agent',
@@ -272,6 +272,7 @@ const DEFAULT_CONFIG: AppConfig = {
   personasMigratedV2: false,
   personasSandboxSeeded: false,
   personasArtifactSeeded: false,
+  personasCloudKept: false,
   cliTools: [],
   mcpServers: [],
   sandboxDefaultPolicy: { ...DEFAULT_SANDBOX_POLICY },
@@ -386,6 +387,11 @@ export function loadConfig(): AppConfig {
         config.webRemoteBindSelections = migrateBindAddresses(parsed.webRemoteBindAddresses);
       }
       delete (config as unknown as Record<string, unknown>).webRemoteBindAddresses;
+      // @cloud came as an ephemeral agent, which made its finished work disappear.
+      if (!config.personasCloudKept && Array.isArray(config.personas)) {
+        config.personas = config.personas.map(({ ephemeral, ...persona }) => (
+          ephemeral && persona.id !== 'default-cloud' ? { ...persona, ephemeral } : persona));
+      }
       // "Off" was refused for every address but this computer's own, where
       // automatic already uses plain HTTP.
       if (config.webRemoteTlsMode !== 'custom') config.webRemoteTlsMode = 'auto';
@@ -399,6 +405,7 @@ export function loadConfig(): AppConfig {
     config = structuredClone(DEFAULT_CONFIG);
     setAsideUnreadableConfig();
   }
+  config.personasCloudKept = true;
   config.webRemotePort = normalizeWebRemotePort(config.webRemotePort);
   // Validate shape only. An interface that is currently down is *pending*, not
   // invalid — never rewrite the user's saved intent just because the network

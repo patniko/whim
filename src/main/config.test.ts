@@ -173,6 +173,16 @@ describe('config', () => {
       expect(config.exportDestinations[0].path).toBe(path.join(os.homedir(), 'Shared'));
       expect(config.webRemoteTlsMode).toBe('auto');
     });
+
+    it('stops @cloud from hiding what it finished, once', () => {
+      const agent = (id: string) => ({ id, handle: id, instructions: 'x', model: '', runLocation: 'cloud', ephemeral: true });
+      fs.writeFileSync(CONFIG_PATH, JSON.stringify({ personasSeeded: true, personas: [agent('default-cloud'), agent('mine')] }));
+      const ephemeral = () => loadConfig().personas.map(persona => !!persona.ephemeral);
+      expect(ephemeral()).toEqual([false, true]);
+      // From then on it is the user's choice.
+      setConfigValue('personas', getConfig().personas.map(persona => ({ ...persona, ephemeral: true })));
+      expect(ephemeral()).toEqual([true, true]);
+    });
   });
 
   describe('getConfigValue / setConfigValue', () => {
