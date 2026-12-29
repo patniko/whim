@@ -37,9 +37,6 @@
     "files": [
       "dist/**/*",
       "!node_modules/better-sqlite3/{deps,src}/**",
-      "!node_modules/better-sqlite3/prebuilds/!(${platform}-${arch}).node",
-      "!node_modules/onnxruntime-node/bin/*/!(${platform})/**",
-      "!node_modules/onnxruntime-node/bin/*/*/!(${arch})/**",
       "!node_modules/onnxruntime-web/**"
     ],
     "asarUnpack": [
@@ -69,7 +66,13 @@
         "endpoint": "https://wus2.codesigning.azure.net/",
         "codeSigningAccountName": "whim",
         "certificateProfileName": "nurturewhim"
-      }
+      },
+      "files": [
+        "dist/**/*",
+        "!node_modules/better-sqlite3/prebuilds/!(win32-${arch}).node",
+        "!node_modules/onnxruntime-node/bin/*/!(win32)/**",
+        "!node_modules/onnxruntime-node/bin/*/*/!(${arch})/**"
+      ]
     },
     "mac": {
       "icon": "build/icon.icns",
@@ -88,6 +91,12 @@
       "minimumSystemVersion": "13.0",
       "signIgnore": [
         "/node_modules/@github/copilot-[^/]+/copilot$"
+      ],
+      "files": [
+        "dist/**/*",
+        "!node_modules/better-sqlite3/prebuilds/!(darwin-${arch}).node",
+        "!node_modules/onnxruntime-node/bin/*/!(darwin)/**",
+        "!node_modules/onnxruntime-node/bin/*/*/!(${arch})/**"
       ]
     },
     "afterPack": "scripts/fix-shallow-frameworks.js",
