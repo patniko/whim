@@ -1,5 +1,6 @@
 import type { AgentPersona, SandboxPolicy } from '../../shared/ipc-contract';
 import { describeError } from '../lib/describe-error';
+import { icon } from '../lib/icon';
 import { button, confirmAction, el, field, formFooter, select, type SettingsContext } from './dom';
 
 const DEFAULT_AGENT = 'agent';
@@ -92,7 +93,7 @@ function emojiPicker(initial: string): { element: HTMLElement; read(): string } 
   };
   const popup = el('div', { className: 'emoji-picker-popup hidden', role: 'group', 'aria-label': 'Emoji' },
     ...EMOJI.map(emoji => button(emoji, '', () => choose(emoji))),
-    button('✕', 'emoji-picker-clear', () => choose(''), 'No emoji'));
+    button(icon('x'), 'emoji-picker-clear', () => choose(''), 'No emoji'));
   const element = el('span', { className: 'emoji-picker' }, trigger, popup);
 
   const onOutside = (event: Event) => { if (!element.contains(event.target as Node)) close(); };

@@ -29,11 +29,9 @@ export const finishCanvas: typeof Canvas.finishCanvas = async () =>
   canvas ? canvas.finishCanvas() : { success: true };
 export const getCanvasContent: typeof Canvas.getCanvasContent = () => canvas?.getCanvasContent() ?? null;
 export const getCanvasEditorMode: typeof Canvas.getCanvasEditorMode = () => canvas?.getCanvasEditorMode() ?? 'rendered';
-export const getCanvasSelectedText: typeof Canvas.getCanvasSelectedText = () => canvas?.getCanvasSelectedText() ?? '';
 export const toggleCanvasMode: typeof Canvas.toggleCanvasMode = () => editor().toggleCanvasMode();
 export const replaceCanvasContent: typeof Canvas.replaceCanvasContent = (...args) => editor().replaceCanvasContent(...args);
 export const appendCanvasLink: typeof Canvas.appendCanvasLink = (...args) => editor().appendCanvasLink(...args);
-export const replaceCanvasText: typeof Canvas.replaceCanvasText = (...args) => editor().replaceCanvasText(...args);
 export const setCanvasTheme: typeof Canvas.setCanvasTheme = (...args) => canvas?.setCanvasTheme(...args);
 export const focusCanvasEditor: typeof Canvas.focusCanvasEditor = () => canvas?.focusCanvasEditor();
 export const updateCanvasPresence: typeof Canvas.updateCanvasPresence = (...args) => canvas?.updateCanvasPresence(...args);

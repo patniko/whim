@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Check, Repeat, RotateCcw, Trash2 } from 'lucide-react';
 import type { ActivityRow } from '../shared/activity-types';
 import { formatDue } from '../shared/due-date';
 import type { AgentListAllItem } from '../shared/ipc-contract';
@@ -65,7 +66,7 @@ function SpaceRow({ space, workers, onChanged }: { space: SpaceSummary; workers:
     <article className={`card with-ends ${done ? 'done' : ''}`}>
       <button className="check-btn" role="checkbox" aria-checked={done} aria-label={`Done: ${title}`}
         onClick={() => void change('Could not update this space.', () => client.invoke('space:update', space.id, { status: done ? 'captured' : 'done' }))}>
-        {done && '✓'}
+        {done && <Check size={14} strokeWidth={3} aria-hidden />}
       </button>
       <div className="middle">
         <button className="plain" onClick={() => openCanvas(space.id, title)}>
@@ -73,7 +74,7 @@ function SpaceRow({ space, workers, onChanged }: { space: SpaceSummary; workers:
           <span className="meta">
             {space.client && <span>{space.client}</span>}
             {due && (due.overdue ? <span className="overdue">{due.label}</span> : <span>due {due.label}</span>)}
-            {space.recurrence && <span title="Repeats">↻</span>}
+            {space.recurrence && <Repeat size={13} role="img" aria-label="Repeats" />}
             {running > 0 && <span className="ok">{running} working</span>}
             {waiting > 0 && <span className="attention">needs you</span>}
             {failed > 0 && <span className="overdue">{failed} failed</span>}
@@ -93,7 +94,7 @@ function SpaceRow({ space, workers, onChanged }: { space: SpaceSummary; workers:
       <button className="row-end" aria-label={`Delete ${title}`} onClick={() => {
         if (!confirm(`Delete “${title}”? Its folder and files will be permanently removed.`)) return;
         void change('Could not delete this space.', () => client.invoke('space:delete', space.id));
-      }}>✕</button>
+      }}><Trash2 size={16} aria-hidden /></button>
     </article>
   );
 }
@@ -130,7 +131,7 @@ export function ActivityView({ list }: { list: List<ActivityPage> }) {
               <span aria-hidden>{icon}</span>
               {spaceId ? <button className="plain middle" onClick={() => openCanvas(spaceId, title)}>{text}</button> : <div className="middle">{text}</div>}
               {spaceId && <button className="row-end" aria-label={`Restore ${title} to Spaces`}
-                onClick={() => void attempt('Could not restore this space.', () => client.invoke('space:unarchive', spaceId)).then(list.refresh)}>↺</button>}
+                onClick={() => void attempt('Could not restore this space.', () => client.invoke('space:unarchive', spaceId)).then(list.refresh)}><RotateCcw size={16} aria-hidden /></button>}
             </article>
           );
         }} />

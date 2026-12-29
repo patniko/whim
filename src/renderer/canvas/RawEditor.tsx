@@ -75,7 +75,6 @@ export const RawEditor = forwardRef<TextEditorHandle, {
         noteText(text);
       },
       isComposing: () => composingRef.current,
-      getSelectedText: () => textRef.current.slice(area().selectionStart, area().selectionEnd),
       hold: () => {
         const place = nextPlace();
         const block = !isPlaced();

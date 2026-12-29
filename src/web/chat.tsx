@@ -1,4 +1,5 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { Check, LoaderCircle, X } from 'lucide-react';
 import { VirtualRows } from '../renderer/views/VirtualRows';
 import type { ChatEvent } from '../shared/chat-types';
 import type { AgentListAllItem, CloudJobPollResult } from '../shared/ipc-contract';
@@ -135,7 +136,7 @@ const Row = memo(function Row({ row, documentId }: { row: Bubble; documentId?: s
     case 'reasoning': return <div className="reasoning">{row.text}</div>;
     case 'tool': return (
       <div className={`tool ${row.status}`}>
-        <span aria-hidden>{row.status === 'running' ? '◐' : row.status === 'error' ? '✗' : '✓'}</span>
+        {row.status === 'running' ? <LoaderCircle size={14} aria-hidden /> : row.status === 'error' ? <X size={14} aria-hidden /> : <Check size={14} aria-hidden />}
         <span>{humanizeToolName(row.toolName, row.args)}</span>
       </div>
     );

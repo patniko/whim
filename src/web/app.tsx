@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { Ellipsis, GitBranch } from 'lucide-react';
 import type { WebRemoteEvent } from '../main/web/event-hub';
 import type { AgentListAllItem, AgentPersona, GitSyncStatus } from '../shared/ipc-contract';
 import type { ActivityRow } from '../shared/activity-types';
@@ -304,14 +305,14 @@ function Topbar({ git, onSignedOut, onSynced }: {
       <span className="brand">whim</span>
       {git?.available && (
         <div className="git">
-          <span className="hint">⎇ {git.branch || 'no branch'}</span>
+          <span className="hint branch"><GitBranch size={13} aria-hidden /> <span>{git.branch || 'no branch'}</span></span>
           {git.behind > 0 && <button disabled={syncing} title="Get new changes from the shared copy"
             onClick={() => void sync('Could not pull.', 'workspace:git-pull')}>Pull {git.behind}</button>}
           {git.ahead > 0 && <button disabled={syncing} title="Send your changes to the shared copy"
             onClick={() => void sync('Could not push.', 'workspace:git-push')}>Push {git.ahead}</button>}
         </div>
       )}
-      <button className="icon-btn more" popoverTarget="more" aria-label="More">⋯</button>
+      <button className="icon-btn more" popoverTarget="more" aria-label="More"><Ellipsis size={20} aria-hidden /></button>
       <div className="card menu" id="more" popover="auto" onClick={(event) => event.currentTarget.hidePopover?.()}>
         {alerts !== 'on' && <button onClick={() => void turnOnAlerts().then((reason) => {
           setAlerts(alertState());

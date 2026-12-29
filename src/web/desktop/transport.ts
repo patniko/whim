@@ -43,9 +43,8 @@ class EventRouter {
   dispatch(channel: string, args: unknown[]): void {
     const set = this.listeners.get(channel);
     if (!set) return;
-    // Copy first: a listener that unsubscribes itself is common (single-shot
-    // handlers) and would otherwise mutate the set mid-iteration.
-    for (const listener of [...set]) {
+    // Only those who listen now: a listener may add another one for the next time.
+    for (const listener of Array.from(set)) {
       try {
         listener({}, ...args);
       } catch (err) {

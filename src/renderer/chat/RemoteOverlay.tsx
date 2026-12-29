@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { X } from 'lucide-react';
 import QRCode from 'qrcode';
 import { Dialog } from './Dialog';
 
@@ -43,7 +44,7 @@ export function RemoteOverlay({ url, onReset, onDisable, onClose }: RemoteOverla
     <Dialog label="Remote control" className="remote-overlay-panel" onClose={onClose}>
       <header className="remote-overlay-header">
         <span className="remote-overlay-title">Remote control</span>
-        <button type="button" className="chat-dialog-close" onClick={onClose} aria-label="Close">✕</button>
+        <button type="button" className="row-action" onClick={onClose} title="Close" aria-label="Close"><X size={16} aria-hidden /></button>
       </header>
       <div className="remote-overlay-body">
         {url ? (

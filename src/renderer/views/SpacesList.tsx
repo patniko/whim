@@ -12,6 +12,7 @@ import { canvasArtifactStore } from '../state/canvas-artifact-store';
 import { loadSpacesSnapshot } from '../state/ipc-bridge';
 import { skillStore } from '../state/skill-store';
 import { spaceStore } from '../state/space-store';
+import { Chevron } from './Chevron';
 import { DueDateBadge, DueDateField } from './DueDate';
 import { EmptyState, focusCaptureInput, NotLoaded } from './EmptyState';
 import { timeAgo } from './list-utils';
@@ -272,7 +273,7 @@ export function SpacesList({ actions }: { actions: SpacesListActions }): React.R
                 return next;
               })}
             >
-              {expanded ? '▾' : '▸'} {group.name}: earlier runs ({group.spaces.length})
+              <Chevron open={expanded} /> {group.name}: earlier runs ({group.spaces.length})
             </button>
             {expanded ? <VirtualRows rows={group.spaces} rowId={space => space.id} render={renderRow} /> : null}
           </section>

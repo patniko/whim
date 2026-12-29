@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useId, useRef, useCallback } from 'react';
+import { Check, Circle } from 'lucide-react';
 import { getAPI } from '../ipc-client';
 import { PageControls } from '../views/PageControls';
 import type { SpacePage } from '../../shared/paging';
@@ -132,9 +133,7 @@ export function SpaceLinkPicker({ onSelect, onDismiss }: SpaceLinkPickerProps) {
                 onMouseEnter={() => setSelectedIndex(i)}
                 onClick={() => onSelect(space)}
               >
-                <span className="space-link-picker-status" aria-hidden>
-                  {space.status === 'done' ? '✓' : '○'}
-                </span>
+                {space.status === 'done' ? <Check size={13} aria-hidden /> : <Circle size={13} aria-hidden />}
                 <span className="space-link-picker-desc">{space.description || 'Untitled'}</span>
               </div>
             ))}

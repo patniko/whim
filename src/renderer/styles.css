@@ -173,6 +173,14 @@
   stroke-linejoin: round;
 }
 
+/* Points right while closed and down while open. */
+.chevron {
+  flex: none;
+  color: var(--text-muted);
+  transition: transform var(--motion-base) var(--ease-standard);
+}
+.chevron.open { transform: rotate(90deg); }
+
 /* ── Keyboard shortcuts, one key each ──────────────────── */
 .keys {
   display: inline-flex;
@@ -1716,11 +1724,7 @@ body.platform-darwin .settings-sidebar {
   color: var(--color-accent-text);
 }
 
-/* Small buttons inside a row. */
-.persona-action-btn,
-.hotkey-reset-btn,
-.profile-tint-clear,
-.profile-remove-btn {
+.profile-tint-clear {
   flex: none;
   padding: 4px 6px;
   border: none;
@@ -1732,17 +1736,9 @@ body.platform-darwin .settings-sidebar {
   transition: background var(--motion-base) ease, color var(--motion-base) ease;
 }
 
-.persona-action-btn:hover,
-.hotkey-reset-btn:hover,
 .profile-tint-clear:hover {
   background: var(--control-hover);
   color: var(--text-strong);
-}
-
-.persona-action-btn.danger:hover,
-.profile-remove-btn:hover {
-  background: var(--color-danger-subtle);
-  color: var(--color-danger-text);
 }
 
 .persona-form {
@@ -2658,19 +2654,31 @@ body.dark .waveform-canvas {
   flex: 0 1 auto;
 }
 
-.git-sync-branch {
-  font-family: ui-monospace, SFMono-Regular, 'SF Mono', monospace;
+.git-sync-branch,
+.git-sync-status {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   font-size: var(--fs-meta);
-  max-width: 120px;
+}
+
+.git-sync-branch { max-width: 120px; }
+
+.git-sync-branch span {
   overflow: hidden;
+  font-family: ui-monospace, SFMono-Regular, 'SF Mono', monospace;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .git-sync-status {
   flex: 1;
-  text-align: right;
-  font-size: var(--fs-meta);
+  justify-content: flex-end;
+}
+
+.git-sync-bar .icon {
+  width: 12px;
+  height: 12px;
 }
 
 .git-sync-btn {
@@ -3218,19 +3226,6 @@ body.dark .skill-next-run {
   font-weight: 600;
   font-size: var(--fs-body);
   border-bottom: 1px solid var(--surface-border);
-}
-
-.schedule-picker-close {
-  background: none;
-  border: none;
-  cursor: pointer;
-  font-size: var(--fs-body);
-  color: inherit;
-  opacity: 0.5;
-}
-
-.schedule-picker-close:hover {
-  opacity: 1;
 }
 
 .schedule-picker-body {
@@ -4091,18 +4086,6 @@ body.dark .canvas-title-folder:hover {
   color: rgba(0, 0, 0, 0.8);
 }
 
-.frontmatter-chevron {
-  display: inline-block;
-  font-size: var(--fs-body);
-  line-height: 1;
-  transition: transform 0.15s ease;
-  font-weight: 600;
-}
-
-.frontmatter-chevron.open {
-  transform: rotate(90deg);
-}
-
 .frontmatter-summary {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4436,21 +4419,6 @@ body.dark .skill-chip:hover {
   letter-spacing: 0.5px;
 }
 
-.skill-picker-close {
-  border: none;
-  background: none;
-  font-size: var(--fs-body);
-  cursor: pointer;
-  color: var(--text-faint);
-  padding: 2px 6px;
-  border-radius: 4px;
-}
-
-.skill-picker-close:hover {
-  background: rgba(0, 0, 0, 0.06);
-  color: rgba(0, 0, 0, 0.7);
-}
-
 .skill-picker-list {
   display: flex;
   flex-direction: column;
@@ -4513,11 +4481,6 @@ body.dark .skill-chip:hover {
 body.dark .canvas-skill-picker {
   border-bottom-color: rgba(255, 255, 255, 0.08);
   background: rgba(255, 255, 255, 0.02);
-}
-
-body.dark .skill-picker-close:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.7);
 }
 
 body.dark .skill-picker-item:hover {
@@ -5669,10 +5632,7 @@ body.dark .canvas-voice-waveform-bar:hover {
   color: var(--text-faint);
 }
 
-.space-link-picker-status {
-  flex-shrink: 0;
-  font-size: var(--fs-label);
-}
+.space-link-picker-item svg { flex: none; }
 
 .space-link-picker-desc {
   overflow: hidden;
@@ -6128,7 +6088,6 @@ body.dark .mini-agent-cloud { background: rgba(59, 130, 246, 0.1); border-color:
 body.dark .space-item.has-waiting-agents { border-color: rgba(245, 158, 11, 0.2); }
 body.dark .remote-overlay-panel { background: #1e1e1e; }
 body.dark .remote-overlay-header { border-bottom-color: rgba(255, 255, 255, 0.08); }
-body.dark .remote-overlay-close:hover { background: rgba(255, 255, 255, 0.05); }
 body.dark .remote-overlay-qr { background: #fff; border-color: rgba(255, 255, 255, 0.1); }
 body.dark .remote-overlay-disable:hover { background: rgba(239, 68, 68, 0.1); }
 
@@ -6444,23 +6403,6 @@ body.dark .chat-dialog-panel {
   background: #1e1e1e;
 }
 
-.chat-dialog-close {
-  flex-shrink: 0;
-  padding: 2px 6px;
-  border: none;
-  border-radius: 4px;
-  background: none;
-  color: inherit;
-  font-size: var(--fs-body);
-  opacity: 0.6;
-  cursor: pointer;
-}
-
-.chat-dialog-close:hover {
-  background: var(--card-inner-bg);
-  opacity: 1;
-}
-
 /* ── Remote overlay / QR code panel ─────────────────────── */
 .remote-overlay {
   position: absolute;
@@ -6501,21 +6443,6 @@ body.dark .chat-dialog-panel {
   font-size: var(--fs-card-title);
   font-weight: 600;
   color: var(--text-strong);
-}
-
-.remote-overlay-close {
-  background: none;
-  border: none;
-  cursor: pointer;
-  font-size: var(--fs-card-title);
-  color: var(--text-muted);
-  padding: 4px 8px;
-  border-radius: 4px;
-}
-
-.remote-overlay-close:hover {
-  color: var(--text-strong);
-  background: rgba(0, 0, 0, 0.05);
 }
 
 .remote-overlay-body {
@@ -6979,6 +6906,8 @@ button.chat-tool-header:hover {
   background: rgba(0, 0, 0, 0.03);
 }
 
+:is(.chat-tool-header, .chat-reasoning-header) .chevron { margin-left: auto; }
+
 .chat-tool-status {
   font-size: var(--fs-caption);
   flex-shrink: 0;
@@ -7072,17 +7001,6 @@ button.chat-tool-header:hover {
 .chat-tool-linecount {
   color: var(--text-muted);
   font-size: var(--fs-meta);
-}
-
-.chat-tool-chevron {
-  color: var(--text-muted);
-  transition: transform 0.15s ease;
-  flex-shrink: 0;
-  font-size: var(--fs-meta);
-}
-
-.chat-tool-chevron.expanded {
-  transform: rotate(90deg);
 }
 
 .chat-tool-output,

@@ -3,6 +3,7 @@ import type { ResolvedProfile, SettingsTarget } from '../../shared/ipc-contract'
 import type { UpdateState } from '../../shared/types';
 import { mountGitHubAccount } from '../github-account';
 import { describeError } from '../lib/describe-error';
+import { icon } from '../lib/icon';
 import { generateTintColor, hueOf, isValidTint } from '../lib/tint';
 import { FormDrafts } from '../save-lifecycle';
 import { applyTheme, normalizeChoice, type ThemeChoice } from '../theme';
@@ -224,7 +225,7 @@ export function mountSettings(host: SettingsHost) {
       const result = await api.activateProfile(id);
       if (!result.ok) showStatus(`There is no folder at ${profile.path} any more.`, true);
     }));
-    const remove = button('✕', 'profile-remove-btn', () => void attempt(async () => {
+    const remove = button(icon('x'), 'row-action row-action--danger', () => void attempt(async () => {
       const others = (host.profilesState?.profiles.length ?? 0) > 1;
       const consequence = !active ? '' : others
         ? ' whim switches to another profile, and agents running on this computer are stopped.'

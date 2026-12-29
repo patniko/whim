@@ -294,7 +294,8 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
 .top { position: sticky; top: 0; z-index: 1; margin-bottom: 12px; padding-top: max(8px, env(safe-area-inset-top)); background: var(--bg); }
 .topbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .git { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.git .hint { overflow: hidden; max-width: 6.5em; text-overflow: ellipsis; white-space: nowrap; }
+.branch { display: flex; align-items: center; gap: 4px; max-width: 7.5em; }
+.branch span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .more { margin-left: auto; }
 .menu { flex-direction: column; gap: 8px; min-width: 200px; color: var(--text); }
 /* Browsers that don't know menus show it as a part of the page. */
@@ -333,7 +334,8 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
   padding: max(8px, env(safe-area-inset-top)) var(--side) 8px;
   border-bottom: 1px solid var(--line);
 }
-.icon-btn { width: 44px; padding: 0; font-size: 1.5rem; line-height: 1; }
+.icon-btn { width: 44px; padding: 0; }
+:is(.icon-btn, .row-end, .check-btn) { display: grid; place-items: center; }
 .screen-title { flex: 1; min-width: 0; }
 .screen-title h2 { overflow: hidden; font-family: var(--serif); font-size: 1.05rem; text-overflow: ellipsis; white-space: nowrap; }
 .screen-title .meta { margin: 0; }
@@ -354,6 +356,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
 .bubble.mine { margin-left: auto; border: 0; border-radius: 16px 16px 4px; background: var(--accent); color: var(--on-fill); white-space: pre-wrap; }
 .reasoning { color: var(--muted); font-size: 0.88rem; font-style: italic; white-space: pre-wrap; }
 .tool { display: flex; gap: 8px; color: var(--muted); font-size: 0.86rem; }
+.tool svg { flex: none; margin-top: 3px; }
 .tool.done > :first-child { color: var(--ok); }
 .tool.running > :first-child { animation: spin 1.4s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }

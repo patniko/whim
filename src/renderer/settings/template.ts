@@ -32,7 +32,7 @@ export const SETTINGS_HTML = `
     <div class="settings-main">
       <div class="settings-topbar">
         <h1 id="settings-active-title" class="settings-topbar-title"></h1>
-        <button id="settings-close" class="header-icon-btn" type="button" title="Close (Esc)" aria-label="Close settings">✕</button>
+        <button id="settings-close" class="header-icon-btn" type="button" title="Close (Esc)" aria-label="Close settings"><svg class="icon" aria-hidden="true"><use href="#icon-x"/></svg></button>
       </div>
       <div class="settings-content">
         <div id="settings-panel-general" class="settings-tab-panel" data-tab="general" role="tabpanel" aria-labelledby="settings-tab-general">

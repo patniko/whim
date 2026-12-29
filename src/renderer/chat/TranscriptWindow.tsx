@@ -1,5 +1,6 @@
 import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { ArrowDown, ArrowUp, type LucideIcon } from 'lucide-react';
 import type { ChatMessage } from '../../shared/chat-types';
 import { ChatHistoryPaging, hasPendingInteraction, ROW_GAP, TranscriptLayout } from './transcript-layout';
 
@@ -190,9 +191,9 @@ export function TranscriptWindow({ messages, historyPaging, children }: Props) {
       .find(candidate => candidate.dataset.messageId === messages[index].id);
     row?.querySelector<HTMLElement>('button, input, select, textarea')?.focus({ preventScroll: true });
   };
-  const jump = (indices: number[], next: number, className: string, arrow: string) => indices.length > 0 && (
+  const jump = (indices: number[], next: number, className: string, Arrow: LucideIcon) => indices.length > 0 && (
     <button type="button" className={`chat-float chat-float-prompt ${className}`} onClick={() => reveal(next)}>
-      {arrow} {indices.length === 1 ? 'Answer needed' : `${indices.length} answers needed`}
+      <Arrow size={13} aria-hidden /> {indices.length === 1 ? 'Answer needed' : `${indices.length} answers needed`}
     </button>
   );
 
@@ -234,8 +235,8 @@ export function TranscriptWindow({ messages, historyPaging, children }: Props) {
           <button type="button" className="chat-link-btn" onClick={historyPaging.loadOlder}>Retry</button>
         </div>
       )}
-      {!historyPaging?.loading && !historyPaging?.failed && jump(above, above[above.length - 1], 'chat-float-top', '↑')}
-      {jump(below, below[0], 'chat-float-bottom', '↓')}
+      {!historyPaging?.loading && !historyPaging?.failed && jump(above, above[above.length - 1], 'chat-float-top', ArrowUp)}
+      {jump(below, below[0], 'chat-float-bottom', ArrowDown)}
     </div>
   );
 }

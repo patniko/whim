@@ -731,7 +731,7 @@ describe('Git sync', () => {
   it('says when Git failed in the background', async () => {
     sync = { available: true, branch: 'main', ahead: 0, behind: 0, problem: "Git couldn't reach the remote." };
     await start();
-    expect($('#git-sync-status').textContent).toBe("⚠ Git couldn't reach the remote.");
+    expect($('#git-sync-status').textContent).toBe("Git couldn't reach the remote.");
   });
 
   it('starts a worker when both sides changed', async () => {

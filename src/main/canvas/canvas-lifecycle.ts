@@ -134,7 +134,7 @@ export function reconcileOpenCanvases(
 
 /** Forget every instance belonging to a run that has ended. */
 export function releaseCanvasInstances(agentId: string): void {
-  for (const [instanceId, binding] of [...instances]) {
+  for (const [instanceId, binding] of instances) {
     if (binding.agentId === agentId) instances.delete(instanceId);
   }
 }

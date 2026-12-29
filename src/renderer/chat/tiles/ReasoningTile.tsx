@@ -1,5 +1,6 @@
 import React, { useState, useRef, useLayoutEffect } from 'react';
 import { Brain } from 'lucide-react';
+import { Chevron } from '../../views/Chevron';
 
 interface ReasoningTileProps {
   content: string;
@@ -31,7 +32,7 @@ export function ReasoningTile({ content, isStreaming }: ReasoningTileProps) {
         <span className="chat-reasoning-label">
           {isStreaming ? 'Thinking…' : 'Thought process'}
         </span>
-        <span className={`chat-tool-chevron ${collapsed ? '' : 'expanded'}`} aria-hidden="true">▸</span>
+        <Chevron open={!collapsed} />
       </button>
 
       {!collapsed && (

@@ -13,7 +13,6 @@ export interface TextEditorHandle {
   /** Show Markdown that came from outside, without counting it as an edit. */
   setMarkdown(markdown: string): void;
   isComposing(): boolean;
-  getSelectedText(): string;
   /**
    * Keep hold of the selection, or of a point on screen, while the text around it
    * changes. Until the user puts the caret somewhere, that is the end of the text.

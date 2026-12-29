@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useRef } from 'react';
+import { ChevronLeft } from 'lucide-react';
 import type { WebRemoteEvent } from '../main/web/event-hub';
 import type { AgentPersona } from '../shared/ipc-contract';
 import type { Page } from '../shared/paging';
@@ -94,7 +95,7 @@ export function ScreenHeader({ title, subtitle, onBack, children }: {
 }) {
   return (
     <header className="screen-top">
-      <button className="icon-btn" onClick={onBack} aria-label="Back">‹</button>
+      <button className="icon-btn" onClick={onBack} aria-label="Back"><ChevronLeft size={26} aria-hidden /></button>
       <div className="screen-title">
         <h2>{title}</h2>
         {subtitle && <div className="meta">{subtitle}</div>}

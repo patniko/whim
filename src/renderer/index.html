@@ -9,7 +9,9 @@
 <body>
   <!-- Icons from lucide.dev, drawn with <use>. The React parts import the same set. -->
   <svg class="hidden" aria-hidden="true">
+    <symbol id="icon-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></symbol>
     <symbol id="icon-arrow-left" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></symbol>
+    <symbol id="icon-arrow-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol>
     <symbol id="icon-bookmark-plus" viewBox="0 0 24 24"><path d="M12 7v6"/><path d="M15 10H9"/><path d="M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z"/></symbol>
     <symbol id="icon-bot" viewBox="0 0 24 24"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></symbol>
     <symbol id="icon-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
@@ -17,6 +19,7 @@
     <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
     <symbol id="icon-code" viewBox="0 0 24 24"><path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/></symbol>
     <symbol id="icon-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+    <symbol id="icon-corner-down-left" viewBox="0 0 24 24"><path d="M20 4v7a4 4 0 0 1-4 4H4"/><path d="m9 10-5 5 5 5"/></symbol>
     <symbol id="icon-corner-left-up" viewBox="0 0 24 24"><path d="M14 9 9 4 4 9"/><path d="M20 20h-7a4 4 0 0 1-4-4V4"/></symbol>
     <symbol id="icon-ellipsis" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
     <symbol id="icon-eye" viewBox="0 0 24 24"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></symbol>
@@ -24,17 +27,22 @@
     <symbol id="icon-file-text" viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></symbol>
     <symbol id="icon-file-type" viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M11 18h2"/><path d="M12 12v6"/><path d="M9 13v-.5a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 .5.5v.5"/></symbol>
     <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+    <symbol id="icon-git-branch" viewBox="0 0 24 24"><path d="M15 6a9 9 0 0 0-9 9V3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/></symbol>
     <symbol id="icon-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></symbol>
     <symbol id="icon-keyboard" viewBox="0 0 24 24"><path d="M10 8h.01"/><path d="M12 12h.01"/><path d="M14 8h.01"/><path d="M16 12h.01"/><path d="M18 8h.01"/><path d="M6 8h.01"/><path d="M7 16h10"/><path d="M8 12h.01"/><rect width="20" height="16" x="2" y="4" rx="2"/></symbol>
     <symbol id="icon-mic" viewBox="0 0 24 24"><path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/></symbol>
     <symbol id="icon-mouse-pointer-click" viewBox="0 0 24 24"><path d="M14 4.1 12 6"/><path d="m5.1 8-2.9-.8"/><path d="m6 12-1.9 2"/><path d="M7.2 2.2 8 5.1"/><path d="M9.037 9.69a.498.498 0 0 1 .653-.653l11 4.5a.5.5 0 0 1-.074.949l-4.349 1.041a1 1 0 0 0-.74.739l-1.04 4.35a.5.5 0 0 1-.95.074z"/></symbol>
+    <symbol id="icon-pencil" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></symbol>
     <symbol id="icon-pin" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></symbol>
     <symbol id="icon-play" viewBox="0 0 24 24"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/></symbol>
     <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
     <symbol id="icon-puzzle" viewBox="0 0 24 24"><path d="M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z"/></symbol>
+    <symbol id="icon-rotate-ccw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol>
     <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></symbol>
     <symbol id="icon-share" viewBox="0 0 24 24"><path d="M12 2v13"/><path d="m16 6-4-4-4 4"/><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/></symbol>
     <symbol id="icon-smartphone" viewBox="0 0 24 24"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/></symbol>
+    <symbol id="icon-square" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/></symbol>
+    <symbol id="icon-triangle-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
     <symbol id="icon-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
   </svg>
   <div id="app">
@@ -54,23 +62,23 @@
         <!-- Step 1: the global shortcut -->
         <section class="tour-step" id="tour-step-hotkey" aria-labelledby="tour-step-hotkey-title">
           <div class="tour-step-eyebrow">Step 1 of 2</div>
-          <h2 class="tour-step-title" id="tour-step-hotkey-title">Summon and dismiss whim</h2>
-          <p class="tour-step-text">One shortcut slides whim in from the edge of your screen — and slides it away again. It works from any app.</p>
+          <h2 class="tour-step-title" id="tour-step-hotkey-title">Show and hide whim</h2>
+          <p class="tour-step-text">One shortcut brings whim in from the edge of your screen and hides it again. It works from any app.</p>
 
           <div class="tour-keycap-row">
             <button type="button" id="tour-hotkey-chip" class="tour-keycap" title="Click to record a different shortcut" aria-label="Shortcut that shows and hides whim. Press to change it">…</button>
             <button type="button" id="tour-hotkey-reset" class="tour-link-btn hidden">Reset to default</button>
           </div>
-          <div class="tour-hint" id="tour-hotkey-hint">Prefer a different combo? Click the shortcut above and press the keys you want.</div>
+          <div class="tour-hint" id="tour-hotkey-hint">Would you like another shortcut? Click it and press the keys you want.</div>
 
           <ol class="tour-checks">
             <li class="tour-check" id="tour-check-hide">
               <span class="tour-check-mark" aria-hidden="true"></span>
-              <span class="tour-check-text">Press it once — whim slides away</span>
+              <span class="tour-check-text">Press it once to hide whim</span>
             </li>
             <li class="tour-check" id="tour-check-show">
               <span class="tour-check-mark" aria-hidden="true"></span>
-              <span class="tour-check-text">Press it again — whim comes back</span>
+              <span class="tour-check-text">Press it again to bring it back</span>
             </li>
           </ol>
 
@@ -225,7 +233,7 @@
           ></textarea>
           <div id="persona-mention-dropdown" class="mention-dropdown hidden" role="listbox" aria-label="Agents and skills"></div>
           <canvas id="waveform-canvas" class="waveform-canvas hidden"></canvas>
-          <button type="submit" id="submit-btn" class="submit-btn" title="Save (Enter)" aria-label="Save">↩</button>
+          <button type="submit" id="submit-btn" class="submit-btn" title="Save (Enter)" aria-label="Save"><svg class="icon" aria-hidden="true"><use href="#icon-corner-down-left"/></svg></button>
         </div>
         <div id="voice-failed" class="voice-failed hidden" role="alert">
           <span>whim couldn't turn that into text. Your recording is still here.</span>
@@ -246,8 +254,8 @@
         <div id="git-sync-content" class="git-sync-content">
           <span id="git-sync-branch" class="git-sync-branch"></span>
           <span id="git-sync-status" class="git-sync-status"></span>
-          <button id="git-sync-pull" class="git-sync-btn hidden" title="Get changes from the remote" aria-label="Pull">↓ <span id="git-sync-behind-count">0</span></button>
-          <button id="git-sync-push" class="git-sync-btn hidden" title="Send changes to the remote" aria-label="Push">↑ <span id="git-sync-ahead-count">0</span></button>
+          <button id="git-sync-pull" class="git-sync-btn hidden" title="Get changes from the remote" aria-label="Pull"><svg class="icon" aria-hidden="true"><use href="#icon-arrow-down"/></svg><span id="git-sync-behind-count">0</span></button>
+          <button id="git-sync-push" class="git-sync-btn hidden" title="Send changes to the remote" aria-label="Push"><svg class="icon" aria-hidden="true"><use href="#icon-arrow-up"/></svg><span id="git-sync-ahead-count">0</span></button>
         </div>
       </div>
     </div>
@@ -267,7 +275,7 @@
             <li class="help-tip">
               <span class="help-tip-icon"><svg class="icon" aria-hidden="true"><use href="#icon-keyboard"/></svg></span>
               <div class="help-tip-body">
-                <div class="help-tip-title">Summon whim from anywhere</div>
+                <div class="help-tip-title">Open whim from anywhere</div>
                 <div class="help-tip-text">Press <span class="keys" data-hotkey="toggleWindow"></span> to open whim, write down a thought, and hide it again.</div>
               </div>
             </li>

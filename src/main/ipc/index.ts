@@ -19,9 +19,3 @@ export function registerIpcHandlers(): void {
   registerSkillHandlers();
   registerExportHandlers();
 }
-
-// Re-export typed handler utilities
-export { registerHandler, registerMessage, sendToAllWindows } from './typed-handler';
-
-// Re-export validators (previously re-exported from ipc.ts)
-export { validateMcpServers, validateCliTools } from '../validators';

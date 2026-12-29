@@ -473,10 +473,6 @@ const MilkdownInner = forwardRef<MilkdownEditorHandle, MilkdownEditorProps>(
           showContent();
         },
         isComposing: () => viewOf()?.composing ?? false,
-        getSelectedText: () => {
-          const { doc, selection } = viewOf()?.state ?? {};
-          return doc && selection ? doc.textBetween(selection.from, selection.to, '\n', '\n') : '';
-        },
         getSelectedMarkdown: () => {
           const view = viewOf();
           return view && !view.state.selection.empty ? rangeMarkdown(get()!.ctx, view.state.selection) : '';

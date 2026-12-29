@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, Cpu, FileText, Flame, Folder, LoaderCircle, Lock, Smartphone, SquareTerminal } from 'lucide-react';
+import { ArrowLeft, ChevronDown, Cpu, FileText, Flame, Folder, LoaderCircle, Lock, Smartphone, SquareTerminal, X } from 'lucide-react';
 import type { ChatAttachment, ChatEvent, ChatMessage, ElicitationFieldValue, SessionEventMessage } from '../../shared/chat-types';
 import type { AgentListAllItem } from '../../shared/ipc-contract';
 import type { WhimAPI } from '../../shared/whim-api';
@@ -459,7 +459,7 @@ function ChatSession({
   return (
     <div className="chat-container">
       <header className="chat-header">
-        <button type="button" className="header-icon-btn" onClick={onClose} title="Back (Esc)" aria-label="Back">←</button>
+        <button type="button" className="header-icon-btn" onClick={onClose} title="Back (Esc)" aria-label="Back"><ArrowLeft size={16} aria-hidden /></button>
         <h2 className="chat-header-title" title={title}>{title}</h2>
         <div className="header-actions">
           {spaceId && onOpenCanvas && hasCanvas && (
@@ -512,7 +512,7 @@ function ChatSession({
       {notice && (
         <div className="chat-notice" role="alert">
           <span>{notice}</span>
-          <button type="button" className="chat-dialog-close" onClick={() => setNotice('')} aria-label="Dismiss">✕</button>
+          <button type="button" className="row-action" onClick={() => setNotice('')} title="Dismiss" aria-label="Dismiss"><X size={14} aria-hidden /></button>
         </div>
       )}
 

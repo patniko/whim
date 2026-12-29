@@ -1,4 +1,5 @@
 import React, { useId, useState } from 'react';
+import { Chevron } from '../views/Chevron';
 
 export interface FrontmatterEditorProps {
   frontmatter: Record<string, unknown>;
@@ -42,7 +43,7 @@ export function FrontmatterEditor({ frontmatter, agents, showAll, readOnly, onCh
   const summary = [
     ...fields.filter(({ key }) => isSet(key)).map(({ key }) => key === 'instructions' ? 'Runnable instructions' : String(frontmatter[key])),
     showAgent && agent ? `@${agent}` : '',
-  ].filter(Boolean).join(' — ') || 'Properties';
+  ].filter(Boolean).join(' · ') || 'Properties';
 
   return (
     <div className={`frontmatter-editor${expanded ? ' expanded' : ''}`}>
@@ -53,7 +54,7 @@ export function FrontmatterEditor({ frontmatter, agents, showAll, readOnly, onCh
         aria-expanded={expanded}
         aria-label={`Properties: ${summary}`}
       >
-        <span className={`frontmatter-chevron${expanded ? ' open' : ''}`} aria-hidden>›</span>
+        <Chevron open={expanded} />
         <span className="frontmatter-summary" title={summary}>{summary}</span>
       </button>
       {expanded && (

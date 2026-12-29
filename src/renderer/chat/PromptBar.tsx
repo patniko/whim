@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Paperclip } from 'lucide-react';
+import { CornerDownLeft, Paperclip, Square, X } from 'lucide-react';
 import type { ChatAttachment } from '../../shared/chat-types';
 import type { WhimAPI } from '../../shared/whim-api';
 
@@ -145,7 +145,7 @@ export function PromptBar({
                 aria-label={`Remove ${file.name}`}
                 onClick={() => update(current => ({ ...current, attachments: current.attachments.filter(other => other !== file) }))}
               >
-                ✕
+                <X size={11} aria-hidden />
               </button>
             </span>
           ))}
@@ -187,11 +187,13 @@ export function PromptBar({
           </>
         )}
         {showStop ? (
-          <button type="button" className="chat-prompt-send stop" onClick={onAbort} title="Stop" aria-label="Stop">◼</button>
+          <button type="button" className="chat-prompt-send stop" onClick={onAbort} title="Stop" aria-label="Stop">
+            <Square size={11} fill="currentColor" aria-hidden />
+          </button>
         ) : (
           <button type="button" className="chat-prompt-send" onClick={() => void submit()} disabled={!canSend}
             title={blocked ?? 'Send (Enter)'} aria-label="Send">
-            ↩
+            <CornerDownLeft size={15} aria-hidden />
           </button>
         )}
       </div>

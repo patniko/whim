@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { X } from 'lucide-react';
 import type { UpdateState } from '../../shared/types';
 import { describeError } from '../lib/describe-error';
 
@@ -80,7 +81,7 @@ function UpdateBanner({ onVisibilityChange }: UpdateBannerProps) {
           A new version{version ? ` (v${version})` : ''} is available
         </span>
         <button type="button" className="update-banner__btn" onClick={handleDownload}>Download</button>
-        <button type="button" className="update-banner__dismiss" onClick={handleDismiss} title="Dismiss" aria-label="Dismiss">✕</button>
+        <button type="button" className="update-banner__dismiss" onClick={handleDismiss} title="Dismiss" aria-label="Dismiss"><X size={14} aria-hidden /></button>
       </div>
     );
   }
@@ -102,7 +103,7 @@ function UpdateBanner({ onVisibilityChange }: UpdateBannerProps) {
     return (
       <div className="update-banner update-banner--ready" role="status">
         <span className="update-banner__text">
-          Update ready{version ? ` (v${version})` : ''} — restart to apply
+          Update ready{version ? ` (v${version})` : ''}. Restart to use it
         </span>
         <button type="button" className="update-banner__btn" onClick={handleInstall}>Restart now</button>
         <button type="button" className="update-banner__btn update-banner__btn--ghost" onClick={handleDismiss}>Later</button>
@@ -117,7 +118,7 @@ function UpdateBanner({ onVisibilityChange }: UpdateBannerProps) {
           {describeError(error, { fallback: "whim couldn't update. Check your connection and try again." })}
         </span>
         <button type="button" className="update-banner__btn" onClick={handleRetry}>Retry</button>
-        <button type="button" className="update-banner__dismiss" onClick={handleDismiss} title="Dismiss" aria-label="Dismiss">✕</button>
+        <button type="button" className="update-banner__dismiss" onClick={handleDismiss} title="Dismiss" aria-label="Dismiss"><X size={14} aria-hidden /></button>
       </div>
     );
   }

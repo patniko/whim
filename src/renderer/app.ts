@@ -322,11 +322,12 @@ let updateBannerVisible = false;
  */
 function updateGitSyncBar(sync: GitSyncStatus | null): void {
   const available = !!sync?.available;
-  gitSyncBranch.textContent = available && sync.branch ? `⎇ ${sync.branch}` : '';
-  gitSyncStatusEl.textContent = !sync ? ''
-    : sync.problem ? `⚠ ${sync.problem}`
-    : sync.unavailableReason === 'detached-head' ? 'Not synced: no Git branch is checked out'
-    : available && sync.ahead === 0 && sync.behind === 0 ? '✓ synced' : '';
+  gitSyncBranch.replaceChildren(...available && sync.branch ? [icon('git-branch'), textElement('span', '', sync.branch)] : []);
+  const inSync = available && sync.ahead === 0 && sync.behind === 0;
+  gitSyncStatusEl.replaceChildren(...!sync ? []
+    : sync.problem ? [icon('triangle-alert'), sync.problem]
+    : sync.unavailableReason === 'detached-head' ? ['Not synced: no Git branch is checked out']
+    : inSync ? [icon('check'), 'Synced'] : []);
   const hasNews = available || gitSyncStatusEl.textContent !== '';
   gitSyncContent.classList.toggle('hidden', !hasNews);
   gitSyncBar.classList.toggle('hidden', !hasNews && !updateBannerVisible);
@@ -549,8 +550,9 @@ function showAppRemoteOverlay(): void {
   title.className = 'remote-overlay-title';
   title.textContent = 'Remote control';
   const closeBtn = document.createElement('button');
-  closeBtn.className = 'remote-overlay-close';
-  closeBtn.textContent = '✕';
+  closeBtn.type = 'button';
+  closeBtn.className = 'row-action';
+  closeBtn.append(icon('x'));
   closeBtn.setAttribute('aria-label', 'Close');
   closeBtn.addEventListener('click', hideAppRemoteOverlay);
   header.append(title, closeBtn);
@@ -785,10 +787,10 @@ const PLACEHOLDERS: Record<SpaceFilter, string> = {
   agents: 'What should a worker do? Start with @ to pick an agent',
 };
 const SEARCH_PLACEHOLDERS: Record<SpaceFilter, string> = {
-  open: '🔍 Search spaces…',
+  open: 'Search spaces…',
   closed: '',
-  skills: '🔍 Search skills…',
-  agents: '🔍 Search workers…',
+  skills: 'Search skills…',
+  agents: 'Search workers…',
 };
 
 /** Bring the box in line with what is in it and what it is for. */
@@ -837,7 +839,7 @@ const voice = createVoiceCapture({
     if (recording) stopDrawing = drawSound(waveformCanvas, stream!, width, height);
     voiceFailed.classList.toggle('hidden', state !== 'failed');
 
-    submitBtn.textContent = recording ? '■' : '↩';
+    submitBtn.replaceChildren(icon(recording ? 'square' : 'corner-down-left'));
     submitBtn.title = recording ? 'Stop recording' : 'Save (Enter)';
     submitBtn.setAttribute('aria-label', recording ? 'Stop recording' : 'Save');
     refreshCaptureBox();
@@ -2324,8 +2326,8 @@ async function openSkillPicker(): Promise<void> {
   header.className = 'skill-picker-header';
   const close = document.createElement('button');
   close.type = 'button';
-  close.className = 'skill-picker-close';
-  close.textContent = '✕';
+  close.className = 'row-action';
+  close.append(icon('x'));
   close.setAttribute('aria-label', 'Close');
   close.addEventListener('click', () => canvasSkillPicker.classList.add('hidden'));
   header.append(textElement('span', 'skill-picker-title', 'Link skills'), close);
@@ -3428,7 +3430,7 @@ function setTourHint(message: string, warn = false): void {
   tourHotkeyHint.classList.toggle('warn', warn);
 }
 
-const TOUR_DEFAULT_HINT = 'Prefer a different combo? Click the shortcut above and press the keys you want.';
+const TOUR_DEFAULT_HINT = 'Would you like another shortcut? Click it and press the keys you want.';
 
 function markCheck(el: HTMLElement, done: boolean, active: boolean): void {
   el.classList.toggle('done', done);
@@ -3452,8 +3454,6 @@ function renderTour(): void {
   markCheck(tourCheckTrayHide, tourDone.trayHide, true);
   markCheck(tourCheckTrayClick, tourDone.trayClick, tourDone.trayHide);
 
-  const hotkeyStepDone = tourDone.hide && tourDone.show;
-  tourHotkeyNext.textContent = hotkeyStepDone ? 'Nice — next' : 'Next';
   // Without a working global shortcut the user can't hide the pane themselves,
   // so offer a button that does it for them (the tray lesson still lands).
   tourTrayHideFallback.classList.toggle('hidden', tourToggleRegistered || tourDone.trayHide);
@@ -3560,14 +3560,14 @@ function startTourHotkeyRecording(): void {
 
     const conflict = conflictingHotkey(currentHotkeys, accel, 'toggleWindow', hotkeyPlatform);
     if (conflict) {
-      setTourHint(`⚠ Conflicts with "${conflict}" — try another combo.`, true);
+      setTourHint(`“${conflict}” already uses that shortcut. Try another one.`, true);
       return;
     }
 
     stop();
     const result = await whimAPI.setHotkey('toggleWindow', accel).catch((error: unknown) => ({ error }));
     if ('error' in result) {
-      setTourHint(`⚠ ${describeError(result.error, { fallback: "whim couldn't use that shortcut. Try another one." })}`, true);
+      setTourHint(describeError(result.error, { fallback: "whim couldn't use that shortcut. Try another one." }), true);
       renderTour();
       return;
     }
@@ -3608,7 +3608,7 @@ async function showTourView(returnTo: 'welcome' | 'main' = 'welcome'): Promise<v
   tourTrayArrow.textContent = isMacTray ? '↑' : '↓';
   tourTrayCaption.textContent = isMacTray
     ? 'Look for it at the top-right of your screen.'
-    : 'Look for it near the clock — you may need to expand the “^” overflow first.';
+    : 'Look for it near the clock. If it isn’t there, click “^” to see the hidden icons.';
   tourTrayNext.textContent = returnTo === 'welcome' ? 'Continue to setup' : 'Done';
   setTourHint(TOUR_DEFAULT_HINT);
 
@@ -3618,7 +3618,7 @@ async function showTourView(returnTo: 'welcome' | 'main' = 'welcome'): Promise<v
     if (status.accelerator) currentHotkeys.toggleWindow = status.accelerator;
     if (!tourToggleRegistered) {
       setTourHint(
-        `⚠ ${formattedToggleAccelerator()} is already taken by another app. Click it above to pick a different combo.`,
+        `Another app already uses ${formattedToggleAccelerator()}. Click it to choose a different shortcut.`,
         true,
       );
     }
@@ -3657,7 +3657,7 @@ tourHotkeyChip.addEventListener('click', startTourHotkeyRecording);
 tourHotkeyReset.addEventListener('click', async () => {
   const result = await whimAPI.resetHotkeys('toggleWindow').catch((error: unknown) => ({ error }));
   if ('error' in result) {
-    setTourHint(`⚠ ${describeError(result.error, { fallback: "whim couldn't use that shortcut. Try another one." })}`, true);
+    setTourHint(describeError(result.error, { fallback: "whim couldn't use that shortcut. Try another one." }), true);
     return;
   }
   currentHotkeys.toggleWindow = DEFAULT_HOTKEYS.toggleWindow;

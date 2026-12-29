@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { X } from 'lucide-react';
 import type { SubagentInfo } from '../../shared/subagent-types';
 import type { ChatMessage } from '../../shared/chat-types';
 import type { WhimAPI } from '../../shared/whim-api';
@@ -96,7 +97,7 @@ export function SubagentDetailOverlay({ parentAgentId, agentId, onClose }: Subag
             {working === 'stopping' ? 'Stopping…' : 'Stop'}
           </button>
         )}
-        <button type="button" className="chat-dialog-close" onClick={onClose} aria-label="Close">✕</button>
+        <button type="button" className="row-action" onClick={onClose} title="Close" aria-label="Close"><X size={16} aria-hidden /></button>
       </header>
 
       {agent && progress && (

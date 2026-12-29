@@ -118,7 +118,7 @@ function request(
         path,
         method: init.method ?? 'GET',
         headers: {
-          ...(init.headers ?? {}),
+          ...init.headers,
           ...(init.host ? { Host: init.host } : {}),
         },
         // Node otherwise rewrites an explicitly supplied Host header.

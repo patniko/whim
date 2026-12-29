@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Chevron } from '../../views/Chevron';
 import { toolKind } from '../tool-names';
 import { parseUnifiedDiff, DiffViewer } from './DiffViewer';
 
@@ -128,7 +129,7 @@ export function ToolTile({ toolName, args: rawArgs, result, completed, success, 
       <span className="chat-tool-title">{title}</span>
       {preview && <span className="chat-tool-preview">{preview}</span>}
       <span className={completed && success === undefined ? 'chat-tool-action' : 'chat-sr-only'}>{status}</span>
-      {details && <span className={`chat-tool-chevron ${expanded ? 'expanded' : ''}`} aria-hidden="true">▸</span>}
+      {details && <Chevron open={expanded} />}
     </>
   );
 

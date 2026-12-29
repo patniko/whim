@@ -96,15 +96,6 @@ export function appendCanvasLink(label: string, url: string): void {
   canvasRef.current?.insertLink(label, url);
 }
 
-/** Swap the selected text for Markdown, if it still reads `search`. */
-export function replaceCanvasText(search: string, replacement: string): void {
-  if (canvasRef.current?.getSelectedText().trim() === search.trim()) canvasRef.current.replaceSelection(replacement);
-}
-
-export function getCanvasSelectedText(): string {
-  return canvasRef.current?.getSelectedText() ?? '';
-}
-
 export function focusCanvasEditor(): void {
   canvasRef.current?.focus();
 }

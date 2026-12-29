@@ -227,7 +227,7 @@ export class WebRemoteBinder {
     let changed = false;
 
     // Drop listeners whose address is no longer selected or no longer exists.
-    for (const [address, listener] of [...this.listeners]) {
+    for (const [address, listener] of this.listeners) {
       if (desired.has(address)) continue;
       this.listeners.delete(address);
       changed = true;

@@ -1,3 +1,5 @@
+import { icon } from './lib/icon';
+
 /**
  * The one place whim tells the user what just happened. It sits outside the
  * views, so a message shows whichever of them is open.
@@ -39,17 +41,17 @@ export function createStatusLine(host: HTMLElement): StatusLine {
       label.textContent = text;
       message.append(label);
 
-      const button = (name: string, run: () => void, className: string): void => {
+      const button = (content: string | SVGElement, run: () => void, className: string): void => {
         const element = document.createElement('button');
         element.type = 'button';
         element.className = className;
-        element.textContent = name;
+        element.append(content);
         element.addEventListener('click', () => { hide(); run(); });
         message.append(element);
       };
       for (const action of actions) button(action.label, action.run, 'status-action');
       if (error) {
-        button('✕', () => {}, 'status-dismiss');
+        button(icon('x'), () => {}, 'status-dismiss');
         message.lastElementChild!.setAttribute('aria-label', 'Dismiss');
       }
 

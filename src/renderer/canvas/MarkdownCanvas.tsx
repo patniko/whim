@@ -84,8 +84,6 @@ export interface MarkdownCanvasHandle {
   /** Show text that is in the file already. */
   replaceContent(content: string): void;
   insertLink(label: string, address: string): void;
-  replaceSelection(markdown: string): void;
-  getSelectedText(): string;
   focus(): void;
 }
 
@@ -533,8 +531,6 @@ export const MarkdownCanvas = forwardRef<MarkdownCanvasHandle, MarkdownCanvasPro
       // An earlier version stays on screen when the current one changes.
       replaceContent: content => { if (!readOnly) openDocument.receive(content); },
       insertLink: (label, address) => activeEditor()?.insertLink(label, address),
-      replaceSelection: markdown => activeEditor()?.insert(markdown),
-      getSelectedText: () => activeEditor()?.getSelectedText() ?? '',
       focus: () => activeEditor()?.focus(),
     }));
 

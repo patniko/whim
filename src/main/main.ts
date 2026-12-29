@@ -3,7 +3,6 @@
 import './app-paths';
 import './single-instance';
 import { app, BrowserWindow, globalShortcut, net, powerMonitor, protocol, session } from 'electron';
-import * as fs from 'fs';
 import * as path from 'path';
 import { initCopilot } from './ai';
 import { installAppMenu } from './app-menu';
@@ -22,6 +21,7 @@ import { closeWorkspaceForQuit } from './open-workspace';
 import { createTray, destroyTray } from './tray';
 import { cleanupAutoUpdater, initAutoUpdater, registerUpdateHandlers } from './update-service';
 import { shutdownVoice } from './voice';
+import { watchForWrites } from './watch-writes';
 import { refreshWebRemoteBindings, stopWebRemoteServer } from './web/server';
 import { createMainWindow, registerWindowIpcHandlers, showMainWindow, toggleWindow } from './window-manager';
 import { attempt } from './with-timeout';
@@ -183,9 +183,8 @@ app.whenReady().then(async () => {
 
 /** Dev mode: reload every window when its files are rebuilt. */
 function reloadOnRendererChanges(): void {
-  fs.watch(path.join(__dirname, '..', 'renderer'), { recursive: true }, (_event, filename) => {
-    if (!filename) return;
-    console.log(`[dev] Renderer file changed: ${filename}, reloading...`);
+  watchForWrites(path.join(__dirname, '..', 'renderer'), files => {
+    console.log(`[dev] Reloading, because ${files.length === 1 ? files[0] : `${files.length} files`} changed`);
     for (const win of BrowserWindow.getAllWindows()) win.webContents.reload();
   });
 }

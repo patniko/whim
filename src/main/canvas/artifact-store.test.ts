@@ -291,7 +291,7 @@ describe('publishArtifact', () => {
     writeSourceFile('b.html', '<p>b</p>');
 
     const results = await Promise.all([
-      (await publishArtifact({
+      publishArtifact({
         workspaceRoot: workspace,
         folder: FOLDER,
         spaceId: SPACE_ID,
@@ -299,8 +299,8 @@ describe('publishArtifact', () => {
         title: 'A',
         runId: 'run-a',
         sourceRelativePath: 'a.html',
-      })),
-      (await publishArtifact({
+      }),
+      publishArtifact({
         workspaceRoot: workspace,
         folder: FOLDER,
         spaceId: SPACE_ID,
@@ -308,7 +308,7 @@ describe('publishArtifact', () => {
         title: 'B',
         runId: 'run-b',
         sourceRelativePath: 'b.html',
-      })),
+      }),
     ]);
 
     const manifest = readManifest(results[0].artifact.dir)!;

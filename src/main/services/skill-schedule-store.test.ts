@@ -201,8 +201,8 @@ describe('durable skill schedules', () => {
 
   it('does not accept extra option properties as schedule identity or secret state', () => {
     const schedule = saveSkillSchedule(workspace, 'triage', 'daily', '09:00', null, {
-      ...options, ...{ skillId: 'other', id: 'injected', secret: 'not schedule data' },
-    });
+      ...options, skillId: 'other', id: 'injected', secret: 'not schedule data',
+    } as never);
     expect(schedule.skillId).toBe('triage');
     expect(schedule.id).not.toBe('injected');
     expect(JSON.stringify(schedule)).not.toContain('not schedule data');

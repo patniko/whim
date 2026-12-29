@@ -29,9 +29,10 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-export function button(label: string, className: string, onClick: () => unknown, name = label): HTMLButtonElement {
-  const node = el('button', { type: 'button', className, textContent: label });
-  if (name !== label) {
+/** A button. One that shows only an icon or a symbol needs a name. */
+export function button(content: string | SVGElement, className: string, onClick: () => unknown, name?: string): HTMLButtonElement {
+  const node = el('button', { type: 'button', className }, content);
+  if (name) {
     node.title = name;
     node.setAttribute('aria-label', name);
   }

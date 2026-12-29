@@ -80,7 +80,7 @@ export function createSchedulePicker(
     <form class="schedule-picker" role="dialog" aria-modal="true" aria-labelledby="schedule-title">
       <div class="schedule-picker-header">
         <span id="schedule-title"></span>
-        <button type="button" class="schedule-picker-close" aria-label="Close schedule">×</button>
+        <button type="button" class="row-action" aria-label="Close schedule"><svg class="icon" aria-hidden="true"><use href="#icon-x"/></svg></button>
       </div>
       <div class="schedule-picker-body">
         <div class="schedule-primary-fields">
@@ -153,7 +153,7 @@ export function createSchedulePicker(
   const sources = overlay.querySelector<HTMLDivElement>('#schedule-sources')!;
   const retry = overlay.querySelector<HTMLButtonElement>('.schedule-retry')!;
   const error = overlay.querySelector<HTMLDivElement>('.schedule-error')!;
-  const close = overlay.querySelector<HTMLButtonElement>('.schedule-picker-close')!;
+  const close = overlay.querySelector<HTMLButtonElement>('.schedule-picker-header button')!;
   const migrate = overlay.querySelector<HTMLInputElement>('#schedule-migrate-canvas');
   let busy = false;
   let sourcesLoaded = false;
@@ -221,7 +221,7 @@ export function createSchedulePicker(
     : start ? 'This skill suggests these times. It won\'t run until you save them.' : '';
   const lastRun = details?.lastRun;
   overlay.querySelector('.schedule-last-run')!.textContent = lastRun
-    ? `Last outcome: ${scheduledRunLabels[lastRun.status]} · ${formatScheduleDate(lastRun.completedAt ?? lastRun.startedAt)}${lastRun.summary ? ` — ${lastRun.summary}` : ''}`
+    ? `Last outcome: ${scheduledRunLabels[lastRun.status]} · ${formatScheduleDate(lastRun.completedAt ?? lastRun.startedAt)}${lastRun.summary ? `. ${lastRun.summary}` : ''}`
     : 'Never run yet';
 
   const loadSources = async () => {

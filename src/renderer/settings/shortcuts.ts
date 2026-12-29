@@ -8,6 +8,7 @@ import {
   modifierEventToAccelerator,
 } from '../lib/hotkeys';
 import { describeError } from '../lib/describe-error';
+import { icon } from '../lib/icon';
 import { button, el, type SettingsContext } from './dom';
 
 type HotkeyName = keyof HotkeyConfig;
@@ -41,7 +42,7 @@ export function mountShortcuts(
     binding.classList.toggle('modified', !isDefault);
     binding.setAttribute('aria-label', `${label}: ${binding.textContent}. Change`);
     binding.title = 'Change';
-    const reset = button('↩', 'hotkey-reset-btn', () => {
+    const reset = button(icon('rotate-ccw'), 'row-action', () => {
       void change(name, DEFAULT_HOTKEYS[name], () => ctx.api.resetHotkeys(name));
     }, `Reset ${label} to default`);
     reset.classList.toggle('hidden', isDefault);

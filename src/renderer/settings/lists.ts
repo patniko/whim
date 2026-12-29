@@ -1,6 +1,7 @@
 import type { CliToolDefinition, CustomMcpServer, DiscoveredMcpServer } from '../../shared/ipc-contract';
 import type { ExportDestination, ExportFormat } from '../../shared/types';
 import { describeError } from '../lib/describe-error';
+import { icon } from '../lib/icon';
 import { button, el, field, formFooter, select, type SettingsContext } from './dom';
 
 interface ListOptions<T> {
@@ -33,8 +34,8 @@ function mountList<T>(ctx: SettingsContext, options: ListOptions<T>): () => Prom
     const cards = items.map(item => {
       const { title, detail } = options.describe(item);
       return card(title, detail,
-        button('✎', 'persona-action-btn', () => openForm(item), `Edit ${title}`),
-        button('✕', 'persona-action-btn danger', () => void remove(item), `Remove ${title}`));
+        button(icon('pencil'), 'row-action', () => openForm(item), `Edit ${title}`),
+        button(icon('x'), 'row-action row-action--danger', () => void remove(item), `Remove ${title}`));
     });
     options.list.replaceChildren(...cards);
     if (!form) return;

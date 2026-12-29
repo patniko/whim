@@ -37,7 +37,7 @@ describe('typed-handler', () => {
     });
 
     it('registers a handler that receives typed args', () => {
-      const handler = vi.fn(async (_event, id: string) => true);
+      const handler = vi.fn(async (_event, _id: string) => true);
       registerHandler('space:delete', handler);
 
       expect(ipcMain.handle).toHaveBeenCalledWith('space:delete', expect.any(Function));
@@ -54,7 +54,7 @@ describe('typed-handler', () => {
     });
 
     it('registers a message handler with typed args', () => {
-      const handler = vi.fn((_event, pinned: boolean) => {});
+      const handler = vi.fn((_event, _pinned: boolean) => {});
       registerMessage('window:set-pinned', handler);
 
       expect(ipcMain.on).toHaveBeenCalledWith('window:set-pinned', expect.any(Function));

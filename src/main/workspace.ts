@@ -912,7 +912,7 @@ export async function getDocumentVersion(workspaceRoot: string, filePath: string
 /** Sanitize a filename for safe filesystem use. */
 function sanitizeFilename(name: string): string {
   // Remove path separators and null bytes
-  let safe = name.replace(/[/\\:\0]/g, '_');
+  let safe = name.replace(/[/\\:]/g, '_').split('\0').join('_');
   // Remove leading dots (hidden files)
   safe = safe.replace(/^\.+/, '');
   // Guard against Windows reserved names
