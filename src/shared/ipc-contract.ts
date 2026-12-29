@@ -5,7 +5,7 @@
  * This file is **types only** — no runtime code.
  */
 
-import type { Space, CreateSpaceInput, Attachment, AgentAnchor, AgentSession, LinkPreviewMeta, RecurrenceResult, RecallMatch, Skill, SkillContent, SkillInvocationInput, SkillInvocationResult, SkillScheduleFrequency, CanvasTarget, SpaceCanvasArtifact, UpdateState, ExportFormat, ExportDestination, ActivityStats } from './types';
+import type { Space, CreateSpaceInput, AgentAnchor, LinkPreviewMeta, RecurrenceResult, RecallMatch, Skill, SkillInvocationInput, SkillInvocationResult, SkillScheduleFrequency, CanvasTarget, SpaceCanvasArtifact, UpdateState, ExportFormat, ExportDestination, ActivityStats } from './types';
 import type { ChatEvent, ElicitationSchema, ElicitationFieldValue } from './chat-types';
 import type { SubagentInfo } from './subagent-types';
 import type { ScheduleOptions } from './skill-schedule';
@@ -652,8 +652,6 @@ export interface IpcCommands {
 
   // ── Skills ──────────────────────────────────────────────
   'skill:list': { args: []; result: Skill[] };
-  'skill:read': { args: [skillId: string]; result: SkillContent | { error: string; message?: string } };
-  'skill:write': { args: [skillId: string, frontmatter: Record<string, unknown>, body: string]; result: { success: boolean } | { error: string } };
   'skill:create': { args: [name: string]; result: Skill | { error: string; message: string } };
   'skill:create-from-prompt': { args: [description: string]; result: { agentId: string; sessionId: string } | { error: string } };
   'skill:delete': { args: [skillId: string]; result: { success: true } | { error: string; message: string } };

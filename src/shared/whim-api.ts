@@ -16,14 +16,13 @@ import type {
   CliToolDefinition,
   CustomMcpServer,
   SandboxPolicy,
-  HotkeyConfig,
   WebRemoteConfig,
   WebRemoteState,
   SettingsTarget,
 } from './ipc-contract';
 import type { ChatEvent } from './chat-types';
 import type { ScheduleOptions } from './skill-schedule';
-import type { AgentAnchor, RecurrenceResult, RecallMatch, Skill, SkillContent, SkillScheduleFrequency, CanvasTarget, UpdateState, CanvasAgentStateSnapshot, ExportFormat, ExportDestination } from './types';
+import type { AgentAnchor, RecurrenceResult, RecallMatch, SkillScheduleFrequency, CanvasTarget, UpdateState, CanvasAgentStateSnapshot, ExportFormat, ExportDestination } from './types';
 
 
 /**

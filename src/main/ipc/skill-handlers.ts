@@ -4,12 +4,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import {
   clearSkillSchedule, createSkillDocument, deleteSkillDirectory, deleteSkillSchedule, describeSkills, getSkill,
-  getSkillSchedule, isInitialized, listSkills, listSkillSchedules, readSkillDocument, removeSkill, saveSkillSchedule,
-  upsertSkill, writeDocument,
+  getSkillSchedule, isInitialized, listSkills, listSkillSchedules, removeSkill, saveSkillSchedule, upsertSkill,
 } from '../storage';
-import { rememberCanvasEditorContent, writeEditorFileWithMergeAsync } from '../services/canvas-editor-state';
 import { getConfigValue } from '../config';
-import { parseFrontmatter, serializeFrontmatter, splitFrontmatter, tryParseFrontmatter } from '../../shared/frontmatter';
+import { serializeFrontmatter } from '../../shared/frontmatter';
 import { getSkillsDir } from '../skill-watcher';
 import { pickEmoji } from '../emoji-picker';
 import { localTimeZone, validateScheduleOptions } from '../services/skill-schedule-store';
@@ -50,12 +48,6 @@ function failureFrom(cause: unknown, fallback: ErrorCode): { error: ErrorCode; m
   return failure(fallback);
 }
 
-function sameSettings(left: Record<string, unknown>, right: Record<string, unknown>): boolean {
-  const comparable = (settings: Record<string, unknown>) =>
-    JSON.stringify(Object.entries(settings).filter(([, value]) => value !== null && value !== undefined));
-  return comparable(left) === comparable(right);
-}
-
 /** Skills as the list shows them: the indexed row, the current file and this computer's schedule. */
 async function describe(workspace: string, skills: Skill[]): Promise<Skill[]> {
   const [details, schedules] = await Promise.all([describeSkills(workspace, skills), listSkillSchedules(workspace)]);
@@ -85,45 +77,6 @@ export function registerSkillHandlers(): void {
     const workspace = getConfigValue('workspace');
     if (!workspace || !isInitialized()) return [];
     return describe(workspace, await listSkills());
-  });
-
-  registerIpcHandler('skill:read', async (_event, skillId: string) => {
-    const workspace = getConfigValue('workspace');
-    if (!workspace || !isInitialized()) return { error: 'no_workspace' };
-
-    const skill = (await getSkill(skillId));
-    if (!skill) return { error: 'not_found' };
-
-    try {
-      const content = await readSkillDocument(workspace, skill.filePath);
-      rememberCanvasEditorContent(`__skill__${skillId}`, content);
-      const { frontmatter, body } = parseFrontmatter<SkillFrontmatter>(content);
-      return { frontmatter, body };
-    } catch (error) {
-      return { error: 'read_failed', message: error instanceof Error ? error.message : String(error) };
-    }
-  });
-
-  registerIpcHandler('skill:write', async (_event, skillId: string, frontmatter: Record<string, unknown>, body: string) => {
-    const workspace = getConfigValue('workspace');
-    if (!workspace || !isInitialized()) return { error: 'no_workspace' };
-
-    const skill = (await getSkill(skillId));
-    if (!skill) return { error: 'not_found' };
-
-    try {
-      const current = await readSkillDocument(workspace, skill.filePath);
-      const settings = tryParseFrontmatter(current)?.frontmatter;
-      // Keep the author's own formatting and comments unless a setting really changed.
-      const content = settings && sameSettings(settings, frontmatter)
-        ? (splitFrontmatter(current)?.block ?? '') + body
-        : serializeFrontmatter(frontmatter as SkillFrontmatter, body);
-      return await writeEditorFileWithMergeAsync(`__skill__${skillId}`, skill.filePath, content, async (merged, expected) => {
-        await writeDocument({ filePath: skill.filePath, root: workspace, content: merged, expected });
-      });
-    } catch {
-      return { error: 'write_failed' };
-    }
   });
 
   registerIpcHandler('skill:create', async (_event, name: string) => {

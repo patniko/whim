@@ -228,8 +228,6 @@ export const WEB_ACCESS: Record<IpcCommandChannel, WebAccess> = {
 
   // ── Skills — workspace content, same as spaces ──
   'skill:list': 'allow',
-  'skill:read': 'allow',
-  'skill:write': 'allow',
   'skill:create': 'allow',
   'skill:create-from-prompt': 'allow',
   'skill:delete': 'allow',

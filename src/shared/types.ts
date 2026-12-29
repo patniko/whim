@@ -327,11 +327,6 @@ export interface Skill {
   updated_at: string;
 }
 
-export interface SkillContent {
-  frontmatter: SkillFrontmatter;
-  body: string;
-}
-
 export interface SkillInvocationProvenance {
   skill_id: string;
   source: 'side-panel' | 'skill-card' | 'skill-editor' | 'schedule' | 'api';
