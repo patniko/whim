@@ -71,11 +71,6 @@ export function closeContentStore(): void {
   contentDir = null;
 }
 
-/** Return the active content directory (or null if uninitialised). */
-export function getContentDir(): string | null {
-  return contentDir;
-}
-
 /** Compute a stable digest for a piece of content. Pure / synchronous. */
 export function makeDigest(content: string): ContentDigest {
   const length = content.length;
@@ -135,18 +130,6 @@ export function readContent(relPath: string): string | null {
     return fs.readFileSync(path.join(contentDir, relPath), 'utf8');
   } catch {
     return null;
-  }
-}
-
-/** Remove a side file. Used by compaction. No-op if the file is missing. */
-export function deleteContent(relPath: string): void {
-  if (!contentDir) return;
-  if (!isContentFilename(relPath)) throw new Error('Invalid content path');
-  try {
-    fs.unlinkSync(path.join(contentDir, relPath));
-    syncDirectory(contentDir);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
 }
 
