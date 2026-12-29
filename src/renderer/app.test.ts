@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_SANDBOX_POLICY } from '../shared/ipc-contract';
 import type { AgentListAllItem, AgentPendingInteractions, AgentPersona, CanvasCommit, GitSyncStatus } from '../shared/ipc-contract';
 import type { SpaceSummary } from '../shared/paging';
 import type { CanvasTarget, Skill } from '../shared/types';
@@ -252,9 +253,9 @@ const tab = (name: string) => click(`.filter-btn[data-filter="${name}"]`);
 const labelled = (text: string, within = 'body') => [...$(within).querySelectorAll<HTMLElement>('button, [role="button"]')]
   .find(button => button.textContent!.trim() === text && !button.closest('.hidden'))!;
 
-/** Open a window the way main does: the pane, a canvas window, or the page in a browser. */
-async function start(kind: 'pane' | 'canvas' | 'browser' = 'pane'): Promise<void> {
-  const url = `http://localhost/${kind === 'canvas' ? '?mode=canvas' : ''}`;
+/** Open a window the way main does: the pane, a canvas or settings window, or the page in a browser. */
+async function start(kind: 'pane' | 'canvas' | 'settings' | 'browser' = 'pane'): Promise<void> {
+  const url = `http://localhost/${kind === 'canvas' || kind === 'settings' ? `?mode=${kind}` : ''}`;
   (window as any).happyDOM.setURL(url);
   Object.assign(window, { __whimTransport: kind === 'browser' ? 'web' : undefined });
   Object.defineProperty(window, '__whimPerformance', { configurable: true, value: undefined });
@@ -280,6 +281,7 @@ async function start(kind: 'pane' | 'canvas' | 'browser' = 'pane'): Promise<void
     emit('window:shown', { side: 'right', source: 'hotkey' });
     await settle();
   }
+  if (kind === 'settings') await vi.waitFor(() => expect($('#settings-active-title')).not.toBeNull());
 }
 
 const load = async (target: CanvasTarget) => {
@@ -670,6 +672,18 @@ describe('workers', () => {
     expect($('.filter-btn[data-filter="agents"]').getAttribute('aria-label')).toBe('Workers');
   });
 
+  it('opens Settings at the agent whose sandbox stopped a worker', async () => {
+    addWorker('w1');
+    prompts.sandboxBlocks.push({
+      agentId: 'w1', requestId: 'r1', spaceId: '__workspace__', threadId: null, source: 'policy', kind: 'network', toolName: 'curl',
+      target: 'example.com', allowedDecisions: ['allow-once'], personaHandle: 'agent',
+    } as never);
+    await start();
+    await tab('agents');
+    await click($('#space-list .sandbox-block-btn-edit'));
+    expect(sentTo('settings-window:open')).toEqual([[{ agent: 'agent' }]]);
+  });
+
   it('opens the pull request of a Copilot cloud agent', async () => {
     addWorker('w1', { source: 'cca', status: 'completed' });
     answers['agent:cloud-status'] = () => ({ status: 'completed', url: 'https://github.com/o/r/pull/7' });
@@ -781,5 +795,45 @@ describe('setup', () => {
     emit('workspace:changed', null);
     await vi.advanceTimersByTimeAsync(3_000);
     expect(isShown('#welcome-signin-btn')).toBe(true);
+  });
+});
+
+describe('the settings window', () => {
+  beforeEach(() => {
+    // Node's own localStorage hides the page's, and does not work without a file.
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} });
+    Object.assign(answers, {
+      'fonts:list': () => [],
+      'export-destinations:list': () => [],
+      'models:list-detailed': () => ({ models: [], error: null }),
+      'sandbox:get-default': () => DEFAULT_SANDBOX_POLICY,
+    });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('goes where it was asked to open', async () => {
+    await start('settings');
+    expect([isShown('#settings-overlay'), isShown('#main-view')]).toEqual([true, false]);
+    emit('settings-window:refresh', { tab: 'hotkeys' });
+    await settle();
+    expect($('#settings-active-title').textContent).toBe('Shortcuts');
+  });
+
+  it('closes on Escape, unless a form in it has edits', async () => {
+    await start('settings');
+    emit('settings-window:refresh', { agent: 'agent' });
+    await settle();
+    const instructions = $<HTMLTextAreaElement>('.persona-form textarea');
+    instructions.value = 'Be brief.';
+    instructions.dispatchEvent(new Event('input', { bubbles: true }));
+    press('Escape', {}, document.body);
+    await settle();
+    expect(sent).not.toContainEqual(['window.close']);
+    expect($('#settings-status').textContent).toContain('Save or cancel');
+
+    await click(labelled('Cancel', '.persona-form'));
+    press('Escape', {}, document.body);
+    await settle();
+    expect(sent).toContainEqual(['window.close']);
   });
 });
