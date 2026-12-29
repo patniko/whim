@@ -281,6 +281,30 @@ describe('workspace auto-commit staging', () => {
     expect(git(['ls-files', '.whim/events', '.whim/db.fingerprint.json'])).toBe('');
   });
 
+  it('leaves out files that are still being saved', async () => {
+    initGit();
+    for (const file of ['canvas.md', '.whim-save-1', '.canvas.md.1.tmp', 'index.html.tmp-1-2']) write(`space/${file}`, 'text\n');
+    await commitNow(tmpDir);
+    expect(git(['ls-files', 'space'])).toBe('space/canvas.md\n');
+  });
+
+  it('commits although a space moves to the archive meanwhile', async () => {
+    initGit();
+    write('a.md', 'first\n');
+    write('space/canvas.md', '# Space\n');
+    // Git runs this for a.md, after it listed the files and before it reads the space.
+    write('.git/move.js', `const fs = require('fs');
+      if (fs.existsSync('space')) {
+        fs.mkdirSync('.whim/archive', { recursive: true });
+        fs.renameSync('space', '.whim/archive/space');
+      }
+      process.stdin.pipe(process.stdout);`);
+    write('.git/info/attributes', 'a.md filter=move\n');
+    git(['config', 'filter.move.clean', `"${process.execPath.split(path.sep).join('/')}" .git/move.js`]);
+    await commitNow(tmpDir);
+    expect(git(['ls-files', 'space', '.whim/archive'])).toBe('.whim/archive/space/canvas.md\n');
+  });
+
   it('reports a staging failure rather than treating it as an empty commit', async () => {
     initGit();
     write('capture.md', '# Pending\n');

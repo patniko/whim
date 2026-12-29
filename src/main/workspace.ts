@@ -39,7 +39,10 @@ export function getDbPath(workspaceRoot: string): string {
   return path.join(workspaceRoot, WHIM_DIR, DB_FILE);
 }
 
-/** What each machine makes for itself. Syncing the cache's fingerprint made every pull a conflict. */
+/**
+ * What each machine makes for itself. Syncing the cache's fingerprint made every
+ * pull a conflict, and a file that is still being saved is gone before Git reads it.
+ */
 const FINGERPRINT_FILE = '.whim/db.fingerprint.json';
 const IGNORED_PATHS = [
   '.whim/*.db',
@@ -49,6 +52,9 @@ const IGNORED_PATHS = [
   '.whim/*.db-shm',
   '.whim/local/',
   `${FINGERPRINT_FILE}*`,
+  '.whim-save-*',
+  '.*.tmp',
+  '*.tmp-[0-9]*-[0-9]*',
   '.whim/events/**/.*',
   '.whim/events/**/*.tmp-*',
   '.whim/events/**/*.torn-*',
@@ -578,6 +584,16 @@ async function stageWorkspace(workspaceRoot: string): Promise<void> {
   }
 }
 
+/** Files can move while Git reads them, such as the folder of a space that is completed right then. */
+async function stageMovingWorkspace(workspaceRoot: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try { return await stageWorkspace(workspaceRoot); }
+    catch (error) {
+      if (attempt >= 3 || !/no such file|short read|unstable object/i.test(String(error))) throw error;
+    }
+  }
+}
+
 /** Committing now would record a merge that someone, or an agent, is still working on. */
 async function refuseDuringMerge(workspaceRoot: string): Promise<void> {
   const gitDir = path.resolve(workspaceRoot, (await runGitOutput(workspaceRoot, ['rev-parse', '--git-dir'])).trim());
@@ -590,7 +606,7 @@ function doCommit(workspaceRoot: string, describe = (time: string) => `space: au
   return enqueueGitOp(async () => {
     try {
       await refuseDuringMerge(workspaceRoot);
-      await stageWorkspace(workspaceRoot);
+      await stageMovingWorkspace(workspaceRoot);
       try {
         await runGit(workspaceRoot, ['diff', '--cached', '--quiet']);
         noteGitResult(workspaceRoot, 'save');
