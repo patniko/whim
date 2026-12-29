@@ -613,13 +613,15 @@ function showAppRemoteOverlay(): void {
     body.appendChild(hint);
   }
 
-  const resetBtn = document.createElement('button');
-  resetBtn.className = 'remote-overlay-reset';
-  resetBtn.title = 'Turn remote control off and on again, in case the link stopped working';
-  resetBtn.disabled = appRemoteResetting || appRemoteLoading;
-  resetBtn.textContent = appRemoteResetting ? 'Resetting…' : 'Reset link';
-  resetBtn.addEventListener('click', () => { void resetAppRemote(); });
-  body.appendChild(resetBtn);
+  if (appRemoteUrl || appRemoteResetting) {
+    const resetBtn = document.createElement('button');
+    resetBtn.className = 'remote-overlay-reset';
+    resetBtn.title = 'Turn remote control off and on again, in case the link stopped working';
+    resetBtn.disabled = appRemoteResetting || appRemoteLoading;
+    resetBtn.textContent = appRemoteResetting ? 'Resetting…' : 'Reset link';
+    resetBtn.addEventListener('click', () => { void resetAppRemote(); });
+    body.appendChild(resetBtn);
+  }
 
   const disableBtn = document.createElement('button');
   disableBtn.className = 'remote-overlay-disable';

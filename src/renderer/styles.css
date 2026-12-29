@@ -5812,8 +5812,8 @@ body.dark .canvas-voice-waveform-bar:hover {
 }
 
 .step-icon {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   display: flex;
   align-items: center;
@@ -5837,16 +5837,15 @@ body.dark .canvas-voice-waveform-bar:hover {
 .step-icon.step-running {
   width: 10px;
   height: 10px;
-  margin: 4px;
+  margin: 3px;
   background: #a855f7;
   box-shadow: 0 0 6px rgba(168, 85, 247, 0.4);
   animation: stepPulse 1.5s ease-in-out infinite;
 }
 
 .agent-card-steps .step-label {
-  font-size: var(--fs-card-title);
-  font-weight: 600;
-  color: var(--text-strong);
+  font-size: var(--fs-label);
+  color: var(--text-default);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -5855,8 +5854,8 @@ body.dark .canvas-voice-waveform-bar:hover {
 
 .step-connector {
   width: 1px;
-  height: 6px;
-  margin-left: 8.5px;
+  height: 5px;
+  margin-left: 7px;
   border-left: 2px dotted rgba(0, 0, 0, 0.12);
 }
 
@@ -5971,34 +5970,39 @@ body.dark .canvas-voice-waveform-bar:hover {
   font-size: var(--fs-label);
   font-weight: 500;
   cursor: pointer;
-  border: 1px solid rgba(0, 0, 0, 0.1);
-  transition: all 0.15s ease;
+  border: 1px solid transparent;
+  transition: background var(--motion-base) ease, border-color var(--motion-base) ease, color var(--motion-base) ease;
 }
 
-.approval-btn.approve {
-  background: #2563eb;
+/* The answer to a question an agent asks looks the same in a list and in the chat. */
+:is(.approval-btn, .chat-approval-btn).approve,
+.chat-question-btn.submit,
+.remote-overlay-copy {
+  background: var(--color-accent-fill);
   color: #fff;
-  border-color: #2563eb;
 }
 
-.approval-btn.approve:hover {
-  background: #1d4ed8;
+:is(.approval-btn, .chat-approval-btn).approve:hover,
+.chat-question-btn.submit:hover:not(:disabled),
+.remote-overlay-copy:hover {
+  background: var(--color-accent-fill-hover);
 }
 
-.approval-btn.deny {
-  background: rgba(255, 255, 255, 0.8);
-  color: #1d1d1f;
+:is(.approval-btn, .chat-approval-btn).deny {
+  border-color: var(--control-border);
+  background: var(--control-bg);
+  color: var(--text-strong);
 }
 
-.approval-btn.deny:hover {
-  background: rgba(239, 68, 68, 0.08);
-  border-color: rgba(239, 68, 68, 0.3);
+:is(.approval-btn, .chat-approval-btn).deny:hover {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-subtle);
   color: var(--color-danger-text);
 }
 
 @keyframes agentPulse {
   0%, 100% { opacity: 1; }
-  50% { opacity: 0.4; }
+  50% { opacity: 0.65; }
 }
 
 /* ── Dark theme ──────────────────────────────────────── */
@@ -6133,7 +6137,6 @@ body.dark .agent-card-summary { color: var(--text-faint); }
 body.dark .agent-card-source { color: var(--text-faint); background: rgba(255, 255, 255, 0.06); }
 body.dark .agent-card-approval { background: rgba(245, 158, 11, 0.08); border-color: rgba(245, 158, 11, 0.2); }
 body.dark .approval-kind { color: #e0e0e0; }
-body.dark .approval-btn.deny { background: rgba(255, 255, 255, 0.06); color: #e0e0e0; border-color: rgba(255, 255, 255, 0.1); }
 body.dark .space-desc { color: #e0e0e0; }
 body.dark .space-meta { color: var(--text-faint); }
 body.dark .space-check { border-color: rgba(255, 255, 255, 0.2); }
@@ -6586,8 +6589,6 @@ body.dark .chat-dialog-panel {
 }
 
 .remote-overlay-copy {
-  background: #2563eb;
-  color: white;
   border: none;
   cursor: pointer;
   font-size: var(--fs-body);
@@ -6595,10 +6596,6 @@ body.dark .chat-dialog-panel {
   padding: 8px 20px;
   border-radius: 6px;
   transition: background 0.15s ease;
-}
-
-.remote-overlay-copy:hover {
-  background: #1d4ed8;
 }
 
 .remote-overlay-disable {
@@ -7691,25 +7688,6 @@ body.dark .elicitation-input {
   border-color: var(--text-faint);
 }
 
-.chat-approval-btn.approve {
-  background: #15803d;
-  color: #fff;
-}
-
-.chat-approval-btn.approve:hover {
-  background: #166534;
-}
-
-.chat-approval-btn.deny {
-  border-color: var(--color-danger-border);
-  background: none;
-  color: var(--color-danger-text);
-}
-
-.chat-approval-btn.deny:hover {
-  background: var(--color-danger-subtle);
-}
-
 .chat-approval-result {
   margin-top: 6px;
   color: var(--text-muted);
@@ -7778,15 +7756,6 @@ body.dark .elicitation-input {
 
 body.dark .chat-question-choice.selected {
   color: #0b1b33;
-}
-
-.chat-question-btn.submit {
-  background: #2563eb;
-  color: #fff;
-}
-
-.chat-question-btn.submit:hover:not(:disabled) {
-  background: #1d4ed8;
 }
 
 .chat-question-btn:disabled {
