@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import {
   aggregateSandboxBlocks,
   planIncidentResolve,
-  truncateCommandPreview,
   type IncidentInputBlock,
 } from './sandbox-incidents';
 
@@ -162,27 +161,5 @@ describe('planIncidentResolve', () => {
   it('empty requestIds returns empty plan', () => {
     const plan = planIncidentResolve({ requestIds: [] }, 'disable');
     expect(plan).toEqual([]);
-  });
-});
-
-describe('truncateCommandPreview', () => {
-  it('returns input unchanged when within limit', () => {
-    expect(truncateCommandPreview('echo hi', 40)).toBe('echo hi');
-  });
-
-  it('truncates and adds ellipsis when over limit', () => {
-    const long = 'a'.repeat(100);
-    const out = truncateCommandPreview(long, 10);
-    expect(out).toHaveLength(10);
-    expect(out.endsWith('…')).toBe(true);
-  });
-
-  it('trims surrounding whitespace before measuring', () => {
-    expect(truncateCommandPreview('  echo hi  ', 40)).toBe('echo hi');
-  });
-
-  it('default max is 40 characters', () => {
-    const long = 'x'.repeat(60);
-    expect(truncateCommandPreview(long)).toHaveLength(40);
   });
 });

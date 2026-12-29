@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ChatMessage } from '../../shared/chat-types';
 import { ChatHistoryPaging, hasPendingInteraction, ROW_GAP, TranscriptLayout } from './transcript-layout';
 
@@ -7,6 +7,9 @@ interface Props {
   historyPaging?: ChatHistoryPaging;
   children: (message: ChatMessage) => React.ReactNode;
 }
+
+/** Scrolling down to within this many pixels of the end counts as being back at the end. */
+const FOLLOW_SLACK = 32;
 
 const MeasuredRow = memo(function MeasuredRow({ message, index, count, top, measure, children }: {
   message: ChatMessage;
@@ -38,23 +41,37 @@ const MeasuredRow = memo(function MeasuredRow({ message, index, count, top, meas
   );
 });
 
+/**
+ * The scrolling transcript. It draws only the rows near the viewport, so it also decides where the reader is: either at
+ * the end, where new output keeps them, or on a row that stays put however much changes around it.
+ */
 export function TranscriptWindow({ messages, historyPaging, children }: Props) {
   const container = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   const measured = useRef(new Map<string, number>());
   const layoutRef = useRef<TranscriptLayout | null>(null);
   const previousMessages = useRef<ChatMessage[]>([]);
-  const anchor = useRef<{ id?: string; offset: number; following: boolean }>({ offset: 0, following: true });
+  const following = useRef(true);
+  const anchor = useRef<{ id?: string; offset: number }>({ offset: 0 });
+  /** The last position written here or seen. Anything else is the reader scrolling. */
+  const knownTop = useRef(0);
   const [viewport, setViewport] = useState({ top: 0, height: 600 });
   const [, invalidate] = useState(0);
   const [focusedId, setFocusedId] = useState<string>();
   const scrollFrame = useRef<number | undefined>(undefined);
-  const layoutChanged = previousMessages.current !== messages &&
-    (previousMessages.current.length !== messages.length ||
-      previousMessages.current.some((message, index) => message.id !== messages[index]?.id));
+
+  const before = previousMessages.current;
+  const layoutChanged = before !== messages &&
+    (before.length !== messages.length || before.some((message, index) => message.id !== messages[index]?.id));
   if (!layoutRef.current || layoutChanged) {
     layoutRef.current = new TranscriptLayout(messages, measured.current);
     const retained = layoutRef.current.positions;
     for (const id of measured.current.keys()) if (!retained.has(id)) measured.current.delete(id);
+  }
+  // Sending a message always brings the reader to it.
+  const last = messages[messages.length - 1];
+  if (last?.type === 'user' && messages.length > before.length && last.id !== before[before.length - 1]?.id) {
+    following.current = true;
   }
   previousMessages.current = messages;
   const layout = layoutRef.current;
@@ -64,11 +81,25 @@ export function TranscriptWindow({ messages, historyPaging, children }: Props) {
     return indices;
   }, [messages]);
 
-  const captureAnchor = useCallback((top: number, following: boolean) => {
-    const geometry = layoutRef.current!;
-    const index = geometry.indexAt(top);
-    anchor.current = { id: geometry.ids[index], offset: top - geometry.offset(index), following };
-  }, []);
+  const captureAnchor = (top: number) => {
+    // Old unanswered prompts are loaded ahead of the history around them, so rows can still arrive below one. Hold on
+    // to an ordinary row instead.
+    const end = layout.indexAt(top + (container.current?.clientHeight || viewport.height));
+    let index = layout.indexAt(top);
+    while (index < end && hasPendingInteraction(messages[index])) index++;
+    anchor.current = { id: layout.ids[index], offset: top - layout.offset(index) };
+  };
+
+  /** Moving up, by any amount and any means, stops following. Only reaching the end again resumes it. */
+  const noteScroll = (node: HTMLDivElement) => {
+    const moved = node.scrollTop - knownTop.current;
+    if (Math.abs(moved) < 1) return;
+    knownTop.current = node.scrollTop;
+    const gap = layout.total - node.scrollTop - node.clientHeight;
+    if (moved < 0 && gap > 1) following.current = false;
+    else if (gap <= FOLLOW_SLACK) following.current = true;
+    captureAnchor(node.scrollTop);
+  };
 
   const measure = useCallback((id: string, height: number) => {
     if (layoutRef.current?.measure(id, height)) {
@@ -90,31 +121,29 @@ export function TranscriptWindow({ messages, historyPaging, children }: Props) {
     };
   }, []);
 
-  // Both prepends and late row/image/font measurements keep the same visible row.
+  // Runs after every render: new rows, older pages, and late image, font or tool-output measurements all land here.
   useLayoutEffect(() => {
     const node = container.current;
-    if (!node) return;
-    const saved = anchor.current;
-    const index = saved.id ? layout.positions.get(saved.id) : undefined;
-    const target = saved.following
-      ? Math.max(0, layout.total - node.clientHeight)
-      : index === undefined ? node.scrollTop : layout.offset(index) + saved.offset;
-    node.scrollTop = Math.max(0, target);
-    captureAnchor(node.scrollTop, saved.following);
-    setViewport(previous => previous.top === node.scrollTop ? previous : { ...previous, top: node.scrollTop });
+    if (!node || !list.current) return;
+    // Rows measure themselves before this runs, so the list may already need to be taller than React drew it. Without
+    // the new height the browser would cut the position below short.
+    list.current.style.height = `${layout.total}px`;
+    const end = Math.max(0, layout.total - node.clientHeight);
+    const index = anchor.current.id ? layout.positions.get(anchor.current.id) : undefined;
+    const target = following.current ? end
+      : index === undefined ? node.scrollTop
+      : Math.max(0, Math.min(end, layout.offset(index) + anchor.current.offset));
+    if (Math.abs(node.scrollTop - target) >= 1) node.scrollTop = target;
+    knownTop.current = node.scrollTop;
+    // The anchor comes from the reader's own scrolling, never from the position just written: that one may be clamped.
+    if (!following.current && index === undefined) captureAnchor(node.scrollTop);
+    setViewport(previous => Math.abs(previous.top - node.scrollTop) < 1 ? previous : { ...previous, top: node.scrollTop });
   });
 
-  const scrollTo = (top: number, following = false) => {
-    const node = container.current;
-    if (!node) return;
-    node.scrollTop = Math.max(0, Math.min(top, layout.total - node.clientHeight));
-    captureAnchor(node.scrollTop, following);
-    setViewport(previous => ({ ...previous, top: node.scrollTop }));
-  };
-
-  const effectiveTop = anchor.current.following ? Math.max(0, layout.total - viewport.height) :
-    anchor.current.id && layout.positions.has(anchor.current.id)
-      ? layout.offset(layout.positions.get(anchor.current.id)!) + anchor.current.offset : viewport.top;
+  const anchorIndex = anchor.current.id ? layout.positions.get(anchor.current.id) : undefined;
+  const effectiveTop = following.current ? Math.max(0, layout.total - viewport.height)
+    : anchorIndex === undefined ? viewport.top
+    : layout.offset(anchorIndex) + anchor.current.offset;
   const range = layout.window(effectiveTop, viewport.height);
   const mounted = new Set<number>();
   for (let index = range.start; index < range.end; index++) mounted.add(index);
@@ -123,32 +152,32 @@ export function TranscriptWindow({ messages, historyPaging, children }: Props) {
   const focusedIndex = focusedId ? layout.positions.get(focusedId) : undefined;
   if (focusedIndex !== undefined) mounted.add(focusedIndex);
 
+  const wantsOlder = !!historyPaging?.hasOlder && !historyPaging.loading && !historyPaging.failed &&
+    effectiveTop < Math.max(800, viewport.height * 1.5);
+  const loadOlder = historyPaging?.loadOlder;
+  useEffect(() => { if (wantsOlder) loadOlder?.(); }, [wantsOlder, loadOlder]);
+
+  const above = pendingIndices.filter(index => layout.offset(index + 1) <= effectiveTop + ROW_GAP);
+  const below = pendingIndices.filter(index => layout.offset(index) >= effectiveTop + viewport.height);
+  const reveal = (index: number) => {
+    const node = container.current;
+    if (!node) return;
+    node.scrollTop = Math.max(0, layout.offset(index) - 2 * ROW_GAP);
+    noteScroll(node);
+    setViewport(previous => ({ ...previous, top: node.scrollTop }));
+    const row = [...node.querySelectorAll<HTMLElement>('[data-message-id]')]
+      .find(candidate => candidate.dataset.messageId === messages[index].id);
+    row?.querySelector<HTMLElement>('button, input, select, textarea')?.focus({ preventScroll: true });
+  };
+  const jump = (indices: number[], next: number, className: string, arrow: string) => indices.length > 0 && (
+    <button type="button" className={`chat-float chat-float-prompt ${className}`} onClick={() => reveal(next)}>
+      {arrow} {indices.length === 1 ? 'Answer needed' : `${indices.length} answers needed`}
+    </button>
+  );
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      {(range.start > 0 || range.end < messages.length || historyPaging?.hasOlder || pendingIndices.length > 0) && (
-        <nav aria-label="Conversation navigation" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          {historyPaging?.hasOlder && (
-            <button onClick={historyPaging.loadOlder} disabled={historyPaging.loading}>
-              {historyPaging.loading ? 'Loading earlier history...' : 'Load earlier history'}
-            </button>
-          )}
-          <button disabled={range.start === 0} onClick={() => scrollTo(layout.offset(Math.max(0, range.start - 40)))}>
-            Earlier messages
-          </button>
-          <button disabled={range.end === messages.length} onClick={() => scrollTo(layout.offset(range.end - 1))}>
-            Later messages
-          </button>
-          <button onClick={() => scrollTo(layout.total, true)}>Latest messages</button>
-          {pendingIndices.length > 0 && (
-            <button onClick={() => {
-              const next = pendingIndices.find(index => layout.offset(index) > effectiveTop + 1) ?? pendingIndices[0];
-              scrollTo(layout.offset(next));
-            }}>Pending requests ({pendingIndices.length})</button>
-          )}
-        </nav>
-      )}
-      {historyPaging?.error && <div role="alert">{historyPaging.error}</div>}
-      <div className="chat-messages" ref={container} tabIndex={0} aria-label="Conversation"
+    <div className="chat-transcript">
+      <div className="chat-messages" ref={container} tabIndex={0} role="region" aria-label="Conversation"
         style={{ display: 'block', overflowAnchor: 'none', padding: 0 }}
         onFocusCapture={event => {
           const row = (event.target as HTMLElement).closest<HTMLElement>('[data-message-id]');
@@ -160,7 +189,7 @@ export function TranscriptWindow({ messages, historyPaging, children }: Props) {
         }}
         onScroll={() => {
           const node = container.current!;
-          captureAnchor(node.scrollTop, layout.total - node.scrollTop - node.clientHeight <= 100);
+          noteScroll(node);
           if (scrollFrame.current === undefined) {
             scrollFrame.current = requestAnimationFrame(() => {
               scrollFrame.current = undefined;
@@ -168,7 +197,7 @@ export function TranscriptWindow({ messages, historyPaging, children }: Props) {
             });
           }
         }}>
-        <div role="list" aria-label="Messages" style={{ position: 'relative', height: layout.total }}>
+        <div ref={list} role="list" aria-label="Messages" style={{ position: 'relative', height: layout.total }}>
           {[...mounted].sort((a, b) => a - b).map(index => (
             <MeasuredRow key={messages[index].id} message={messages[index]} index={index}
               count={messages.length} top={layout.offset(index)} measure={measure}>
@@ -177,6 +206,15 @@ export function TranscriptWindow({ messages, historyPaging, children }: Props) {
           ))}
         </div>
       </div>
+      {historyPaging?.loading && <div className="chat-float chat-float-top" role="status">Loading messages…</div>}
+      {historyPaging?.failed && (
+        <div className="chat-float chat-float-top" role="alert">
+          Couldn&apos;t load earlier messages.
+          <button type="button" className="chat-link-btn" onClick={historyPaging.loadOlder}>Retry</button>
+        </div>
+      )}
+      {!historyPaging?.loading && !historyPaging?.failed && jump(above, above[above.length - 1], 'chat-float-top', '↑')}
+      {jump(below, below[0], 'chat-float-bottom', '↓')}
     </div>
   );
 }

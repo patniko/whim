@@ -4635,9 +4635,6 @@ async function openAgentChat(agentId: string | undefined, agentPrompt: string, a
   canvasView.classList.add('hidden');
   chatView.classList.remove('hidden');
 
-  // Look up pending approval info if agent is waiting
-  const approval = agentId ? agentApprovals.get(agentId) : undefined;
-
   // Look up sandbox + yolo state from the most recent agent list data
   const agentData = detail ?? renderedAgents?.find((a: any) => a.agentId === agentId);
   const sandboxed = (agentData as any)?.sandboxed === true;
@@ -4651,8 +4648,6 @@ async function openAgentChat(agentId: string | undefined, agentPrompt: string, a
     spaceId,
     sandboxed,
     yolo,
-    pendingApprovalId: approval?.requestId,
-    pendingPermissionKind: approval?.permissionKind,
     onClose: () => closeAgentChat(),
     onOpenCli: (id: string) => { void openAgentInCli(id); },
     onOpenCanvas: spaceId ? (id: string) => { void openCanvas(id); } : undefined,

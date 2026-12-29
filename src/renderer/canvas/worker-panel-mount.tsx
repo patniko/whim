@@ -4,110 +4,56 @@ import { WorkerTiles } from './WorkerTiles';
 import { FeatureBoundary } from '../FeatureBoundary';
 const ChatView = lazy(() => import('../chat/ChatView').then(module => ({ default: module.ChatView })));
 
-// ── Types ──────────────────────────────────────────────────
-
 export interface CanvasWorkerPanelOptions {
   spaceId: string;
   onChatPaneToggle: (open: boolean) => void;
   onOpenCli: (agentId: string) => void;
 }
 
-// ── Module state ───────────────────────────────────────────
-
 let tilesRoot: Root | null = null;
 let chatRoot: Root | null = null;
-let currentOptions: CanvasWorkerPanelOptions | null = null;
+let options: CanvasWorkerPanelOptions | null = null;
+let chatPane: HTMLElement | null = null;
 let selectedAgentId: string | null = null;
-let chatPaneContainer: HTMLElement | null = null;
-let tilesContainer: HTMLElement | null = null;
+/** The worker's tile, which gets focus back when its chat closes. */
+let opener: HTMLElement | null = null;
 
-// ── Render helpers ─────────────────────────────────────────
-
-function renderTiles() {
-  if (!tilesRoot || !currentOptions) return;
-  tilesRoot.render(
-    <WorkerTiles
-      spaceId={currentOptions.spaceId}
-      selectedAgentId={selectedAgentId}
-      onSelectAgent={handleSelectAgent}
-    />
-  );
-}
-
-function renderChat() {
-  if (!chatRoot || !currentOptions || !selectedAgentId) return;
-  chatRoot.render(
-    <FeatureBoundary><Suspense fallback={<p role="status">Loading chat...</p>}>
-    <ChatView
-      agentId={selectedAgentId}
-      agentPrompt=""
-      agentStatus="running"
-      spaceId={currentOptions.spaceId}
-      onClose={closeChatPane}
-      onOpenCli={currentOptions.onOpenCli}
-    />
+function render(): void {
+  if (!options) return;
+  tilesRoot?.render(<WorkerTiles spaceId={options.spaceId} selectedAgentId={selectedAgentId} onSelectAgent={selectAgent} />);
+  chatRoot?.render(selectedAgentId && (
+    <FeatureBoundary><Suspense fallback={<p role="status">Loading chat…</p>}>
+      <ChatView agentId={selectedAgentId} spaceId={options.spaceId} onClose={closeCanvasChatPane} onOpenCli={options.onOpenCli} />
     </Suspense></FeatureBoundary>
-  );
+  ));
+  chatPane?.classList.toggle('hidden', !selectedAgentId);
 }
 
-// ── Event handlers ─────────────────────────────────────────
-
-function handleSelectAgent(agentId: string, _prompt: string, _status: string, _source?: string) {
+function selectAgent(agentId: string): void {
   if (selectedAgentId === agentId) {
-    // Toggle off if clicking same agent
-    closeChatPane();
+    closeCanvasChatPane();
     return;
   }
-
+  opener = document.activeElement as HTMLElement | null;
   selectedAgentId = agentId;
-  if (chatPaneContainer) chatPaneContainer.classList.remove('hidden');
-  currentOptions?.onChatPaneToggle(true);
-  renderTiles();
-  renderChat();
+  render();
+  options?.onChatPaneToggle(true);
 }
 
-function closeChatPane() {
-  selectedAgentId = null;
-  if (chatRoot) {
-    chatRoot.unmount();
-    chatRoot = chatPaneContainer ? createRoot(chatPaneContainer) : null;
-    // Clear contents by rendering nothing
-    chatRoot?.render(<></>);
-  }
-  if (chatPaneContainer) chatPaneContainer.classList.add('hidden');
-  currentOptions?.onChatPaneToggle(false);
-  renderTiles();
-}
-
-// ── Public API ─────────────────────────────────────────────
-
-export function mountCanvasWorkerPanel(
-  tilesEl: HTMLElement,
-  chatPaneEl: HTMLElement,
-  options: CanvasWorkerPanelOptions,
-): void {
-  tilesContainer = tilesEl;
-  chatPaneContainer = chatPaneEl;
-  currentOptions = options;
-  selectedAgentId = null;
-
-  if (tilesRoot) tilesRoot.unmount();
-  if (chatRoot) chatRoot.unmount();
-
+export function mountCanvasWorkerPanel(tilesEl: HTMLElement, chatPaneEl: HTMLElement, panelOptions: CanvasWorkerPanelOptions): void {
+  unmountCanvasWorkerPanel();
+  options = panelOptions;
+  chatPane = chatPaneEl;
   tilesRoot = createRoot(tilesEl);
   chatRoot = createRoot(chatPaneEl);
-
-  chatPaneEl.classList.add('hidden');
-  renderTiles();
+  render();
 }
 
 export function unmountCanvasWorkerPanel(): void {
-  if (tilesRoot) { tilesRoot.unmount(); tilesRoot = null; }
-  if (chatRoot) { chatRoot.unmount(); chatRoot = null; }
-  currentOptions = null;
-  selectedAgentId = null;
-  tilesContainer = null;
-  chatPaneContainer = null;
+  tilesRoot?.unmount();
+  chatRoot?.unmount();
+  chatPane?.classList.add('hidden');
+  tilesRoot = chatRoot = options = chatPane = selectedAgentId = opener = null;
 }
 
 export function isCanvasChatPaneOpen(): boolean {
@@ -115,5 +61,10 @@ export function isCanvasChatPaneOpen(): boolean {
 }
 
 export function closeCanvasChatPane(): void {
-  if (selectedAgentId) closeChatPane();
+  if (!selectedAgentId) return;
+  selectedAgentId = null;
+  render();
+  options?.onChatPaneToggle(false);
+  opener?.focus();
+  opener = null;
 }

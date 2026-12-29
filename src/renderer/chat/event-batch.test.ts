@@ -106,6 +106,28 @@ describe('pure stream reduction', () => {
     expect(apply(previous, { type: 'tool.progress', toolCallId: 't', message: 'late' })[1]).toBe(previous[1]);
   });
 
+  it('keeps progress messages on lines of their own', () => {
+    const delivered: ChatEvent[] = [];
+    const batch = createEventBatch(event => delivered.push(event));
+    batch.push({ type: 'tool.progress', toolCallId: 't', message: 'Connecting' });
+    batch.push({ type: 'tool.progress', toolCallId: 't', message: 'Downloading' });
+    batch.flush();
+    const call: ChatMessage = { id: 'tool', type: 'tool_call', toolCallId: 't', toolName: 'fetch', args: {},
+      completed: false, timestamp: '' };
+    const messages = apply(apply([call], delivered[0]), { type: 'tool.progress', toolCallId: 't', message: 'Done' });
+    expect(messages[0]).toMatchObject({ result: 'Connecting\nDownloading\nDone' });
+  });
+
+  it('adds no empty row for a turn that only called tools', () => {
+    expect(apply([], { type: 'assistant.message', messageId: 'm', content: '' })).toEqual([]);
+  });
+
+  it('marks a call that was cut off as over without calling it a success or a failure', () => {
+    const running: ChatMessage = { id: 'tool', type: 'tool_call', toolCallId: 't', toolName: 'bash', args: {},
+      completed: false, timestamp: '' };
+    expect(apply([running], { type: 'session.idle' })).toEqual([{ ...running, completed: true }]);
+  });
+
   it('continues the same answer when a follow-up is queued during streaming', () => {
     let previous = apply([], { type: 'assistant.message_delta', delta: 'initial' }, 'answer');
     previous = [...previous,

@@ -140,14 +140,3 @@ export function planIncidentResolve(
   }
   return plan;
 }
-
-/**
- * Truncate a command preview for display in narrow chrome (e.g. worker
- * tiles). Falls back to the original string when within the limit.  Caller
- * should still set the full string as a `title` attribute for hover.
- */
-export function truncateCommandPreview(target: string, max = 40): string {
-  const t = target.trim();
-  if (t.length <= max) return t;
-  return t.slice(0, Math.max(0, max - 1)) + '…';
-}

@@ -31,8 +31,9 @@ export function createEventBatch(deliver: (event: ChatEvent) => void) {
     streams.clear();
     if (!disposed) {
       for (const { event, chunks } of batch) {
-        const text = chunks.join('');
-        deliver(event.type === 'tool.progress' ? { ...event, message: text } : { ...event, delta: text });
+        // Progress comes as whole status lines, everything else as fragments of one text.
+        deliver(event.type === 'tool.progress'
+          ? { ...event, message: chunks.join('\n') } : { ...event, delta: chunks.join('') });
       }
     }
   };
@@ -66,12 +67,14 @@ export function createEventBatch(deliver: (event: ChatEvent) => void) {
   };
 }
 
+/** Nothing more is coming: stop the cursors, and mark calls that never reported back as cut off. */
 export function finalizeMessages(messages: ChatMessage[]): ChatMessage[] {
-  return messages.map(message =>
-    (message.type === 'assistant' || message.type === 'reasoning') && message.isStreaming
-      ? { ...message, isStreaming: false }
-      : message,
-  );
+  return messages.map(message => {
+    if ((message.type === 'assistant' || message.type === 'reasoning') && message.isStreaming) {
+      return { ...message, isStreaming: false };
+    }
+    return message.type === 'tool_call' && !message.completed ? { ...message, completed: true } : message;
+  });
 }
 
 /** Pure updater: no streaming IDs are mutated inside React state updaters. */
@@ -82,7 +85,7 @@ export function applyStreamEvent(
   if (event.type === 'tool.progress') {
     return messages.map(message => message.type === 'tool_call' &&
       message.toolCallId === event.toolCallId && !message.completed
-      ? { ...message, result: (message.result || '') + event.message } : message);
+      ? { ...message, result: message.result ? `${message.result}\n${event.message}` : event.message } : message);
   }
   if (event.type === 'assistant.message_delta' || event.type === 'assistant.message') {
     const stableId = event.messageId ? `assistant:${event.messageId}` : undefined;
@@ -98,10 +101,11 @@ export function applyStreamEvent(
     if (streaming && stableId && index >= 0 && messages[index].type === 'assistant'
       && !(messages[index] as import('../../shared/chat-types').AssistantMessage).isStreaming) return messages;
     if (index === -1) {
-      return [...messages, {
-        id: stableId ?? id, type: 'assistant', content: streaming ? event.delta : event.content,
-        isStreaming: streaming, timestamp,
-      }];
+      const content = streaming ? event.delta : event.content;
+      // A turn that only calls tools still ends with an empty message.
+      return content ? [...messages, {
+        id: stableId ?? id, type: 'assistant', content, isStreaming: streaming, timestamp,
+      }] : messages;
     }
     return messages.map((message, i) => i === index && message.type === 'assistant'
       ? { ...message, content: streaming ? message.content + event.delta : event.content || message.content,
@@ -115,10 +119,10 @@ export function applyStreamEvent(
     if (streaming && index >= 0 && messages[index].type === 'reasoning'
       && !(messages[index] as import('../../shared/chat-types').ReasoningMessage).isStreaming) return messages;
     if (index === -1) {
-      return [...messages, {
-        id, type: 'reasoning', reasoningId: event.reasoningId,
-        content: streaming ? event.delta : event.content, isStreaming: streaming, timestamp,
-      }];
+      const content = streaming ? event.delta : event.content;
+      return content ? [...messages, {
+        id, type: 'reasoning', reasoningId: event.reasoningId, content, isStreaming: streaming, timestamp,
+      }] : messages;
     }
     return messages.map((message, i) => i === index && message.type === 'reasoning'
       ? { ...message, content: streaming ? message.content + event.delta : event.content || message.content,

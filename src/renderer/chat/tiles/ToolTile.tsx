@@ -1,237 +1,147 @@
 import React, { useState } from 'react';
+import { toolKind } from '../tool-names';
 import { parseUnifiedDiff, DiffViewer } from './DiffViewer';
 
 interface ToolTileProps {
   toolName: string;
-  args: Record<string, unknown>;
+  /** Usually an object, but some tools take one block of text. */
+  args: Record<string, unknown> | string;
   result?: string;
   completed: boolean;
+  /** Missing on a completed call that was cut off. */
   success?: boolean;
   error?: string;
 }
 
-function friendlyPath(p: string): { name: string; dir: string } {
-  const parts = p.replace(/\\/g, '/').split('/').filter(Boolean);
-  const name = parts.pop() || p;
-  const dir = parts.length > 1 ? parts.slice(-2).join('/') : parts.join('/');
-  return { name, dir };
+const PREVIEW_LINES = 10;
+const BORDERS = { shell: 'border-green', edit: 'border-blue', read: 'border-purple', other: 'border-gold' };
+
+const errorIcon = <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><circle cx="7" cy="7" r="7" fill="var(--color-danger)"/><path d="M4.5 4.5L9.5 9.5M9.5 4.5L4.5 9.5" stroke="white" strokeWidth="1.5" strokeLinecap="round"/></svg>;
+const successIcon = <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><circle cx="7" cy="7" r="7" fill="var(--color-success)"/><path d="M4 7.2L6 9.2L10 5" stroke="white" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>;
+
+function splitPath(path: string): { name: string; dir: string } {
+  const parts = path.replace(/\\/g, '/').split('/').filter(Boolean);
+  return { name: parts.pop() || path, dir: parts.slice(-2).join('/') };
 }
 
-function getToolCategory(name: string): 'bash' | 'file_edit' | 'file_read' | 'generic' {
-  const n = name.toLowerCase();
-  if (n === 'bash' || n === 'execute_command' || n === 'shell' || n === 'run_command') return 'bash';
-  if (n === 'file_edit' || n === 'edit_file' || n === 'write_file' || n === 'create_file' || n === 'str_replace_editor' || n.includes('write') || n.includes('edit') || n.includes('create')) return 'file_edit';
-  if (n === 'file_read' || n === 'read_file' || n === 'view_file' || n === 'view' || n === 'glob' || n === 'grep' || n === 'search' || n.includes('read')) return 'file_read';
-  return 'generic';
+function firstText(args: Record<string, unknown>, ...keys: string[]): string {
+  const value = keys.map(key => args[key]).find(Boolean);
+  return value === undefined ? '' : String(value);
 }
 
-function formatToolLabel(name: string): string {
-  return name.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+function describeArgs(args: Record<string, unknown>, separator: string, limit = Infinity): string {
+  return Object.keys(args).filter(key => !key.startsWith('_')).map(key => {
+    const value = args[key];
+    const text = typeof value === 'string' ? value : JSON.stringify(value, null, limit === Infinity ? 2 : 0) ?? '';
+    return `${key}: ${text.length > limit ? `${text.slice(0, limit - 1)}…` : text}`;
+  }).join(separator);
 }
 
-function extractCommand(args: Record<string, unknown>): string {
-  return String(args.command || args.cmd || args.script || '');
+/** Text in a box that starts short. All of it is one click away. */
+function Output({ text, changes = false }: { text: string; changes?: boolean }) {
+  const [all, setAll] = useState(false);
+  const lines = text.replace(/\n$/, '').split('\n');
+  const short = lines.length > PREVIEW_LINES;
+  const shown = all || !short ? lines : lines.slice(0, PREVIEW_LINES);
+  return (
+    <div className="chat-tool-output">
+      <pre>{!changes ? shown.join('\n') : shown.map((line, index) => (
+        <span key={index} className={line[0] === '+' ? 'diff-add' : line[0] === '-' ? 'diff-remove' : undefined}>{line}{'\n'}</span>
+      ))}</pre>
+      {short && (
+        <button type="button" className="chat-tool-expand" onClick={() => setAll(!all)}>
+          {all ? 'Show less' : `Show all ${lines.length} lines`}
+        </button>
+      )}
+    </div>
+  );
 }
 
-function extractPath(args: Record<string, unknown>): string {
-  return String(args.path || args.file || args.file_path || args.filename || '');
-}
-
-function countDiffStats(result: string): { added: number; removed: number } | null {
-  if (!result) return null;
-  let added = 0, removed = 0;
-  for (const line of result.split('\n')) {
-    if (line.startsWith('+') && !line.startsWith('+++')) added++;
-    if (line.startsWith('-') && !line.startsWith('---')) removed++;
-  }
-  return (added || removed) ? { added, removed } : null;
-}
-
-export function ToolTile({ toolName, args, result, completed, success, error }: ToolTileProps) {
+export function ToolTile({ toolName, args: rawArgs, result, completed, success, error }: ToolTileProps) {
   const [expanded, setExpanded] = useState(false);
-  const category = getToolCategory(toolName);
+  const kind = toolKind(toolName);
+  const patch = typeof rawArgs === 'string' ? rawArgs : '';
+  const args = typeof rawArgs === 'string' ? {} : rawArgs ?? {};
+  const failed = completed && success === false;
+  const status = !completed ? 'Running' : failed ? 'Failed' : success ? 'Done' : 'Stopped';
 
-  const isRunning = !completed;
-  const isError = completed && !success;
-  const borderClass = isError ? 'border-error' : category === 'bash' ? 'border-green' : category === 'file_edit' ? 'border-blue' : category === 'file_read' ? 'border-purple' : 'border-gold';
-
-  // Prepare display content based on tool type
-  let icon: string;
-  let svgIcon: React.ReactNode = null;
-  let title: React.ReactNode;
+  const words = toolName.replace(/[_-]+/g, ' ');
+  let title: React.ReactNode = (
+    <span className="chat-tool-label">{kind === 'shell' ? toolName : words.charAt(0).toUpperCase() + words.slice(1)}</span>
+  );
   let preview: React.ReactNode = null;
-  let expandContent: React.ReactNode = null;
+  // What the row can't show in one line, in the order it is read: what was asked, then what came back.
+  let request = '';
+  let answer: React.ReactNode = result ? <Output text={result} /> : null;
 
-  const errorSvg = <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><circle cx="7" cy="7" r="7" fill="var(--color-danger)"/><path d="M4.5 4.5L9.5 9.5M9.5 4.5L4.5 9.5" stroke="white" strokeWidth="1.5" strokeLinecap="round"/></svg>;
-  const successSvg = <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><circle cx="7" cy="7" r="7" fill="var(--color-success)"/><path d="M4 7.2L6 9.2L10 5" stroke="white" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>;
-
-  if (!isRunning) {
-    svgIcon = isError ? errorSvg : successSvg;
-  }
-
-  if (category === 'bash') {
-    const cmd = extractCommand(args);
-    icon = isRunning ? '●' : '';
-    title = <span className="chat-tool-label">bash</span>;
-    if (cmd) {
-      preview = <span className="chat-tool-command">$ {cmd}</span>;
-    }
-    if (result) {
-      const lines = result.split('\n');
-      const previewLines = lines.slice(0, 8);
-      expandContent = (
-        <div className="chat-tool-output">
-          <pre>{expanded ? (result.length > 3000 ? result.slice(0, 3000) + '\n…(truncated)' : result) : previewLines.join('\n')}</pre>
-          {lines.length > 8 && (
-            <button className="chat-tool-expand" onClick={(e) => { e.stopPropagation(); setExpanded(!expanded); }}>
-              {expanded ? 'Show less' : `Show more (${lines.length - 8} more lines)`}
-            </button>
-          )}
-        </div>
-      );
-    } else if (cmd) {
-      // No result yet — still let the user expand to read the full command.
-      expandContent = (
-        <div className="chat-tool-output">
-          <pre className="chat-tool-wrap">$ {cmd}</pre>
-        </div>
+  if (kind === 'shell') {
+    const command = firstText(args, 'command', 'cmd', 'script') || patch;
+    if (command) preview = <span className="chat-tool-command">$ {command}</span>;
+    if (command.length > 60 || command.includes('\n') || !result) request = command && `$ ${command}`;
+  } else if (kind === 'edit' || kind === 'read') {
+    const patched = [...patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)].map(match => match[1].trim());
+    const path = patched[0] ?? firstText(args, 'path', 'file', 'file_path', 'filename');
+    if (path) {
+      const { name, dir } = splitPath(path);
+      title = (
+        <>
+          <span className="chat-tool-filename">{name}</span>
+          {dir && <span className="chat-tool-dir">{dir}</span>}
+          {patched.length > 1 && <span className="chat-tool-action">and {patched.length - 1} more</span>}
+          {kind === 'edit' && <span className="chat-tool-action">{completed ? 'edited' : 'editing'}</span>}
+        </>
       );
     }
-  } else if (category === 'file_edit') {
-    const rawPath = extractPath(args);
-    const { name, dir } = rawPath ? friendlyPath(rawPath) : { name: formatToolLabel(toolName), dir: '' };
-    icon = isRunning ? '●' : '';
-    title = (
-      <>
-        <span className="chat-tool-filename">{name}</span>
-        {dir && <span className="chat-tool-dir">{dir}</span>}
-        <span className="chat-tool-action">editing</span>
-      </>
-    );
-    const stats = result ? countDiffStats(result) : null;
-    if (stats) {
+    const pattern = firstText(args, 'pattern', 'query');
+    const diff = kind === 'edit' && result ? parseUnifiedDiff(result) : null;
+    if (diff) {
       preview = (
         <span className="chat-tool-stats">
-          {stats.added > 0 && <span className="stat-added">+{stats.added}</span>}
-          {stats.removed > 0 && <span className="stat-removed">-{stats.removed}</span>}
+          {diff.added > 0 && <span className="stat-added">+{diff.added}</span>}
+          {diff.removed > 0 && <span className="stat-removed">−{diff.removed}</span>}
         </span>
       );
+      answer = <div className="chat-tool-diff"><DiffViewer parsed={diff} /></div>;
+    } else if (pattern) {
+      preview = <span className="chat-tool-summary">{pattern}</span>;
+    } else if (kind === 'read' && result) {
+      const count = result.replace(/\n$/, '').split('\n').length;
+      preview = <span className="chat-tool-linecount">{count} line{count === 1 ? '' : 's'}</span>;
     }
-    if (result) {
-      const parsed = parseUnifiedDiff(result);
-      if (parsed) {
-        expandContent = (
-          <div className="chat-tool-diff">
-            <DiffViewer parsed={parsed} previewLines={14} />
-          </div>
-        );
-      } else {
-        const lines = result.split('\n');
-        const previewLines = lines.slice(0, 10);
-        expandContent = (
-          <div className="chat-tool-diff">
-            <pre>{(expanded ? lines : previewLines).map((line, i) => {
-              const cls = line.startsWith('+') && !line.startsWith('+++') ? 'diff-add' : line.startsWith('-') && !line.startsWith('---') ? 'diff-remove' : '';
-              return <span key={i} className={cls}>{line}{'\n'}</span>;
-            })}</pre>
-            {lines.length > 10 && (
-              <button className="chat-tool-expand" onClick={(e) => { e.stopPropagation(); setExpanded(!expanded); }}>
-                {expanded ? 'Collapse diff' : `Show full diff (${lines.length} lines)`}
-              </button>
-            )}
-          </div>
-        );
-      }
-    }
-  } else if (category === 'file_read') {
-    const rawPath = extractPath(args);
-    const { name, dir } = rawPath ? friendlyPath(rawPath) : { name: formatToolLabel(toolName), dir: '' };
-    icon = isRunning ? '●' : '';
-    title = (
-      <>
-        <span className="chat-tool-filename">{name}</span>
-        {dir && <span className="chat-tool-dir">{dir}</span>}
-      </>
-    );
-    if (result) {
-      const lineCount = result.split('\n').length;
-      preview = <span className="chat-tool-linecount">{lineCount} lines</span>;
-      expandContent = (
-        <div className="chat-tool-output">
-          <pre>{expanded ? (result.length > 3000 ? result.slice(0, 3000) + '\n…(truncated)' : result) : result.split('\n').slice(0, 10).join('\n')}</pre>
-          {lineCount > 10 && (
-            <button className="chat-tool-expand" onClick={(e) => { e.stopPropagation(); setExpanded(!expanded); }}>
-              {expanded ? 'Collapse' : `Show all (${lineCount} lines)`}
-            </button>
-          )}
-        </div>
-      );
-    }
+    if (!diff) request = patch;
   } else if (toolName === 'report_intent') {
-    const intentText = typeof args.intent === 'string' ? args.intent : '';
-    icon = isRunning ? '●' : '';
-    title = <span className="chat-tool-label">{intentText || 'Updating…'}</span>;
+    title = <span className="chat-tool-label">{firstText(args, 'intent') || 'Updating…'}</span>;
+    answer = null;
   } else {
-    // Generic tool
-    icon = isRunning ? '●' : '';
-    title = <span className="chat-tool-label">{formatToolLabel(toolName)}</span>;
-    const argKeys = Object.keys(args).filter(k => !k.startsWith('_'));
-    let summaryTruncated = false;
-    if (argKeys.length > 0) {
-      const summaryItems = argKeys.slice(0, 3).map(k => {
-        const v = typeof args[k] === 'string' ? (args[k] as string) : JSON.stringify(args[k]);
-        if ((v as string).length > 80) summaryTruncated = true;
-        const truncated = (v as string).length > 80 ? (v as string).slice(0, 77) + '…' : v;
-        return `${k}: ${truncated}`;
-      });
-      if (argKeys.length > 3) summaryTruncated = true;
-      preview = <span className="chat-tool-summary">{summaryItems.join(', ')}{argKeys.length > 3 ? ` …+${argKeys.length - 3}` : ''}</span>;
-    }
-    if (result) {
-      expandContent = (
-        <div className="chat-tool-output">
-          <pre>{expanded ? (result.length > 3000 ? result.slice(0, 3000) + '\n…(truncated)' : result) : result.split('\n').slice(0, 5).join('\n')}</pre>
-          {result.split('\n').length > 5 && (
-            <button className="chat-tool-expand" onClick={(e) => { e.stopPropagation(); setExpanded(!expanded); }}>
-              {expanded ? 'Hide details' : 'Show full data'}
-            </button>
-          )}
-        </div>
-      );
-    } else if (summaryTruncated && argKeys.length > 0) {
-      // No result yet, but the preview row was truncated — let the user expand
-      // to see all arguments pretty-printed so nothing is permanently hidden.
-      const pretty = argKeys.map(k => {
-        const v = args[k];
-        return `${k}: ${typeof v === 'string' ? v : JSON.stringify(v, null, 2)}`;
-      }).join('\n');
-      expandContent = (
-        <div className="chat-tool-output">
-          <pre className="chat-tool-wrap">{pretty}</pre>
-        </div>
-      );
-    }
+    const summary = patch || describeArgs(args, ', ', 80);
+    if (summary) preview = <span className="chat-tool-summary">{summary}</span>;
+    const full = patch || describeArgs(args, '\n');
+    if (full.length > 60 || full.includes('\n')) request = full;
   }
 
-  const hasExpandContent = !!expandContent;
+  const details = request || answer;
+  const header = (
+    <>
+      <span className={`chat-tool-status ${!completed ? 'running' : failed ? 'error' : success ? 'success' : ''}`} aria-hidden="true">
+        {!completed ? '●' : failed ? errorIcon : success ? successIcon : '–'}
+      </span>
+      <span className="chat-tool-title">{title}</span>
+      {preview && <span className="chat-tool-preview">{preview}</span>}
+      <span className={completed && success === undefined ? 'chat-tool-action' : 'chat-sr-only'}>{status}</span>
+      {details && <span className={`chat-tool-chevron ${expanded ? 'expanded' : ''}`} aria-hidden="true">▸</span>}
+    </>
+  );
 
   return (
-    <div className={`chat-tool-tile ${borderClass}`}>
-      <div
-        className="chat-tool-header"
-        onClick={hasExpandContent ? () => setExpanded(!expanded) : undefined}
-        role={hasExpandContent ? 'button' : undefined}
-        tabIndex={hasExpandContent ? 0 : undefined}
-      >
-        <span className={`chat-tool-status ${isRunning ? 'running' : isError ? 'error' : 'success'}`}>{svgIcon || icon}</span>
-        <span className="chat-tool-title">{title}</span>
-        {preview && <span className="chat-tool-preview">{preview}</span>}
-        {hasExpandContent && <span className={`chat-tool-chevron ${expanded ? 'expanded' : ''}`}>▸</span>}
-      </div>
-      {expanded && expandContent}
-      {isError && error && (
-        <div className="chat-tool-error">{error}</div>
-      )}
+    <div className={`chat-tool-tile ${failed ? 'border-error' : BORDERS[kind]}`}>
+      {details ? (
+        <button type="button" className="chat-tool-header" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {header}
+        </button>
+      ) : <div className="chat-tool-header">{header}</div>}
+      {expanded && request && <Output text={request} changes={!!patch} />}
+      {expanded && answer}
+      {failed && error && <div className="chat-tool-error">{error}</div>}
     </div>
   );
 }

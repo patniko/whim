@@ -11,7 +11,7 @@ import type { AgentRecord } from './agent-registry';
 import type { ChatEvent } from '../../shared/chat-types';
 import { createPersistenceSchema } from '../persistence-schema';
 import { createChatProjection, queryChatHistoryPage } from '../chat-history-page';
-import { parseHistoryEvents, replayBufferedEvents } from '../../renderer/chat/ChatView';
+import { replayBufferedEvents } from '../../renderer/chat/chat-events';
 import { ApprovalTile } from '../../renderer/chat/tiles/ApprovalTile';
 
 vi.mock('electron', () => ({
@@ -77,7 +77,6 @@ it('routes distinct SDK request/tool IDs through one projected tile and one perm
     const merged = replayBufferedEvents(projected, live);
     expect(merged).toHaveLength(1);
     expect(merged[0]).toMatchObject({ type: 'approval', requestId: 'broker-tool-call', responded: false });
-    expect(parseHistoryEvents(events)[0]).toMatchObject({ requestId: 'broker-tool-call' });
     const render = () => act(() => root.render(<>
       {replayBufferedEvents(queryChatHistoryPage(db, record.agentId).items, live).map(message =>
         message.type === 'approval' && <ApprovalTile key={message.id} {...message}
@@ -98,7 +97,6 @@ it('routes distinct SDK request/tool IDs through one projected tile and one perm
     expect(host.querySelectorAll('.chat-approval-tile.responded')).toHaveLength(1);
     expect(host.querySelectorAll('.chat-approval-tile.pending')).toHaveLength(0);
     expect(host.textContent).toContain('Approved');
-    expect(parseHistoryEvents(events)).toMatchObject([{ requestId: 'broker-tool-call', responded: true, approved: true }]);
     expect(rpc).toHaveBeenCalledTimes(1);
   } finally {
     act(() => root.unmount());

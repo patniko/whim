@@ -8,16 +8,17 @@ export function useHistoryPaging(
   setMessages: Dispatch<SetStateAction<ChatMessage[]>>,
 ): ChatHistoryPaging | undefined {
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string>();
+  const [failed, setFailed] = useState(false);
   const generation = useRef(0);
   const inFlight = useRef(false);
   const loadPage = source?.loadOlder;
 
-  useEffect(() => {
+  // Reset when leaving a source, not when entering the next: the transcript may ask for a page before this effect runs.
+  useEffect(() => () => {
+    generation.current++;
     inFlight.current = false;
     setLoading(false);
-    setError(undefined);
-    return () => { generation.current++; };
+    setFailed(false);
   }, [loadPage]);
 
   const loadOlder = useCallback(async () => {
@@ -25,16 +26,15 @@ export function useHistoryPaging(
     const epoch = generation.current;
     inFlight.current = true;
     setLoading(true);
-    setError(undefined);
+    setFailed(false);
     try {
       const older = await loadPage();
       if (generation.current === epoch) {
         setMessages(current => prependHistoryPage(current, older));
       }
     } catch (failure) {
-      if (generation.current === epoch) {
-        setError(failure instanceof Error ? failure.message : 'Failed to load earlier history');
-      }
+      console.error('[chat] Loading earlier messages failed:', failure);
+      if (generation.current === epoch) setFailed(true);
     } finally {
       if (generation.current === epoch) {
         inFlight.current = false;
@@ -43,5 +43,5 @@ export function useHistoryPaging(
     }
   }, [loadPage, setMessages]);
 
-  return source ? { hasOlder: source.hasOlder, loading, error, loadOlder } : undefined;
+  return source ? { hasOlder: source.hasOlder, loading, failed, loadOlder } : undefined;
 }

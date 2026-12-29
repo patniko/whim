@@ -1,15 +1,16 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { backupPollIntervalMs } from '../../transport-mode';
+import React, { useEffect, useMemo, useState } from 'react';
+import type { SubagentStatus } from '../../../shared/subagent-types';
+import { plainFailure } from '../failure-text';
+import { describeWork, subagentIcon, SUBAGENT_STATUS, useSubagent } from '../subagents';
 
-declare const whimAPI: any;
-
-export interface SubagentTileProps {
-  toolCallId: string;
+interface SubagentTileProps {
+  parentAgentId: string;
+  agentId?: string;
   name: string;
-  displayName: string;
   description: string;
   agentType: string;
-  agentId?: string;
+  /** ISO time its call was made. */
+  startedAt: string;
   completed: boolean;
   success?: boolean;
   error?: string;
@@ -17,193 +18,57 @@ export interface SubagentTileProps {
   model?: string;
   totalTokens?: number;
   totalToolCalls?: number;
-  parentAgentId: string;
   onOpenDetail?: (agentId: string) => void;
 }
 
-const AGENT_TYPE_ICONS: Record<string, string> = {
-  explore: '🔍',
-  task: '⚡',
-  'general-purpose': '🧠',
-  'rubber-duck': '🦆',
-  'code-review': '📋',
-  'configure-copilot': '⚙️',
-};
+export function SubagentTile(props: SubagentTileProps) {
+  const { parentAgentId, agentId, name, description, agentType, completed, success, onOpenDetail } = props;
+  // The event that reports the end carries the totals. A reopened chat has only the saved details.
+  const info = useSubagent(parentAgentId, completed && props.durationMs !== undefined ? undefined : agentId, !completed);
+  const status: SubagentStatus = !completed ? info?.status ?? 'running'
+    : success ? 'completed' : success === false ? 'failed' : 'cancelled';
+  const running = status === 'running';
 
-function formatElapsed(startedAt: number, completedAt?: number): string {
-  const elapsed = (completedAt ?? Date.now()) - startedAt;
-  if (elapsed < 1000) return '<1s';
-  if (elapsed < 60_000) return `${Math.floor(elapsed / 1000)}s`;
-  return `${Math.floor(elapsed / 60_000)}m ${Math.floor((elapsed % 60_000) / 1000)}s`;
-}
-
-function formatTokens(n: number): string {
-  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M';
-  if (n >= 1_000) return (n / 1_000).toFixed(1) + 'K';
-  return String(n);
-}
-
-export function SubagentTile({
-  toolCallId,
-  name,
-  displayName,
-  description,
-  agentType,
-  agentId: initialAgentId,
-  completed: initialCompleted,
-  success: initialSuccess,
-  error: initialError,
-  durationMs: initialDurationMs,
-  model: initialModel,
-  totalTokens: initialTotalTokens,
-  totalToolCalls: initialTotalToolCalls,
-  parentAgentId,
-  onOpenDetail,
-}: SubagentTileProps) {
-  const [completed, setCompleted] = useState(initialCompleted);
-  const [success, setSuccess] = useState(initialSuccess);
-  const [error, setError] = useState(initialError);
-  const [agentId, setAgentId] = useState(initialAgentId);
-  const [durationMs, setDurationMs] = useState(initialDurationMs);
-  const [model, setModel] = useState(initialModel);
-  const [totalTokens, setTotalTokens] = useState(initialTotalTokens);
-  const [totalToolCalls, setTotalToolCalls] = useState(initialTotalToolCalls);
-  const [currentIntent, setCurrentIntent] = useState<string | undefined>();
-  const [elapsedDisplay, setElapsedDisplay] = useState('');
-  const startedAt = useRef(Date.now());
-
-  // Sync props when parent updates (e.g. from event handlers)
+  const start = info?.startedAt ?? Date.parse(props.startedAt);
+  const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    setCompleted(initialCompleted);
-    setSuccess(initialSuccess);
-    setError(initialError);
-    if (initialAgentId) setAgentId(initialAgentId);
-    if (initialDurationMs !== undefined) setDurationMs(initialDurationMs);
-    if (initialModel) setModel(initialModel);
-    if (initialTotalTokens !== undefined) setTotalTokens(initialTotalTokens);
-    if (initialTotalToolCalls !== undefined) setTotalToolCalls(initialTotalToolCalls);
-  }, [initialCompleted, initialSuccess, initialError, initialAgentId, initialDurationMs, initialModel, initialTotalTokens, initialTotalToolCalls]);
+    if (!running) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [running]);
+  const duration = running ? Math.max(0, now - start)
+    : props.durationMs ?? info?.durationMs ?? (info?.completedAt ? info.completedAt - info.startedAt : undefined);
 
-  // Live polling when not completed
-  useEffect(() => {
-    if (completed || !agentId || !parentAgentId) return;
-
-    let cancelled = false;
-
-    const poll = async () => {
-      try {
-        const data = await whimAPI.subagentAPI?.read(parentAgentId, agentId);
-        if (cancelled || !data) return;
-        if (data.intent) setCurrentIntent(data.intent);
-        if (data.totalTokens !== undefined) setTotalTokens(data.totalTokens);
-        if (data.totalToolCalls !== undefined) setTotalToolCalls(data.totalToolCalls);
-        if (data.model) setModel(data.model);
-      } catch {
-        // ignore polling errors
-      }
-    };
-
-    poll();
-    // A safety net behind the subscription below, not the primary source.
-    const interval = setInterval(poll, backupPollIntervalMs(2000));
-
-    const unsub = whimAPI.subagentAPI?.onChanged?.(parentAgentId, (changed: any) => {
-      if (changed?.agentId === agentId) {
-        if (changed.intent) setCurrentIntent(changed.intent);
-        if (changed.totalTokens !== undefined) setTotalTokens(changed.totalTokens);
-        if (changed.totalToolCalls !== undefined) setTotalToolCalls(changed.totalToolCalls);
-        if (changed.model) setModel(changed.model);
-      }
-    });
-
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-      unsub?.();
-    };
-  }, [completed, agentId, parentAgentId]);
-
-  // Load persisted data for completed agents (e.g. after app restart)
-  useEffect(() => {
-    if (!completed || !parentAgentId || !agentId) return;
-    // If we already have stats from props, skip
-    if (totalTokens !== undefined && totalToolCalls !== undefined && model) return;
-
-    (async () => {
-      try {
-        const persisted = await whimAPI.subagentAPI?.listPersisted?.(parentAgentId);
-        if (!persisted) return;
-        const match = persisted.find((a: any) => a.agentId === agentId);
-        if (!match) return;
-        if (match.totalTokens !== undefined) setTotalTokens(match.totalTokens);
-        if (match.totalToolCalls !== undefined) setTotalToolCalls(match.totalToolCalls);
-        if (match.model) setModel(match.model);
-        if (match.durationMs !== undefined) setDurationMs(match.durationMs);
-      } catch { /* ignore */ }
-    })();
-  }, [completed, parentAgentId, agentId]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Elapsed time ticker
-  useEffect(() => {
-    if (completed && durationMs !== undefined) {
-      setElapsedDisplay(formatElapsed(0, durationMs));
-      return;
-    }
-
-    const tick = () => setElapsedDisplay(formatElapsed(startedAt.current));
-    tick();
-
-    if (!completed) {
-      const interval = setInterval(tick, 1000);
-      return () => clearInterval(interval);
-    }
-  }, [completed, durationMs]);
-
-  const icon = AGENT_TYPE_ICONS[agentType] || '🤖';
-  const isRunning = !completed;
-  const isFailed = completed && success === false;
-  const isSuccess = completed && success !== false;
-  const borderClass = isRunning ? 'border-running' : isFailed ? 'border-failed' : 'border-success';
-  const statusLabel = isRunning ? 'Running' : isFailed ? 'Failed' : 'Done';
-  const statusClass = isRunning ? 'status-running' : isFailed ? 'status-failed' : 'status-success';
-  const clickable = !!agentId && !!onOpenDetail;
-
-  const handleClick = () => {
-    if (clickable) onOpenDetail!(agentId!);
-  };
+  const progress = info?.progress;
+  const tokens = props.totalTokens ?? info?.totalTokens
+    ?? (progress && progress.totalInputTokens + progress.totalOutputTokens);
+  const toolCalls = props.totalToolCalls ?? info?.totalToolCalls ?? progress?.toolCallsCompleted;
+  const model = props.model ?? info?.model ?? progress?.resolvedModel;
+  const error = props.error ?? info?.error;
+  const failure = useMemo(() => status === 'failed' ? plainFailure(error, 'It stopped because of an error.') : '', [status, error]);
+  const title = name || 'Sub-agent';
+  const tone = running ? 'running' : status === 'failed' ? 'failed' : status === 'completed' ? 'success' : 'idle';
 
   return (
-    <div
-      className={`chat-subagent-tile ${borderClass} ${clickable ? 'clickable' : ''}`}
-      onClick={clickable ? handleClick : undefined}
-      role={clickable ? 'button' : undefined}
-      tabIndex={clickable ? 0 : undefined}
-    >
+    <div className={`chat-subagent-tile border-${tone}`}>
       <div className="chat-subagent-header">
-        <span className={`chat-subagent-icon ${isRunning ? 'running' : ''}`}>{icon}</span>
-        <span className="chat-subagent-name">{displayName || name}</span>
-        <span className={`chat-subagent-status ${statusClass}`}>{statusLabel}</span>
+        <span className={`chat-subagent-icon ${running ? 'running' : ''}`} aria-hidden="true">{subagentIcon(agentType)}</span>
+        {agentId && onOpenDetail ? (
+          <button type="button" className="chat-subagent-name chat-subagent-open" title="Show details"
+            onClick={() => onOpenDetail(agentId)}>
+            {title}
+          </button>
+        ) : <span className="chat-subagent-name">{title}</span>}
+        <span className={`chat-subagent-status status-${tone}`}>{SUBAGENT_STATUS[status]}</span>
       </div>
 
-      {description && (
-        <div className="chat-subagent-description">{description}</div>
-      )}
-
-      {error && (
-        <div className="chat-subagent-error">⚠️ {error}</div>
-      )}
+      {description && <div className="chat-subagent-description">{description}</div>}
+      {failure && <div className="chat-subagent-error">{failure}</div>}
 
       <div className="chat-subagent-stats">
-        <span>⏱ {elapsedDisplay}</span>
-        {totalToolCalls !== undefined && <span>🔧 {totalToolCalls}</span>}
-        {totalTokens !== undefined && <span>🎰 {formatTokens(totalTokens)}</span>}
-        {model && <span>{model}</span>}
-        {currentIntent && <span className="chat-subagent-intent">{currentIntent}</span>}
+        <span>{describeWork({ durationMs: duration, toolCalls, tokens, model })}</span>
+        {running && progress?.currentIntent && <span className="chat-subagent-intent">{progress.currentIntent}</span>}
       </div>
-
-      {clickable && (
-        <div className="chat-subagent-hint">Click to inspect</div>
-      )}
     </div>
   );
 }

@@ -225,7 +225,6 @@ export const WEB_ACCESS: Record<IpcCommandChannel, WebAccess> = {
   'chat:send-message': 'allow',
   'chat:set-model': 'allow',
 
-  'subagent:list': 'allow',
   'subagent:read': 'allow',
   'subagent:write': 'allow',
   'subagent:cancel': 'allow',

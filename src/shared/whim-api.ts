@@ -47,7 +47,6 @@ export interface IpcTransport {
 // ---------------------------------------------------------------------------
 
 export interface SubagentAPI {
-  list(parentAgentId: string): Promise<IpcCommandResult<'subagent:list'>>;
   listPersisted(parentAgentId: string): Promise<any[]>;
   read(parentAgentId: string, agentId: string): Promise<IpcCommandResult<'subagent:read'>>;
   write(parentAgentId: string, agentId: string, message: string): Promise<IpcCommandResult<'subagent:write'>>;
@@ -191,7 +190,7 @@ export interface WhimAPI {
   disableSandbox(agentId: string): Promise<{ ok?: boolean; error?: string }>;
   abortAgent(agentId: string): Promise<IpcCommandResult<'agent:abort'>>;
   openAgentCli(agentId: string): Promise<IpcCommandResult<'agent:open-cli'>>;
-  quickLaunchAgent(prompt: string, personaHandle?: string): Promise<IpcCommandResult<'agent:quick-launch'>>;
+  quickLaunchAgent(...args: IpcCommandArgs<'agent:quick-launch'>): Promise<IpcCommandResult<'agent:quick-launch'>>;
   listAllAgents(): Promise<IpcCommandResult<'agent:list-all'>>;
   listAgentPage(request?: import('./paging').AgentPageRequest): Promise<IpcCommandResult<'agent:list-page'>>;
   /** Every prompt still waiting for the user, across all agents. */
@@ -218,7 +217,7 @@ export interface WhimAPI {
   launchCliSession(): Promise<IpcCommandResult<'cli:launch-session'>>;
 
   // ── Chat ─────────────────────────────────────────────────
-  sendChatMessage(agentId: string, prompt: string, attachments?: Array<{ type: 'file'; path: string }>): Promise<IpcCommandResult<'chat:send-message'>>;
+  sendChatMessage(...args: IpcCommandArgs<'chat:send-message'>): Promise<IpcCommandResult<'chat:send-message'>>;
   setChatModel(agentId: string, model: string): Promise<IpcCommandResult<'chat:set-model'>>;
   onChatEvent(agentId: string, callback: (event: ChatEvent) => void): () => void;
 
@@ -333,6 +332,8 @@ export interface WhimAPI {
 
   // ── Platform ─────────────────────────────────────────────
   getPlatform(): string;
+  /** Absolute path of a file the user picked or dropped. Missing in a browser, which never learns it. */
+  getPathForFile?(file: File): string;
 }
 
 // ---------------------------------------------------------------------------
@@ -514,8 +515,8 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
       ipcRenderer.invoke('agent:abort', agentId),
     openAgentCli: (agentId) =>
       ipcRenderer.invoke('agent:open-cli', agentId),
-    quickLaunchAgent: (prompt, personaHandle) =>
-      ipcRenderer.invoke('agent:quick-launch', prompt, personaHandle),
+    quickLaunchAgent: (prompt, personaHandle, options) =>
+      ipcRenderer.invoke('agent:quick-launch', prompt, personaHandle, options),
     listAgentPage: (request) => ipcRenderer.invoke('agent:list-page', request),
     getPendingInteractions: () => ipcRenderer.invoke('agent:pending-interactions'),
     getAgent: (agentId) => ipcRenderer.invoke('agent:get', agentId),
@@ -563,8 +564,6 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
 
     // ── Sub-agents ───────────────────────────────────────────
     subagentAPI: {
-      list: (parentAgentId) =>
-        ipcRenderer.invoke('subagent:list', parentAgentId),
       listPersisted: (parentAgentId) =>
         ipcRenderer.invoke('subagent:list-persisted', parentAgentId),
       read: (parentAgentId, agentId) =>

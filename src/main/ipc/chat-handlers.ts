@@ -12,11 +12,6 @@ export function registerChatHandlers(): void {
   });
 
   // ── Sub-agent tracking ─────────────────────────────────
-  registerIpcHandler('subagent:list', async (_event, parentAgentId: string) => {
-    const { subagentTracker } = await import('../agent-service');
-    return subagentTracker.listSubagents(parentAgentId);
-  });
-
   registerIpcHandler('subagent:read', async (_event, parentAgentId: string, agentId: string) => {
     const { subagentTracker } = await import('../agent-service');
     const live = subagentTracker.getSubagent(parentAgentId, agentId);

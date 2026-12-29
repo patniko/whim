@@ -1,5 +1,6 @@
 import React, { memo, useMemo } from 'react';
-import type { ChatMessage } from '../../shared/chat-types';
+import type { ChatMessage, ElicitationFieldValue, ToolCallMessage } from '../../shared/chat-types';
+import { SUBAGENT_ROW } from './chat-events';
 import { UserBubble } from './tiles/UserBubble';
 import { AssistantMessage } from './tiles/AssistantMessage';
 import { ToolTile } from './tiles/ToolTile';
@@ -14,9 +15,11 @@ import type { ChatHistoryPaging } from './transcript-layout';
 
 interface MessageListProps {
   messages: ChatMessage[];
+  /** Shown while there is nothing to read. */
+  emptyText: string;
   onApprovalRespond: (requestId: string, approved: boolean) => void;
   onUserInputRespond: (requestId: string, answer: string, wasFreeform: boolean) => void;
-  onElicitationRespond: (requestId: string, action: 'accept' | 'decline' | 'cancel', content?: Record<string, unknown>) => void;
+  onElicitationRespond: (requestId: string, action: 'accept' | 'decline' | 'cancel', content?: Record<string, ElicitationFieldValue>) => void;
   onSandboxResolve: (
     agentId: string,
     requestId: string,
@@ -28,16 +31,21 @@ interface MessageListProps {
   historyPaging?: ChatHistoryPaging;
 }
 
-export const MessageList = memo(function MessageList({ messages, historyPaging, ...handlers }: MessageListProps) {
-  // ask_user already has an interactive UserInputTile; do not allocate a blank row.
-  const visibleMessages = useMemo(() => messages.filter(message =>
-    message.type !== 'tool_call' || message.toolName !== 'ask_user'), [messages]);
-  if (visibleMessages.length === 0 && !historyPaging) {
+const EVENT_ICONS = { error: '⚠️', completed: '✓', stopped: '◼', info: 'ℹ️' };
+
+export const MessageList = memo(function MessageList({ messages, emptyText, historyPaging, ...handlers }: MessageListProps) {
+  // A question has its own row while it is being asked. Saved history only has the tool call behind it.
+  const visibleMessages = useMemo(() => {
+    const asked = new Set(messages.map(message => message.type === 'user_input' ? message.question : undefined));
+    return messages.filter(message => message.type !== 'tool_call' || message.toolName !== 'ask_user' ||
+      (message.completed && !asked.has(String(message.args.question))));
+  }, [messages]);
+  if (visibleMessages.length === 0 && !historyPaging?.hasOlder) {
     return (
       <div className="chat-messages">
         <div className="chat-empty-state">
-          <span className="chat-empty-icon">💬</span>
-          <span>Watching agent activity...</span>
+          <span className="chat-empty-icon" aria-hidden="true">💬</span>
+          <span>{emptyText}</span>
         </div>
       </div>
     );
@@ -50,36 +58,41 @@ export const MessageList = memo(function MessageList({ messages, historyPaging, 
   );
 });
 
+type RowProps = Omit<MessageListProps, 'messages' | 'emptyText' | 'historyPaging'>;
+
 const MessageRow = memo(function MessageRow({
   message: msg, onApprovalRespond, onUserInputRespond, onElicitationRespond, onSandboxResolve,
   onEditSandboxConfig, parentAgentId, onOpenSubagentDetail,
-}: Omit<MessageListProps, 'messages' | 'historyPaging'> & { message: ChatMessage }) {
+}: RowProps & { message: ChatMessage }) {
   switch (msg.type) {
     case 'user':
       return <UserBubble content={msg.content} timestamp={msg.timestamp} attachments={msg.attachments} />;
     case 'assistant':
       return <AssistantMessage content={msg.content} isStreaming={msg.isStreaming} />;
     case 'tool_call':
-      if (msg.toolName === '__subagent__') {
+      if (msg.toolName === SUBAGENT_ROW) {
         return (
           <SubagentTile
-            toolCallId={msg.toolCallId}
-            name={String(msg.args.name || '')}
-            displayName={String(msg.args.displayName || 'Sub-agent')}
+            parentAgentId={parentAgentId ?? ''}
+            agentId={msg.args.agentId as string | undefined}
+            name={String(msg.args.displayName || msg.args.name || '')}
             description={String(msg.args.description || '')}
             agentType={String(msg.args.agentType || '')}
-            agentId={msg.args.agentId as string | undefined}
+            startedAt={msg.timestamp}
             completed={msg.completed}
             success={msg.success}
-            error={msg.args.error as string | undefined}
+            error={msg.error}
             durationMs={msg.args.durationMs as number | undefined}
             model={msg.args.model as string | undefined}
             totalTokens={msg.args.totalTokens as number | undefined}
             totalToolCalls={msg.args.totalToolCalls as number | undefined}
-            parentAgentId={parentAgentId || ''}
             onOpenDetail={onOpenSubagentDetail}
           />
         );
+      }
+      if (msg.toolName === 'ask_user') {
+        return <UserInputTile requestId="" question={String(msg.args.question ?? '')} responded
+          answer={savedAnswer(msg)} onRespond={onUserInputRespond} />;
       }
       return (
         <ToolTile
@@ -94,71 +107,26 @@ const MessageRow = memo(function MessageRow({
     case 'reasoning':
       return <ReasoningTile content={msg.content} isStreaming={msg.isStreaming} />;
     case 'approval':
-      return (
-        <ApprovalTile
-          requestId={msg.requestId}
-          permissionKind={msg.permissionKind}
-          intention={msg.intention}
-          path={msg.path}
-          responded={msg.responded}
-          approved={msg.approved}
-          onRespond={onApprovalRespond}
-        />
-      );
+      return <ApprovalTile {...msg} onRespond={onApprovalRespond} />;
     case 'session_event':
       return (
         <div className={`chat-session-event ${msg.eventType}`}>
-          {msg.eventType === 'error' ? '⚠️' : msg.eventType === 'info' ? 'ℹ️' : msg.eventType === 'completed' ? '✓' : '•'}{' '}
-          {msg.message || msg.eventType}
+          <span aria-hidden="true">{EVENT_ICONS[msg.eventType]}</span> {msg.message}
         </div>
       );
     case 'user_input':
-      return (
-        <UserInputTile
-          requestId={msg.requestId}
-          question={msg.question}
-          choices={msg.choices}
-          allowFreeform={msg.allowFreeform}
-          responded={msg.responded}
-          answer={msg.answer}
-          wasFreeform={msg.wasFreeform}
-          onRespond={onUserInputRespond}
-        />
-      );
+      return <UserInputTile {...msg} onRespond={onUserInputRespond} />;
     case 'elicitation':
-      return (
-        <ElicitationTile
-          requestId={msg.requestId}
-          message={msg.message}
-          requestedSchema={msg.requestedSchema}
-          mode={msg.mode}
-          elicitationSource={msg.elicitationSource}
-          responded={msg.responded}
-          action={msg.action}
-          content={msg.content}
-          onRespond={onElicitationRespond}
-        />
-      );
+      return <ElicitationTile {...msg} onRespond={onElicitationRespond} />;
     case 'sandbox_block':
-      return (
-        <SandboxBlockTile
-          requestId={msg.requestId}
-          agentId={msg.agentId}
-          source={msg.source}
-          kind={msg.kind}
-          toolName={msg.toolName}
-          target={msg.target}
-          intention={msg.intention}
-          allowedDecisions={msg.allowedDecisions}
-          layer={msg.layer}
-          personaHandle={msg.personaHandle}
-          responded={msg.responded}
-          decision={msg.decision}
-          onResolve={onSandboxResolve}
-          onEditSandboxConfig={onEditSandboxConfig}
-        />
-      );
+      return <SandboxBlockTile {...msg} onResolve={onSandboxResolve} onEditSandboxConfig={onEditSandboxConfig} />;
     default:
       return null;
   }
 });
+
+/** The answer inside what the ask_user tool told the model. See src/main/tools/ask-user.ts. */
+function savedAnswer(call: ToolCallMessage): string | undefined {
+  if (!call.success) return undefined;
+  return call.result === 'User skipped question' ? '' : (call.result ?? '').replace(/^User (?:responded|selected): /, '');
+}

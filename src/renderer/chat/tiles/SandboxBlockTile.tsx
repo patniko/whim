@@ -1,4 +1,7 @@
 import React from 'react';
+import { isWebRemote } from '../../transport-mode';
+
+type SandboxDecision = 'allow-once' | 'allow-for-session' | 'disable';
 
 interface SandboxBlockTileProps {
   requestId: string;
@@ -8,43 +11,39 @@ interface SandboxBlockTileProps {
   toolName?: string;
   target: string;
   intention?: string;
-  allowedDecisions?: Array<'allow-once' | 'allow-for-session' | 'disable'>;
+  allowedDecisions?: SandboxDecision[];
   layer?: string;
   personaHandle?: string;
   responded: boolean;
-  decision?: 'allow-once' | 'allow-for-session' | 'disable' | 'deny';
-  onResolve: (
-    agentId: string,
-    requestId: string,
-    decision: 'allow-once' | 'allow-for-session' | 'disable',
-  ) => void;
+  /** Missing when the request ended without an answer. */
+  decision?: SandboxDecision | 'deny';
+  onResolve: (agentId: string, requestId: string, decision: SandboxDecision) => void;
   onEditSandboxConfig?: (personaHandle: string) => void;
 }
 
-const DECISION_LABELS: Record<'allow-once' | 'allow-for-session' | 'disable', string> = {
-  'allow-once': 'Allow once',
-  'allow-for-session': 'Allow for session',
-  'disable': 'Disable sandbox',
+const BLOCKED: Record<SandboxBlockTileProps['kind'], string> = {
+  read: 'reading a file',
+  write: 'changing a file',
+  shell: 'a command',
+  mcp: 'a connected tool',
+  url: 'a web address',
+  'web-fetch': 'a web address',
 };
 
-const RESOLVED_LABELS: Record<NonNullable<SandboxBlockTileProps['decision']>, string> = {
+const OUTCOMES: Record<SandboxDecision | 'deny', string> = {
   'allow-once': '✓ Allowed once',
-  'allow-for-session': '✓ Allowed for session',
-  'disable': '🔓 Sandbox disabled',
+  'allow-for-session': '✓ Allowed for this worker',
+  'disable': '🔓 Sandbox turned off',
   'deny': '✗ Blocked',
 };
 
-/**
- * Inline sandbox-block tile shown in the chat thread when the broker emits
- * `sandbox.blocked`.  Mirrors the Workers-tab AgentsList SandboxBlockPanel
- * action set so the user can resolve a block (allow once / allow for session /
- * disable) without leaving the chat view.
- *
- * Renders `responded` state when the broker subsequently emits
- * `sandbox.resolved` with the matching requestId — either from the same
- * window's actions or from a resolution made elsewhere (e.g. the Workers tab
- * or an OS notification action).
- */
+/** The choices whim offers here. Turning a sandbox off is refused to browsers, so they aren't shown it. */
+export function sandboxDecisions(allowed?: SandboxDecision[]): SandboxDecision[] {
+  const decisions = allowed ?? ['allow-once', 'allow-for-session', 'disable'];
+  return isWebRemote() ? decisions.filter(decision => decision !== 'disable') : decisions;
+}
+
+/** Asks what to do about something the sandbox stopped, with the same choices as the worker's card. */
 export function SandboxBlockTile({
   requestId,
   agentId,
@@ -61,76 +60,53 @@ export function SandboxBlockTile({
   onResolve,
   onEditSandboxConfig,
 }: SandboxBlockTileProps): React.ReactElement {
-  const decisions = allowedDecisions ?? ['allow-once', 'allow-for-session', 'disable'];
-  const labels: Record<'allow-once' | 'allow-for-session' | 'disable', string> = {
-    ...DECISION_LABELS,
-    // Post-tool-shell blocks fire after MXC already denied the tool at the OS
-    // level — "Disable" then both disables the sandbox AND triggers a retry
-    // prompt via `disableSandboxForSession`, so the label sets that
-    // expectation. Pre-tool blocks just disable; the in-flight call proceeds
-    // because the broker callback returns `allow`.
-    disable: source === 'post-tool-shell' ? 'Disable sandbox & retry' : DECISION_LABELS.disable,
+  // Here the command has already run and failed, so the choice is whether to run it again without the sandbox.
+  const afterTheFact = source === 'post-tool-shell';
+  const labels: Record<SandboxDecision, string> = {
+    'allow-once': 'Allow once',
+    'allow-for-session': 'Allow for this worker',
+    'disable': afterTheFact ? 'Turn off sandbox and retry' : 'Turn off sandbox',
   };
-  const title = source === 'post-tool-shell'
-    ? 'Possible sandbox denial'
-    : `Sandbox blocked: ${kind}${toolName ? ` (${toolName})` : ''}`;
-  const layerLabel = layer
-    ? (layer.startsWith('mxc:') || layer.startsWith('mxc-only:')
-      ? `Enforced by: MXC (${layer})`
-      : `Enforced by: host (${layer})`)
-    : null;
+  const layerLabel = layer && `Enforced by: ${layer.startsWith('mxc') ? 'MXC' : 'host'} (${layer})`;
 
   return (
-    <div className={`chat-sandbox-block agent-card-sandbox-block ${responded ? 'responded' : ''}`}>
+    <div className={`chat-sandbox-block agent-card-sandbox-block ${responded ? 'responded' : ''}`} role="group" aria-label="Sandbox request">
       <div className="sandbox-block-header">
-        <span className="sandbox-block-icon">🔒</span>
+        <span className="sandbox-block-icon" aria-hidden="true">🔒</span>
         <div className="sandbox-block-info">
-          <span className="sandbox-block-title">{title}</span>
-          {personaHandle ? (
-            <span className="sandbox-block-persona">@{personaHandle}</span>
-          ) : null}
+          <span className="sandbox-block-title">
+            {afterTheFact ? 'The sandbox may have stopped this command' : `The sandbox blocked ${BLOCKED[kind]}`}
+          </span>
+          {personaHandle ? <span className="sandbox-block-persona">@{personaHandle}</span> : null}
           {layerLabel ? <span className="sandbox-block-layer">{layerLabel}</span> : null}
         </div>
       </div>
       <div className="sandbox-block-body">
         {intention ? <div className="sandbox-block-intention">{intention}</div> : null}
-        <div className="sandbox-block-target">Target: {target}</div>
+        <div className="sandbox-block-target">{toolName ? `${toolName}: ` : ''}{target}</div>
       </div>
       {responded ? (
-        <div className="sandbox-block-resolved">
-          {decision ? RESOLVED_LABELS[decision] : '✓ Resolved'}
-        </div>
+        <div className="sandbox-block-resolved">{decision ? OUTCOMES[decision] : 'Not answered'}</div>
       ) : (
         <div className="sandbox-block-actions">
-          {decisions.map(d => (
-            <button
-              key={d}
-              type="button"
-              className="sandbox-block-btn"
-              onClick={() => onResolve(agentId, requestId, d)}
-            >
-              {labels[d]}
+          {sandboxDecisions(allowedDecisions).map(choice => (
+            <button key={choice} type="button" className="sandbox-block-btn" onClick={() => onResolve(agentId, requestId, choice)}>
+              {labels[choice]}
             </button>
           ))}
-          {source === 'post-tool-shell' ? (
-            <button
-              type="button"
-              className="sandbox-block-btn"
-              onClick={() => onResolve(agentId, requestId, 'allow-once')}
-            >
+          {afterTheFact ? (
+            <button type="button" className="sandbox-block-btn" onClick={() => onResolve(agentId, requestId, 'allow-once')}>
               Ignore
             </button>
           ) : null}
           {personaHandle && onEditSandboxConfig ? (
             <button
               type="button"
-              className="sandbox-block-btn sandbox-block-btn-edit"
-              title={`Open the @${personaHandle} persona to tweak its sandbox policy. ` +
-                'Changes apply to FUTURE sessions launched with this persona — they do ' +
-                'not modify the currently blocked agent.'}
+              className="sandbox-block-btn"
+              title={`Change what @${personaHandle} may do. This applies to workers you start from now on, not to this one.`}
               onClick={() => onEditSandboxConfig(personaHandle)}
             >
-              Edit sandbox config
+              Edit sandbox settings
             </button>
           ) : null}
         </div>

@@ -53,6 +53,9 @@ export function parseUnifiedDiff(input: string): ParsedDiff | null {
   let currentHunk: DiffHunk | null = null;
   let oldLineNo = 0;
   let newLineNo = 0;
+  // How much of the current hunk is still to come, from its header.
+  let oldLeft = 0;
+  let newLeft = 0;
 
   const startFile = (oldPath: string, newPath: string): DiffFile => {
     const f: DiffFile = {
@@ -70,6 +73,8 @@ export function parseUnifiedDiff(input: string): ParsedDiff | null {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    // Inside a hunk "--- x" is a removed "-- x" line, not a file header. The same goes for "+++ x".
+    const inHunk = line[0] === '-' ? oldLeft > 0 : line[0] === '+' && newLeft > 0;
 
     if (line.startsWith('diff --git ')) {
       // diff --git a/path b/path  — extract both paths
@@ -98,14 +103,14 @@ export function parseUnifiedDiff(input: string): ParsedDiff | null {
       continue;
     }
 
-    if (line.startsWith('--- ')) {
+    if (!inHunk && line.startsWith('--- ')) {
       const path = line.slice(4).trim();
       if (!current) current = startFile(path, '');
       else current.oldPath = stripPrefix(path);
       if (path === '/dev/null' && current) current.kind = 'added';
       continue;
     }
-    if (line.startsWith('+++ ')) {
+    if (!inHunk && line.startsWith('+++ ')) {
       const path = line.slice(4).trim();
       if (!current) current = startFile('', path);
       else current.newPath = stripPrefix(path);
@@ -129,6 +134,8 @@ export function parseUnifiedDiff(input: string): ParsedDiff | null {
       current.hunks.push(currentHunk);
       oldLineNo = currentHunk.oldStart;
       newLineNo = currentHunk.newStart;
+      oldLeft = currentHunk.oldLines;
+      newLeft = currentHunk.newLines;
       continue;
     }
 
@@ -136,15 +143,19 @@ export function parseUnifiedDiff(input: string): ParsedDiff | null {
 
     // "\ No newline at end of file" — skip
     if (line.startsWith('\\')) continue;
+    // What follows a finished hunk, like the diff's last line break, is not an empty line of the file.
+    if (line === '' && oldLeft <= 0 && newLeft <= 0) continue;
 
     const first = line.charAt(0);
     if (first === '+') {
       currentHunk.lines.push({ kind: 'add', text: line.slice(1), newNum: newLineNo });
       newLineNo++;
+      newLeft--;
       if (current) current.added++;
     } else if (first === '-') {
       currentHunk.lines.push({ kind: 'remove', text: line.slice(1), oldNum: oldLineNo });
       oldLineNo++;
+      oldLeft--;
       if (current) current.removed++;
     } else {
       // context (space) — also handle bare empty lines as context
@@ -152,6 +163,8 @@ export function parseUnifiedDiff(input: string): ParsedDiff | null {
       currentHunk.lines.push({ kind: 'context', text, oldNum: oldLineNo, newNum: newLineNo });
       oldLineNo++;
       newLineNo++;
+      oldLeft--;
+      newLeft--;
     }
   }
 
@@ -188,33 +201,20 @@ function fileKindLabel(kind: DiffFileKind): string {
   }
 }
 
-interface DiffViewerProps {
-  parsed: ParsedDiff;
-  // When true, only render an initial slice of lines per file with an
-  // "Expand" affordance. Default true.
-  collapsible?: boolean;
-  previewLines?: number;
-}
+/** Lines shown per file until the reader asks for the rest. */
+const PREVIEW_LINES = 14;
 
-export function DiffViewer({ parsed, collapsible = true, previewLines = 14 }: DiffViewerProps) {
+export function DiffViewer({ parsed }: { parsed: ParsedDiff }) {
   return (
     <div className="diff-viewer">
-      {parsed.files.map((file, i) => (
-        <DiffFileBlock key={i} file={file} collapsible={collapsible} previewLines={previewLines} />
-      ))}
+      {parsed.files.map((file, i) => <DiffFileBlock key={i} file={file} />)}
     </div>
   );
 }
 
-interface DiffFileBlockProps {
-  file: DiffFile;
-  collapsible: boolean;
-  previewLines: number;
-}
-
-function DiffFileBlock({ file, collapsible, previewLines }: DiffFileBlockProps) {
+function DiffFileBlock({ file }: { file: DiffFile }) {
   const totalLines = useMemo(() => file.hunks.reduce((n, h) => n + h.lines.length, 0), [file.hunks]);
-  const shouldCollapse = collapsible && totalLines > previewLines;
+  const shouldCollapse = totalLines > PREVIEW_LINES;
   const [expanded, setExpanded] = useState(!shouldCollapse);
 
   const displayPath = file.newPath && file.newPath !== '/dev/null' ? file.newPath : file.oldPath;
@@ -223,7 +223,7 @@ function DiffFileBlock({ file, collapsible, previewLines }: DiffFileBlockProps) 
   const kindLabel = fileKindLabel(file.kind);
 
   // Build the flat list of (hunk, line) entries we will render.
-  let budget = expanded ? Infinity : previewLines;
+  let budget = expanded ? Infinity : PREVIEW_LINES;
   const renderedHunks: Array<{ hunk: DiffHunk; lines: DiffLine[]; truncated: boolean }> = [];
   for (const hunk of file.hunks) {
     if (budget <= 0) break;
@@ -236,7 +236,7 @@ function DiffFileBlock({ file, collapsible, previewLines }: DiffFileBlockProps) 
     budget -= take;
   }
 
-  // How wide to size the gutter — fit the largest line number we render.
+  // How wide to size the gutter: fit the largest line number we render.
   const maxLineNo = useMemo(() => {
     let m = 0;
     for (const h of file.hunks) {
@@ -292,7 +292,7 @@ function DiffFileBlock({ file, collapsible, previewLines }: DiffFileBlockProps) 
         <button
           type="button"
           className="diff-file-expand"
-          onClick={(e) => { e.stopPropagation(); setExpanded(!expanded); }}
+          onClick={() => setExpanded(!expanded)}
         >
           {expanded ? 'Collapse diff' : `Show full diff (${totalLines} lines)`}
         </button>

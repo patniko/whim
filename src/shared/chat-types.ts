@@ -37,6 +37,7 @@ export interface ToolCallMessage {
   args: Record<string, unknown>;
   result?: string;
   completed: boolean;
+  /** Missing on a completed call that was cut off before it could finish. */
   success?: boolean;
   error?: string;
   timestamp: string;
@@ -59,7 +60,10 @@ export interface ApprovalMessage {
   permissionKind: string;
   intention?: string;
   path?: string;
+  /** Exactly what is being approved. */
+  detail?: string;
   responded: boolean;
+  /** Missing when the prompt ended without an answer. The other prompts mark that the same way. */
   approved?: boolean;
   timestamp: string;
 }
@@ -67,8 +71,8 @@ export interface ApprovalMessage {
 export interface SessionEventMessage {
   id: string;
   type: 'session_event';
-  eventType: 'idle' | 'error' | 'completed' | 'started' | 'info';
-  message?: string;
+  eventType: 'error' | 'completed' | 'stopped' | 'info';
+  message: string;
   timestamp: string;
 }
 
@@ -99,6 +103,7 @@ export interface ElicitationMessage {
   message: string;
   requestedSchema?: ElicitationSchema;
   mode?: 'form' | 'url';
+  url?: string;
   elicitationSource?: string;
   responded: boolean;
   action?: 'accept' | 'decline' | 'cancel';
@@ -130,7 +135,7 @@ export interface SandboxBlockMessage {
   layer?: string;
   personaHandle?: string;
   responded: boolean;
-  decision?: 'allow-once' | 'allow-for-session' | 'disable';
+  decision?: 'allow-once' | 'allow-for-session' | 'disable' | 'deny';
   timestamp: string;
 }
 
@@ -138,7 +143,6 @@ export interface ChatAttachment {
   type: 'file';
   name: string;
   path: string;
-  mimeType?: string;
 }
 
 // Events sent from main process to renderer via IPC
@@ -160,11 +164,11 @@ type ChatEventPayload =
   | { type: 'tool.complete'; toolCallId: string; result: string; success: boolean; error?: string }
   | { type: 'session.idle' }
   | { type: 'session.error'; message: string }
-  | { type: 'approval.needed'; requestId: string; agentId: string; permissionKind: string; intention?: string; path?: string }
+  | { type: 'approval.needed'; requestId: string; agentId: string; permissionKind: string; intention?: string; path?: string; detail?: string }
   | { type: 'approval.resolved'; requestId: string; approved: boolean }
   | { type: 'user_input.requested'; requestId: string; agentId: string; question: string; choices?: string[]; allowFreeform?: boolean }
   | { type: 'user_input.resolved'; requestId: string; answer: string; wasFreeform: boolean }
-  | { type: 'elicitation.requested'; requestId: string; agentId: string; message: string; requestedSchema?: ElicitationSchema; mode?: 'form' | 'url'; elicitationSource?: string }
+  | { type: 'elicitation.requested'; requestId: string; agentId: string; message: string; requestedSchema?: ElicitationSchema; mode?: 'form' | 'url'; url?: string; elicitationSource?: string }
   | { type: 'elicitation.resolved'; requestId: string; action: 'accept' | 'decline' | 'cancel'; content?: Record<string, ElicitationFieldValue> }
   | { type: 'subagent.started'; toolCallId: string; name: string; displayName: string; description: string; agentId?: string }
   | { type: 'subagent.completed'; toolCallId: string; name: string; agentId?: string; durationMs?: number; model?: string; totalTokens?: number; totalToolCalls?: number }
@@ -185,7 +189,7 @@ type ChatEventPayload =
   | {
       type: 'sandbox.resolved';
       requestId: string;
-      decision: 'allow-once' | 'allow-for-session' | 'disable';
+      decision: 'allow-once' | 'allow-for-session' | 'disable' | 'deny';
     }
   | {
       type: 'sandbox.disabled';

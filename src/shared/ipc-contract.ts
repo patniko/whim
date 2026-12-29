@@ -7,7 +7,7 @@
 
 import type { Space, CreateSpaceInput, Attachment, AgentAnchor, AgentSession, LinkPreviewMeta, RecurrenceResult, RecallMatch, Skill, SkillContent, SkillInvocationInput, SkillInvocationResult, SkillScheduleFrequency, CanvasTarget, SpaceCanvasArtifact, UpdateState, ExportFormat, ExportDestination, ActivityStats } from './types';
 import type { ChatEvent, ElicitationSchema, ElicitationFieldValue } from './chat-types';
-import type { SubagentSummary, SubagentInfo } from './subagent-types';
+import type { SubagentInfo } from './subagent-types';
 import type { ScheduleOptions } from './skill-schedule';
 import type { SpacePageRequest, PageRequest, SpacePage, Page, ChatHistoryPage, AgentPageRequest, AgentPage } from './paging';
 
@@ -75,6 +75,8 @@ export interface AgentListItem {
   selectedText: string;
   quotedText: string;
   anchor: AgentAnchor;
+  /** The model this worker uses; missing when the runtime chose it. */
+  model?: string | null;
 }
 
 export interface AgentListAllItem extends AgentListItem {
@@ -585,7 +587,17 @@ export interface IpcCommands {
     args: [agentId: string, requestId: string, decision: 'allow-once' | 'allow-for-session' | 'disable'];
     result: { ok: true } | { error: string };
   };
-  'agent:quick-launch': { args: [prompt: string, personaHandle?: string]; result: { agentId: string; sessionId: string } | { error: string } };
+  'agent:quick-launch': {
+    args: [prompt: string, personaHandle?: string, options?: {
+      model?: string;
+      attachments?: Array<{ path: string; displayName?: string }>;
+      yolo?: boolean;
+      remote?: boolean;
+      /** Folder for this worker alone; the workspace folder when omitted. */
+      workingDirectory?: string;
+    }];
+    result: { agentId: string; sessionId: string } | { error: string };
+  };
   'agent:launch-document': {
     args: [spaceId: string, options?: { personaHandle?: string | null; promptOverride?: string }];
     result: { agentId: string; sessionId: string } | { error: string };
@@ -623,13 +635,12 @@ export interface IpcCommands {
 
   // ── Chat ─────────────────────────────────────────────────
   'chat:send-message': {
-    args: [agentId: string, prompt: string, attachments?: Array<{ type: 'file'; path: string }>];
+    args: [agentId: string, prompt: string, attachments?: Array<{ type: 'file'; path: string; displayName?: string }>];
     result: { error?: string; restarted?: boolean; messageId?: string };
   };
   'chat:set-model': { args: [agentId: string, model: string]; result: { error?: string } };
 
   // ── Sub-agents ───────────────────────────────────────────
-  'subagent:list': { args: [parentAgentId: string]; result: SubagentSummary[] };
   'subagent:read': { args: [parentAgentId: string, agentId: string]; result: SubagentInfo | null };
   'subagent:write': { args: [parentAgentId: string, agentId: string, message: string]; result: { success: boolean; error?: string } };
   'subagent:cancel': { args: [parentAgentId: string, agentId: string]; result: { success: boolean; error?: string } };

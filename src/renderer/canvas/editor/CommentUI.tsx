@@ -511,7 +511,6 @@ export function CommentPopover({
                     allowFreeform={interaction.allowFreeform}
                     responded={!!interaction.responded}
                     answer={interaction.answer}
-                    wasFreeform={interaction.wasFreeform}
                     onRespond={(requestId, answer, wasFreeform) => onUserInputRespond?.(requestId, answer, wasFreeform)}
                   />
                 );
