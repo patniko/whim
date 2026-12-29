@@ -139,6 +139,8 @@ export const WEB_ACCESS: Record<IpcCommandChannel, WebAccess> = {
   'workspace:git-status': 'allow',
   'workspace:git-push': 'allow',
   'workspace:git-pull': 'allow',
+  // It copies everything in the folder, which is for the person at the computer to decide.
+  'workspace:git-init': 'deny',
 
   // ── Canvas ──
   'canvas:read': 'allow',

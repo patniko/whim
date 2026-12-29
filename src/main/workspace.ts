@@ -336,10 +336,32 @@ const LOCAL_GIT_TIMEOUT_MS = 120_000;
 /** Never ask in the background, and fail in English so `describeGitError` can tell what happened. */
 const gitEnvironment = () => ({ ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' });
 
+let gitReady: Promise<void> | undefined;
+
+/** Rejects like a missing program when running `git` would do nothing useful. */
+function requireGit(): Promise<void> {
+  gitReady ??= findGit().catch(error => { gitReady = undefined; throw error; });
+  return gitReady;
+}
+
+/** On a Mac without Apple's developer tools, all that `git` does is ask the user to install them. */
+async function findGit(): Promise<void> {
+  if (process.platform !== 'darwin') return;
+  const folder = (process.env.PATH ?? '').split(path.delimiter).find(dir => fs.existsSync(path.join(dir, 'git')));
+  if (folder !== '/usr/bin') return;
+  await new Promise<void>((resolve, reject) => {
+    execFile('/usr/bin/xcode-select', ['-p'], error => {
+      if (error) reject(Object.assign(new Error('Git is not installed'), { code: 'ENOENT' }));
+      else resolve();
+    });
+  });
+}
+
 /** Run Git. With `visitPath`, its output is a NUL-separated list that can be longer than memory allows. */
 async function runGit(
   workspaceRoot: string, args: string[], visitPath?: (file: string) => Promise<void>,
 ): Promise<void> {
+  await requireGit();
   const child = spawn('git', args, {
     cwd: workspaceRoot, timeout: LOCAL_GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], env: gitEnvironment(),
   });
@@ -379,7 +401,8 @@ async function runGit(
   }
 }
 
-function runGitOutput(workspaceRoot: string, args: string[]): Promise<string> {
+async function runGitOutput(workspaceRoot: string, args: string[]): Promise<string> {
+  await requireGit();
   return new Promise((resolve, reject) => {
     execFile('git', args, {
       cwd: workspaceRoot, timeout: LOCAL_GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, env: gitEnvironment(),
@@ -391,7 +414,8 @@ function runGitOutput(workspaceRoot: string, args: string[]): Promise<string> {
 }
 
 /** Run a git command with longer timeout for network operations (fetch/push/pull). */
-function runGitNetwork(workspaceRoot: string, args: string[], signal?: AbortSignal): Promise<string> {
+async function runGitNetwork(workspaceRoot: string, args: string[], signal?: AbortSignal): Promise<string> {
+  await requireGit();
   const end = startTiming('git.network');
   return new Promise((resolve, reject) => {
     execFile('git', args, {
@@ -411,14 +435,14 @@ function runGitNetwork(workspaceRoot: string, args: string[], signal?: AbortSign
 /** A failure whose message is already meant for the user. */
 export class UserFacingError extends Error {}
 
+const UNREACHABLE = "Git couldn't reach the remote. Check your connection and try again.";
 const GIT_PROBLEMS: Array<[pattern: RegExp, message: string]> = [
-  [/tell me who you are|empty ident|user\.(?:name|email)/i, "Git doesn't know who you are. Set user.name and user.email in Git, then try again."],
   [/dubious ownership/i, "Git doesn't trust this folder because it belongs to another user."],
   [/index\.lock|another git process/i, 'Another program is using Git in this workspace. Close it and try again.'],
   [/authentication failed|could not read (?:username|password)|permission denied \(|permission to .* denied|prompts disabled|error: 40[13]|host key verification/i,
     "Git couldn't sign in to the remote. Check that you have access to it."],
   [/could not resolve host|unable to access|could not connect|connection (?:timed out|refused|reset)|network is unreachable|could not read from remote/i,
-    "Git couldn't reach the remote. Check your connection and try again."],
+    UNREACHABLE],
   [/\[rejected\]|non-fast-forward|fetch first/i, 'The remote has new changes. Pull first, then push.'],
   [/unrelated histories/i, "This workspace and its remote have nothing in common, so Git can't combine them."],
   [/would be overwritten/i, "Pulling would replace files here that aren't saved in Git. Files over 50 MB are never saved; move them and try again."],
@@ -470,6 +494,12 @@ const MAX_COMMITTED_FILE_SIZE = 50 * 1024 * 1024;
 const EVENTS_PATH = `${WHIM_DIR}/events`;
 /** Every commit whim makes happens in the background, where nobody can answer a signing prompt. */
 const COMMIT_COMMAND = ['-c', 'commit.gpgsign=false', 'commit', '--quiet', '--no-verify'];
+
+/** Git refuses to commit when it can't tell who the user is, which someone who never set it up can't help. */
+function committer(workspaceRoot: string): Promise<string[]> {
+  return runGit(workspaceRoot, ['var', 'GIT_COMMITTER_IDENT'])
+    .then(() => [], () => ['-c', 'user.name=whim', '-c', 'user.email=whim@localhost']);
+}
 
 async function visitOversizedFiles(
   workspaceRoot: string, args: string[], visit: (file: string) => Promise<void>, visitAny?: (file: string) => void,
@@ -572,7 +602,7 @@ function doCommit(workspaceRoot: string, describe = (time: string) => `space: au
       const time = new Date().toLocaleString('en-US', {
         month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
       });
-      await runGit(workspaceRoot, [...COMMIT_COMMAND, '-m', describe(time)]);
+      await runGit(workspaceRoot, [...await committer(workspaceRoot), ...COMMIT_COMMAND, '-m', describe(time)]);
       noteGitResult(workspaceRoot, 'save');
       // Notify renderer so history panel can refresh
       notifyAllWindows('workspace:committed');
@@ -611,7 +641,7 @@ export async function commitNow(workspaceRoot: string, describe?: (time: string)
 
 // ── Git sync ────────────────────────────────────────────
 
-/** Get sync status relative to the upstream tracking branch. */
+/** Get sync status relative to the upstream tracking branch, or to the remote before there is one. */
 export async function getGitSyncStatus(workspaceRoot: string): Promise<GitSyncStatus> {
   const { save, remote } = gitProblems.get(workspaceRoot) ?? {};
   const unavailable = (unavailableReason: GitSyncStatus['unavailableReason'], branch: string | null = null): GitSyncStatus =>
@@ -630,13 +660,19 @@ export async function getGitSyncStatus(workspaceRoot: string): Promise<GitSyncSt
   } catch {
     return unavailable('detached-head');
   }
+  const problem = save ?? remote;
+  const available = (ahead: number, behind: number): GitSyncStatus =>
+    ({ available: true, branch, ahead: ahead || 0, behind: behind || 0, ...(problem ? { problem } : {}) });
   try {
     const counts = await runGitOutput(workspaceRoot, ['rev-list', '--count', '--left-right', `HEAD...${branch}@{upstream}`]);
     const [ahead, behind] = counts.trim().split(/\s+/).map(Number);
-    const problem = save ?? remote;
-    return { available: true, branch, ahead: ahead || 0, behind: behind || 0, ...(problem ? { problem } : {}) };
+    return available(ahead, behind);
+  } catch { /* It has none yet. The first push sets it. */ }
+  try {
+    await runGit(workspaceRoot, ['remote', 'get-url', 'origin']);
+    return available(Number(await runGitOutput(workspaceRoot, ['rev-list', '--count', 'HEAD', '--not', '--remotes=origin'])), 0);
   } catch {
-    return unavailable('no-upstream', branch);
+    return unavailable('no-remote', branch);
   }
 }
 
@@ -647,7 +683,9 @@ export async function gitFetchOrigin(workspaceRoot: string, background = false):
       await runGitNetwork(workspaceRoot, ['fetch', 'origin', '--quiet'], signal);
       noteGitResult(workspaceRoot, 'remote');
     } catch (error) {
-      if (!signal.aborted) noteGitResult(workspaceRoot, 'remote', describeGitError(error));
+      const problem = describeGitError(error);
+      // Being offline is no failure when nobody asked. There is another try soon.
+      if (!signal.aborted && !(background && problem === UNREACHABLE)) noteGitResult(workspaceRoot, 'remote', problem);
       throw error;
     }
   }, background);
@@ -660,7 +698,10 @@ const currentBranch = async (workspaceRoot: string) =>
 export async function gitPush(workspaceRoot: string): Promise<{ ok: true } | { error: string }> {
   try {
     await commitNow(workspaceRoot);
-    await enqueueGitOp(async () => runGitNetwork(workspaceRoot, ['push', 'origin', await currentBranch(workspaceRoot)]));
+    await enqueueGitOp(async () => {
+      const hasUpstream = await runGit(workspaceRoot, ['rev-parse', '--verify', '--quiet', '@{upstream}']).then(() => true, () => false);
+      await runGitNetwork(workspaceRoot, ['push', ...(hasUpstream ? [] : ['--set-upstream']), 'origin', await currentBranch(workspaceRoot)]);
+    });
     noteGitResult(workspaceRoot, 'remote');
     return { ok: true };
   } catch (error) {
@@ -730,7 +771,7 @@ async function mergeFetchedCommits(workspaceRoot: string): Promise<boolean> {
     if (!/fast-forward|diverg/i.test(String(error))) throw error;
   }
   try {
-    await runGit(workspaceRoot, ['-c', 'commit.gpgsign=false', 'merge', '--quiet', '--no-ff', '--no-verify', '-m', 'space: merge changes from another computer', 'FETCH_HEAD']);
+    await runGit(workspaceRoot, [...await committer(workspaceRoot), '-c', 'commit.gpgsign=false', 'merge', '--quiet', '--no-ff', '--no-verify', '-m', 'space: merge changes from another computer', 'FETCH_HEAD']);
     return true;
   } catch (error) {
     const isConflict = /conflict/i.test(String(error));
@@ -757,7 +798,7 @@ async function settleOwnConflicts(workspaceRoot: string): Promise<boolean> {
     else if (/^\.whim\/events\/\d{4}-\d{2}\/events-\d+\.jsonl$/.test(file)) await runGit(workspaceRoot, ['add', '--', file]);
     else return false;
   }
-  await runGit(workspaceRoot, [...COMMIT_COMMAND, '--no-edit']);
+  await runGit(workspaceRoot, [...await committer(workspaceRoot), ...COMMIT_COMMAND, '--no-edit']);
   return true;
 }
 
@@ -786,6 +827,37 @@ async function mergeSnapshots(workspaceRoot: string, file: string): Promise<void
 }
 
 // ── Version history ─────────────────────────────────────
+
+/** Why a workspace has no version history, or null if it does. */
+export async function whyNoHistory(workspaceRoot: string): Promise<'not-a-repo' | 'git-not-found' | null> {
+  const { unavailableReason } = await getGitSyncStatus(workspaceRoot);
+  return unavailableReason === 'not-a-repo' || unavailableReason === 'git-not-found' ? unavailableReason : null;
+}
+
+/** Give a workspace a version history, starting with everything that is in it now. */
+export async function startHistory(workspaceRoot: string): Promise<{ ok: true } | { error: string }> {
+  try {
+    if (await whyNoHistory(workspaceRoot)) await enqueueGitOp(() => runGit(workspaceRoot, ['init', '--quiet']));
+    await commitNow(workspaceRoot);
+    return { ok: true };
+  } catch (error) {
+    console.warn('[workspace] Could not start a version history:', error);
+    return { error: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'Install Git first, then try again.' : describeGitError(error) };
+  }
+}
+
+/** Folders that another app keeps in sync. Those apps and Git get in each other's way. */
+const SYNCED_FOLDER = /[/\\](?:CloudStorage|Mobile Documents|OneDrive[^/\\]*|Dropbox[^/\\]*|Google ?Drive[^/\\]*|iCloud ?Drive)(?:[/\\]|$)/i;
+
+/**
+ * Whether whim may start a version history without asking: only in a folder
+ * with nothing in it yet, so that no files are copied that the user didn't
+ * expect. Ask before `initWorkspace`, which puts the first files there.
+ */
+export function canStartHistory(workspaceRoot: string): boolean {
+  return !SYNCED_FOLDER.test(workspaceRoot)
+    && fs.readdirSync(workspaceRoot).every(name => ['.DS_Store', 'desktop.ini', 'Thumbs.db'].includes(name));
+}
 
 /** Commits that changed a document, newest first. */
 export async function getDocumentHistory(workspaceRoot: string, filePath: string, limit = 50): Promise<CanvasCommit[]> {

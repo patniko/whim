@@ -14,7 +14,7 @@ import {
 import { withWorkspaceContext } from '../storage';
 import { transcribeAudio } from '../voice';
 import { getMainWindow } from '../window-manager';
-import { getDefaultProfileName, getGitSyncStatus, gitPull, gitPush, invalidateProfileNameCache } from '../workspace';
+import { getDefaultProfileName, getGitSyncStatus, gitPull, gitPush, invalidateProfileNameCache, startHistory } from '../workspace';
 import type { ProfilesState } from '../../shared/ipc-contract';
 
 // ── Switching ───────────────────────────────────────────
@@ -236,6 +236,14 @@ export function registerWorkspaceHandlers(): void {
     const workspace = getConfigValue('workspace');
     if (!workspace) return { error: 'No workspace selected' };
     const result = await gitPull(workspace);
+    refreshGitSync();
+    return result;
+  });
+
+  registerIpcHandler('workspace:git-init', async () => {
+    const workspace = getConfigValue('workspace');
+    if (!workspace) return { error: 'No workspace selected' };
+    const result = await startHistory(workspace);
     refreshGitSync();
     return result;
   });

@@ -304,6 +304,7 @@ function updateWorkersBadge(): void {
 
 // ── Git sync bar ────────────────────────────────────────
 const gitSyncBar = element('git-sync-bar');
+const gitSyncContent = element('git-sync-content');
 const gitSyncBranch = element('git-sync-branch');
 const gitSyncStatusEl = element('git-sync-status');
 const gitSyncPullBtn = element<HTMLButtonElement>('git-sync-pull');
@@ -314,22 +315,20 @@ const updateBannerRoot = element('update-banner-root');
 let lastGitSync: GitSyncStatus | null = null;
 let updateBannerVisible = false;
 
-const NOT_SYNCED: Record<NonNullable<GitSyncStatus['unavailableReason']>, string> = {
-  'not-a-repo': "Not synced: this folder isn't a Git repository",
-  'no-upstream': 'Not synced: this branch has no remote',
-  'detached-head': 'Not synced: no branch is checked out',
-  'git-not-found': "Not synced: Git isn't installed",
-};
-
-/** Null until the first answer, and while no workspace is open. */
+/**
+ * Null until the first answer, and while no workspace is open. A workspace that
+ * nobody set up for syncing has nothing to say.
+ */
 function updateGitSyncBar(sync: GitSyncStatus | null): void {
   const available = !!sync?.available;
-  gitSyncBar.classList.toggle('hidden', !sync && !updateBannerVisible);
   gitSyncBranch.textContent = available && sync.branch ? `⎇ ${sync.branch}` : '';
   gitSyncStatusEl.textContent = !sync ? ''
     : sync.problem ? `⚠ ${sync.problem}`
-    : !available ? NOT_SYNCED[sync.unavailableReason ?? 'no-upstream']
-    : sync.ahead === 0 && sync.behind === 0 ? '✓ synced' : '';
+    : sync.unavailableReason === 'detached-head' ? 'Not synced: no Git branch is checked out'
+    : available && sync.ahead === 0 && sync.behind === 0 ? '✓ synced' : '';
+  const hasNews = available || gitSyncStatusEl.textContent !== '';
+  gitSyncContent.classList.toggle('hidden', !hasNews);
+  gitSyncBar.classList.toggle('hidden', !hasNews && !updateBannerVisible);
   gitSyncBehindCount.textContent = String(sync?.behind ?? 0);
   gitSyncAheadCount.textContent = String(sync?.ahead ?? 0);
   gitSyncPullBtn.classList.toggle('hidden', !available || sync.behind === 0);
@@ -2359,17 +2358,47 @@ async function openHistoryPanel(): Promise<void> {
     canvasHistoryList.replaceChildren(textElement('div', 'history-loading', 'Loading…'));
     element('canvas-history-close').focus();
   }
-  const { commits, error } = await whimAPI.canvasHistory(doc.id)
-    .catch(() => ({ commits: [] as CanvasCommit[], error: 'read_failed' }));
+  const { commits, unavailable, error } = await whimAPI.canvasHistory(doc.id)
+    .catch(() => ({ commits: [] as CanvasCommit[], unavailable: undefined, error: "whim couldn't load earlier versions. Close this and try again." }));
   if (documents.current() !== doc || !historyPanelOpen) return;
   if (commits.length === 0) {
-    canvasHistoryList.replaceChildren(textElement('div', 'history-empty', error
-      ? "whim couldn't load earlier versions. Close this and try again."
-      : 'No earlier versions yet. whim keeps one each time you finish editing.'));
+    canvasHistoryList.replaceChildren(unavailable && !error ? historyOffer(unavailable) : textElement('div', 'history-empty',
+      error ?? 'No earlier versions yet. whim keeps one each time you finish editing.'));
     return;
   }
   canvasHistoryList.replaceChildren(...commits.map(createHistoryItem));
   markPreviewedVersion();
+}
+
+/** What it takes to have earlier versions in a workspace that has none. */
+function historyOffer(why: 'not-a-repo' | 'git-not-found'): HTMLElement {
+  if (why === 'not-a-repo' && isWebRemote()) {
+    return textElement('div', 'history-empty', 'This workspace has no version history. You can turn it on in the whim app.');
+  }
+  const offer = textElement('div', 'history-empty', why === 'not-a-repo'
+    ? 'whim can keep earlier versions with Git. It saves a copy of everything in this workspace now, and of each change from then on.'
+    : 'whim keeps earlier versions with Git, which is not on this computer yet.');
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'preview-banner-btn restore';
+  button.textContent = why === 'not-a-repo' ? 'Turn on version history' : 'Get Git';
+  button.addEventListener('click', () => {
+    if (why === 'git-not-found') {
+      void whimAPI.openExternal('https://git-scm.com/downloads');
+      return;
+    }
+    button.disabled = true;
+    attempt("whim couldn't turn on version history. Try again.", async () => {
+      try {
+        unlessFailed(await whimAPI.startHistory(), "whim couldn't turn on version history. Try again.");
+        await openHistoryPanel();
+      } finally {
+        button.disabled = false;
+      }
+    });
+  });
+  offer.append(button);
+  return offer;
 }
 
 function closeHistoryPanel(): void {

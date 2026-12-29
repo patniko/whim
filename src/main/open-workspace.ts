@@ -27,7 +27,7 @@ import { startStorageMaintenance, stopStorageMaintenance } from './storage-maint
 import { syncWebRemoteServer } from './web/server';
 import { closeWorkspaceWindows, getMainWindow } from './window-manager';
 import { attempt, withTimeout } from './with-timeout';
-import { commitNow, drainGitOperations, getDbPath, getLogRoot } from './workspace';
+import { canStartHistory, commitNow, drainGitOperations, getDbPath, getLogRoot, startHistory } from './workspace';
 
 /** How long one part may take to stop before the rest carries on without it. */
 const STOP_LIMIT_MS = 5_000;
@@ -186,9 +186,12 @@ async function open(dir: string): Promise<void> {
   // Setting up a workspace creates what is missing, even the folder itself.
   await requireFolder(dir);
   try {
+    const isNew = canStartHistory(dir);
     await withWorkspaceContext(() => initWorkspace(dir));
     await withWorkspaceContext(() => initDatabase(getDbPath(dir), getLogRoot(dir)));
     opened = dir;
+    // Without Git there is no history, but everything else works.
+    if (isNew) void startHistory(dir);
   } catch (error) {
     await closeDatabase().catch(() => {}); // The first error says why.
     throw error;

@@ -70,8 +70,7 @@ function reportLogProblems(problems: Database.LogProblems | null): void {
   const newerVersion = problems.newerVersion && !toldAboutNewerVersion;
   if (!damagedCopies.length && !missingFiles.length && !newerVersion) return;
   toldAboutNewerVersion ||= newerVersion;
-  void import('electron').then(({ dialog }) => dialog.showMessageBox({
-    type: 'warning',
+  void import('./ipc/dialog-utils').then(({ askUser }) => askUser(null, {
     message: damagedCopies.length ? "whim couldn't read part of this workspace's history"
       : missingFiles.length ? "Part of this workspace's history is missing"
         : 'This workspace was used with a newer version of whim',
@@ -80,6 +79,7 @@ function reportLogProblems(problems: Database.LogProblems | null): void {
       ...(missingFiles.length ? [`Everything else is here. If another app is still syncing this folder, restart whim when it has finished. Missing:\n${missingFiles.join('\n')}`] : []),
       ...(newerVersion ? ['Some entries can only be read by a newer version. They were kept. Update whim on this computer to see them.'] : []),
     ].join('\n\n'),
+    buttons: ['OK'],
   })).catch(error => console.error('[storage] Could not show the history warning:', error));
 }
 

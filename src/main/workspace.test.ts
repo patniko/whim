@@ -46,10 +46,13 @@ import {
   createPage,
   readPage,
   listPages,
+  canStartHistory,
   commitNow,
+  getDocumentHistory,
   gitFetchOrigin,
   gitPull,
   gitPush,
+  startHistory,
 } from './workspace';
 import type { Space } from '../shared/types';
 
@@ -760,25 +763,55 @@ describe('deleteSpaceFolder', () => {
 // ── Git sync status ─────────────────────────────────────
 
 describe('getGitSyncStatus', () => {
-  it('returns unavailable for non-git directory', async () => {
-    const result = await getGitSyncStatus(tmpDir);
-    expect(result.available).toBe(false);
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: path.join(tmpDir, 'here'), encoding: 'utf8' });
+
+  it('counts what to push on a branch that was never pushed', async () => {
+    put('here/note.md', 'one');
+    const here = path.join(tmpDir, 'here');
+    expect(await getGitSyncStatus(here)).toMatchObject({ available: false, unavailableReason: 'not-a-repo' });
+    expect(await startHistory(here)).toEqual({ ok: true });
+    git('checkout', '-q', '-B', 'main');
+    expect(await getGitSyncStatus(here)).toMatchObject({ available: false, unavailableReason: 'no-remote', branch: 'main' });
+
+    execFileSync('git', ['init', '-q', '--bare', path.join(tmpDir, 'remote.git')]);
+    git('remote', 'add', 'origin', path.join(tmpDir, 'remote.git'));
+    expect(await getGitSyncStatus(here)).toMatchObject({ available: true, branch: 'main', ahead: 1, behind: 0 });
+    expect(await gitPush(here)).toEqual({ ok: true });
+    expect(await getGitSyncStatus(here)).toMatchObject({ available: true, ahead: 0, behind: 0 });
+    expect(git('rev-parse', '--abbrev-ref', '@{upstream}').trim()).toBe('origin/main');
+  });
+});
+
+describe('startHistory', () => {
+  it('keeps what is there, also for someone who never told Git their name', async () => {
+    put('note.md', 'one');
+    vi.stubEnv('GIT_CONFIG_GLOBAL', path.join(tmpDir, 'no-config'));
+    vi.stubEnv('GIT_CONFIG_COUNT', '1');
+    vi.stubEnv('GIT_CONFIG_KEY_0', 'user.useConfigOnly');
+    vi.stubEnv('GIT_CONFIG_VALUE_0', 'true');
+    try {
+      expect(await startHistory(tmpDir)).toEqual({ ok: true });
+      put('note.md', 'two');
+      await commitNow(tmpDir);
+      expect((await getDocumentHistory(tmpDir, path.join(tmpDir, 'note.md'))).length).toBe(2);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
-  it('returns branch name for a git repo', async () => {
-    const { execSync } = await import('child_process');
-    execSync('git init', { cwd: tmpDir });
-    execSync('git checkout -b main', { cwd: tmpDir });
-    // Need at least one commit for rev-parse to work
-    fs.writeFileSync(path.join(tmpDir, 'test.txt'), 'hello');
-    execSync('git add .', { cwd: tmpDir });
-    execSync('git commit -m "init" --no-verify', { cwd: tmpDir, env: { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@test.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@test.com' } });
+  it('leaves a repository around the workspace as it is', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: tmpDir });
+    put('inside/note.md', 'one');
+    expect(await startHistory(path.join(tmpDir, 'inside'))).toEqual({ ok: true });
+    expect(fs.existsSync(path.join(tmpDir, 'inside', '.git'))).toBe(false);
+  });
 
-    const result = await getGitSyncStatus(tmpDir);
-    // No upstream configured, so should be unavailable with reason
-    expect(result.available).toBe(false);
-    expect(result.unavailableReason).toBe('no-upstream');
-    expect(result.branch).toBe('main');
+  it('only happens by itself in an empty folder that no other app syncs', () => {
+    const folder = (name: string) => { const dir = path.join(tmpDir, name); fs.mkdirSync(dir, { recursive: true }); return dir; };
+    fs.writeFileSync(path.join(folder('empty'), '.DS_Store'), '');
+    fs.writeFileSync(path.join(folder('used'), 'taxes.pdf'), '');
+    expect(['empty', 'used', 'OneDrive - Contoso/whim', 'Library/CloudStorage/Dropbox/whim', 'My Dropbox notes']
+      .filter(name => canStartHistory(folder(name)))).toEqual(['empty', 'My Dropbox notes']);
   });
 });
 

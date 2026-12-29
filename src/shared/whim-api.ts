@@ -136,6 +136,7 @@ export interface WhimAPI {
   gitSyncStatus(): Promise<IpcCommandResult<'workspace:git-status'>>;
   gitPush(): Promise<IpcCommandResult<'workspace:git-push'>>;
   gitPull(): Promise<IpcCommandResult<'workspace:git-pull'>>;
+  startHistory(): Promise<IpcCommandResult<'workspace:git-init'>>;
   onGitSyncChanged(callback: (status: IpcEventPayload<'workspace:git-sync-changed'>) => void): () => void;
 
   // ── Canvas ───────────────────────────────────────────────
@@ -416,6 +417,7 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
     gitSyncStatus: () => ipcRenderer.invoke('workspace:git-status'),
     gitPush: () => ipcRenderer.invoke('workspace:git-push'),
     gitPull: () => ipcRenderer.invoke('workspace:git-pull'),
+    startHistory: () => ipcRenderer.invoke('workspace:git-init'),
     onGitSyncChanged: (callback) => subscribe('workspace:git-sync-changed', callback),
 
     // ── Canvas ───────────────────────────────────────────────

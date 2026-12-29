@@ -62,6 +62,7 @@ vi.mock('../workspace', () => ({
   getDefaultProfileName: async (dir: string) => path.basename(dir),
   commitNow: async () => {},
   drainGitOperations: async () => {},
+  canStartHistory: () => false,
 }));
 vi.mock('../agent-service', () => ({
   stopWorkspaceAgents: async () => { world.log.push('stop workers'); },

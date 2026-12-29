@@ -100,7 +100,7 @@ export interface GitSyncStatus {
   /** false if not a git repo, no remote, or git unavailable */
   available: boolean;
   /** Why sync is unavailable, if applicable */
-  unavailableReason?: 'not-a-repo' | 'no-upstream' | 'detached-head' | 'git-not-found';
+  unavailableReason?: 'not-a-repo' | 'no-remote' | 'detached-head' | 'git-not-found';
   branch: string | null;
   /** Commits ahead of upstream (ready to push) */
   ahead: number;
@@ -499,6 +499,8 @@ export interface IpcCommands {
   'workspace:git-status': { args: []; result: GitSyncStatus };
   'workspace:git-push': { args: []; result: { ok: true } | { error: string } };
   'workspace:git-pull': { args: []; result: { ok: true } | { error: string; conflict?: boolean } };
+  /** Start a version history in a workspace without one. */
+  'workspace:git-init': { args: []; result: { ok: true } | { error: string } };
 
   // ── Canvas artifacts ─────────────────────────────────────
   'canvas-artifact:list': { args: [spaceId: string]; result: { artifacts: SpaceCanvasArtifact[] } };
@@ -521,7 +523,8 @@ export interface IpcCommands {
   /** As `canvas:write`, then releases the document. `null` means nothing to save. */
   'canvas:close': { args: [spaceId: string, content: string | null, base?: string]; result: CanvasSaveResult };
   'canvas:paste-file': { args: [spaceId: string, filename: string, dataArray: number[]]; result: { relativePath?: string; filename?: string; error?: string } };
-  'canvas:history': { args: [spaceId: string]; result: { commits: CanvasCommit[]; error?: string } };
+  /** `unavailable` says why there can be no earlier versions. */
+  'canvas:history': { args: [spaceId: string]; result: { commits: CanvasCommit[]; unavailable?: 'not-a-repo' | 'git-not-found'; error?: string } };
   'canvas:restore': { args: [spaceId: string, sha: string]; result: { success: boolean; error?: string } };
   'canvas:preview-version': { args: [spaceId: string, sha: string]; result: { content: string; error?: string } };
 

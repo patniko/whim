@@ -1,7 +1,7 @@
 import { registerIpcHandler } from './registry';
 import { shell } from 'electron';
 import { getOpenWorkspace, getSpace, prepareSpaceFolder, saveAttachment, createPage, listPages } from '../storage';
-import { scheduleAutoCommit, getDocumentHistory, getDocumentVersion } from '../workspace';
+import { scheduleAutoCommit, getDocumentHistory, getDocumentVersion, whyNoHistory } from '../workspace';
 import { describeDocumentError, openDocument, readDocumentText, resolveDocument, restoreDocument, saveDocument } from '../services/canvas-editor-state';
 import { parseSyntheticPageId } from '../services/comment-launch-target';
 import { openFileInNewWindow, openLinkedFile, isWorkspaceMdFile } from '../window-manager';
@@ -94,7 +94,9 @@ export function registerCanvasHandlers(): void {
   registerIpcHandler('canvas:history', async (_event, documentId: string) => {
     try {
       const { workspace, filePath } = await resolveDocument(documentId);
-      return { commits: await getDocumentHistory(workspace, filePath) };
+      const commits = await getDocumentHistory(workspace, filePath);
+      const unavailable = commits.length ? null : await whyNoHistory(workspace);
+      return { commits, ...(unavailable ? { unavailable } : {}) };
     } catch (error) {
       return { commits: [], error: describeDocumentError(error, "The version history couldn't be read. Try again.") };
     }

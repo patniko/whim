@@ -459,6 +459,20 @@ describe('version history', () => {
     expect(isShown('#canvas-preview-banner')).toBe(false);
     expect(files.get('plan')).toBe('# plan\n\nFriday.\n');
   });
+
+  it('can be turned on where there is none', async () => {
+    const withHistory = answers['canvas:history'];
+    answers['canvas:history'] = () => ({ commits: [], unavailable: 'not-a-repo' });
+    answers['workspace:git-init'] = () => ({ error: 'The disk is full.' });
+    await click('#canvas-history-close');
+    await click('#canvas-history-btn');
+    await click(labelled('Turn on version history'));
+    expect(message()).toContain('The disk is full.');
+
+    answers['workspace:git-init'] = () => { answers['canvas:history'] = withHistory; return { ok: true }; };
+    await click(labelled('Turn on version history'));
+    expect($('.history-item')).toBeTruthy();
+  });
 });
 
 describe('the capture box', () => {
@@ -706,9 +720,12 @@ describe('Git sync', () => {
     expect(message()).toBe('Pushed.');
   });
 
-  it('says why there is no sync', async () => {
+  it('says nothing about syncing in a workspace that is not set up for it', async () => {
     await start();
-    expect($('#git-sync-status').textContent).toBe("Not synced: this folder isn't a Git repository");
+    expect(isShown('#git-sync-bar')).toBe(false);
+    emit('workspace:git-sync-changed', { available: false, unavailableReason: 'detached-head', branch: null, ahead: 0, behind: 0 });
+    expect(isShown('#git-sync-bar')).toBe(true);
+    expect($('#git-sync-status').textContent).toContain('no Git branch is checked out');
   });
 
   it('says when Git failed in the background', async () => {

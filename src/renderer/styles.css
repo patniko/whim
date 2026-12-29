@@ -5465,6 +5465,11 @@ body.dark .canvas-voice-waveform-bar:hover {
   padding: 24px 12px;
 }
 
+.history-empty button {
+  display: block;
+  margin: 12px auto 0;
+}
+
 .history-item {
   padding: 8px 10px;
   border-radius: 2px;
