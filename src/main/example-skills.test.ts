@@ -2,7 +2,7 @@ import { describe, it, expect, afterAll } from 'vitest';
 import * as os from 'os';
 import * as fs from 'fs';
 import * as path from 'path';
-import { parseFrontmatter } from './frontmatter';
+import { parseFrontmatter } from '../shared/frontmatter';
 import { parseSkillFile, type SkillFile } from './skill-file';
 import { renderSkillCanvas, resolveSkillCanvasDefinition } from './canvas/skill-canvas-template';
 

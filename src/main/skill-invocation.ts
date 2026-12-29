@@ -5,7 +5,7 @@ import { getConfigValue } from './config';
 import {
   assignSpaceFolder, createSpace, getSkill, getSkillSchedule, getSpace, listArtifacts, readSkillDocument, updateCanvasContent,
 } from './storage';
-import { parseFrontmatter, serializeFrontmatter } from './frontmatter';
+import { parseFrontmatter, serializeFrontmatter } from '../shared/frontmatter';
 import { parseSkillFile } from './skill-file';
 import { createSpaceFolder, resolveSpaceFolder, scheduleAutoCommit } from './workspace';
 import { editDocument } from './services/canvas-editor-state';

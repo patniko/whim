@@ -29,7 +29,7 @@ import { getCustomTools } from '../tools';
 import { describeWorkerControl } from '../tools/worker-control';
 import type { WhimToolContext } from '../tools/whim-tool-types';
 import { getSpace, listSpaces, updateCanvasContent } from '../storage';
-import { parseFrontmatter } from '../frontmatter';
+import { parseFrontmatter } from '../../shared/frontmatter';
 import { isHiddenMessage, toTranscriptEvent } from '../transcript-events';
 import { announceDocument, withDocumentFile } from '../canvas-watcher';
 import { resolveRunCanvasConfig } from '../canvas/canvas-launch';

@@ -17,7 +17,7 @@
  * and adding canvas tools to ordinary chat would push the model toward opening
  * canvases nobody asked for.
  */
-import { parseFrontmatter } from '../frontmatter';
+import { parseFrontmatter } from '../../shared/frontmatter';
 import { WHIM_REPORT_CANVAS_ID } from './sdk-canvas-provider';
 
 export interface CanvasArtifactPolicy {

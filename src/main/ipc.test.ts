@@ -121,7 +121,7 @@ vi.mock('./voice', () => ({
   transcribeAudio: vi.fn(async () => 'transcribed text'),
 }));
 
-vi.mock('./frontmatter', () => ({
+vi.mock('../shared/frontmatter', () => ({
   parseFrontmatter: vi.fn((content: string) => ({ frontmatter: {}, body: content })),
   serializeFrontmatter: vi.fn((fm: any, body: string) => `---\n---\n${body}`),
 }));

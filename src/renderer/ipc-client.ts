@@ -1,19 +1,6 @@
-/**
- * Typed IPC client for the renderer process.
- *
- * Provides typed access to the preload-injected `window.whimAPI` bridge
- * and re-exports the types that renderer code commonly needs.
- *
- * Usage:
- *   import { getAPI } from './ipc-client';
- *   const api = getAPI();
- *   const page = await api.listSpacePage();
- */
+import type { WhimAPI } from '../shared/whim-api';
 
-// ── Core API interfaces from preload ────────────────────────────────────────
-import type { WhimAPI, SubagentAPI } from '../shared/whim-api';
-
-export type { WhimAPI, SubagentAPI };
+export type { WhimAPI };
 
 const readAPIs = new WeakMap<object, object>();
 
@@ -25,57 +12,6 @@ export function registerReadAPI<T extends object>(wrapper: T, source: T): void {
 export function getReadAPI<T extends object>(api: T): T {
   return (readAPIs.get(api) as T | undefined) ?? api;
 }
-
-// ── IPC contract types ──────────────────────────────────────────────────────
-export type {
-  AgentPersona,
-  CliToolDefinition,
-  CustomMcpServer,
-  DiscoveredMcpServer,
-  AgentListItem,
-  AgentListAllItem,
-  SpaceUpdates,
-  CanvasCommit,
-  CloudJobPollResult,
-  CloudJobResult,
-  IpcEventPayload,
-} from '../shared/ipc-contract';
-
-// ── Domain types ────────────────────────────────────────────────────────────
-export type {
-  Space,
-  CreateSpaceInput,
-  AgentAnchor,
-  AgentSession,
-  RecurrenceResult,
-  RecallMatch,
-  Attachment,
-} from '../shared/types';
-
-// ── Chat types ──────────────────────────────────────────────────────────────
-export type {
-  ChatEvent,
-  ChatMessage,
-  UserMessage,
-  AssistantMessage,
-  ToolCallMessage,
-  ReasoningMessage,
-  ApprovalMessage,
-  UserInputMessage,
-  ElicitationMessage,
-  SessionEventMessage,
-  ChatAttachment,
-} from '../shared/chat-types';
-
-// ── Sub-agent types ─────────────────────────────────────────────────────────
-export type {
-  SubagentInfo,
-  SubagentStatus,
-  SubagentType,
-  SubagentTurn,
-  SubagentToolCall,
-  SubagentProgress,
-} from '../shared/subagent-types';
 
 /**
  * Typed accessor for the preload-injected IPC bridge.

@@ -68,7 +68,7 @@ vi.mock('./agent-service', () => ({
 }));
 
 import { invokeSkill } from './skill-invocation';
-import { parseFrontmatter } from './frontmatter';
+import { parseFrontmatter } from '../shared/frontmatter';
 import { WHIM_REPORT_CANVAS_ID } from './canvas/sdk-canvas-provider';
 
 function addSkill(id: string, frontmatter: string): void {

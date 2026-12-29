@@ -231,7 +231,6 @@
   --fs-body:       var(--fs-md);   /* default body copy */
   --fs-card-title: var(--fs-lg);   /* card primary line, section headers */
   --fs-section:    var(--fs-xl);   /* page / section titles */
-  --fs-hero:       var(--fs-2xl);  /* hero, app name */
 
   /* Paired line-heights */
   --lh-tight: 1.3;

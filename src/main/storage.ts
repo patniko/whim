@@ -308,4 +308,3 @@ export async function compactOldSegments(...args: Parameters<StorageCommands['co
   return request('compactOldSegments', args);
 }
 
-export type { SubagentRecordRow, SubagentToolCallRow } from './database';

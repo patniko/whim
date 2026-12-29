@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseFrontmatter, serializeFrontmatter, hasDisplayableFrontmatter, tryParseFrontmatter } from './frontmatter';
-import { splitFrontmatter } from '../shared/frontmatter';
+import { hasDisplayableFrontmatter, parseFrontmatter, serializeFrontmatter, splitFrontmatter, tryParseFrontmatter } from './frontmatter';
 
 describe('frontmatter', () => {
   describe('parseFrontmatter', () => {

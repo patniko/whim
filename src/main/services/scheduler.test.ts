@@ -35,7 +35,7 @@ vi.mock('../workspace', () => ({
   scheduleAutoCommit: vi.fn(),
 }));
 
-vi.mock('../frontmatter', () => ({
+vi.mock('../../shared/frontmatter', () => ({
   serializeFrontmatter: vi.fn((_fm: unknown, body: string) => body),
 }));
 

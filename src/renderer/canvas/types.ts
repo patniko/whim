@@ -3,10 +3,10 @@
 // rest of the app (app.ts, mount.tsx) depends on the canvas contract, not on the
 // editor implementation underneath (now Milkdown / ProseMirror).
 
-import type { Comment, CommentThread, TextAnchor } from '../../shared/canvas-document';
+import type { CommentThread, TextAnchor } from '../../shared/canvas-document';
 import type { SandboxBlock, SandboxDecision } from '../../shared/chat-types';
 
-export type { Comment, CommentThread, TextAnchor };
+export type { CommentThread, TextAnchor };
 
 export type CommentThreadAnchor = {
   threadId: string;

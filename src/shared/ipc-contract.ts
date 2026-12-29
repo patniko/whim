@@ -364,14 +364,6 @@ export interface ProfilesState {
   activeProfileId: string | null;
 }
 
-export interface CloudJobResult {
-  jobId: string;
-  sessionId: string;
-  actor: { id: string; login: string };
-  createdAt: string;
-  updatedAt: string;
-}
-
 /** Where a Copilot cloud agent job stands. `url` is its pull request, or its repository until there is one. */
 export interface CloudJobPollResult {
   status: string;

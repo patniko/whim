@@ -6,7 +6,7 @@ import { getConfigValue, type AgentPersona } from '../config';
 import { defaultModel } from '../default-model';
 import { getAllMcpServers } from '../mcp';
 import { getWorkspaceRepo } from '../cloud-agent';
-import { parseFrontmatter } from '../frontmatter';
+import { parseFrontmatter } from '../../shared/frontmatter';
 import { listSkills } from '../storage';
 import { followMovedFile, isPathContainedBy } from '../workspace';
 import type { CanvasSessionConfig } from '../canvas/canvas-session';
