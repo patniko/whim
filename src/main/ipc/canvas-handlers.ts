@@ -258,9 +258,10 @@ export function registerCanvasHandlers(): void {
   });
 
   // Save canvas + trigger a commit (called when leaving the canvas)
-  registerIpcHandler('canvas:close', async (_event, spaceId: string, content: string) => {
+  registerIpcHandler('canvas:close', async (_event, spaceId: string, content: string | null) => {
     const workspace = getConfigValue('workspace');
     if (!workspace || !isInitialized()) return { success: false, error: 'no_workspace' };
+    if (content === null) return closeSucceeded({ success: true }, workspace, spaceId);
 
     if (spaceId.startsWith('__skill__')) {
       return closeSucceeded(await saveSkillContent(workspace, spaceId, content), workspace, spaceId);

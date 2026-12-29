@@ -525,6 +525,13 @@ describe('IPC handlers', () => {
   });
 
   describe('canvas:close', () => {
+    it('lets go of a document without writing it', async () => {
+      const { stopWatching } = await import('./canvas-watcher');
+      expect(await invoke('canvas:close', 'space-1', null)).toEqual({ success: true });
+      expect(stopWatching).toHaveBeenCalledWith('space-1');
+      expect(writeCanvas).not.toHaveBeenCalled();
+    });
+
     it('writes and schedules auto-commit', async () => {
       const { forgetCanvasEditorContent } = await import('./services/canvas-editor-state');
       forgetCanvasEditorContent('space-1');
