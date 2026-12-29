@@ -207,7 +207,7 @@ export type AgentSummaryRow = Pick<
   | "run_location"
   | "yolo_mode"
   | "created_at"
->;
+> & { space_title?: string | null };
 
 export function queryAgentPage(
   db: Database.Database,
@@ -286,7 +286,10 @@ export function queryAgentPage(
   const items = db
     .prepare(`SELECT id, session_id, space_id, substr(prompt,1,160) AS prompt, status,
     substr(summary,1,300) AS summary, source, persona_handle, substr(quoted_text,1,160) AS quoted_text,
-    run_location, yolo_mode, created_at FROM agent_sessions WHERE ${predicate} AND ${boundary.sql}
+    run_location, yolo_mode, created_at,
+    (SELECT description FROM spaces WHERE spaces.id = CASE WHEN substr(space_id, 1, 8) = '__page__'
+      THEN substr(space_id, 9, instr(space_id, '/') - 9) ELSE space_id END) AS space_title
+    FROM agent_sessions WHERE ${predicate} AND ${boundary.sql}
     ORDER BY created_at DESC, id ASC LIMIT ?`)
     .all(...args, ...boundary.args, limit + 1) as AgentSummaryRow[];
   const hasMore = items.length > limit;

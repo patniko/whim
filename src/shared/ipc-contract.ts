@@ -81,6 +81,8 @@ export interface AgentListItem {
 
 export interface AgentListAllItem extends AgentListItem {
   spaceId: string;
+  /** Title of the space the worker belongs to, also for a worker on one of its pages. */
+  spaceTitle?: string | null;
   createdAt: string;
   pendingApprovalId: string | null;
   pendingPermissionKind: string | null;

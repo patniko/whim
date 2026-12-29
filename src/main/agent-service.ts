@@ -32,6 +32,7 @@ type AgentListSnapshot = {
   quotedText: string;
   anchor: AgentAnchor;
   spaceId: string;
+  spaceTitle?: string | null;
   createdAt: string;
   pendingApprovalId: string | null;
   pendingPermissionKind: string | null;
@@ -575,7 +576,8 @@ function snapshotAgent(row: AgentSummaryRow, preview: boolean): AgentListSnapsho
       selectedText: text(live?.selectedText ?? row.prompt, 160),
       quotedText: text(live?.commentContext?.quotedText ?? row.quoted_text ?? '', 160),
       anchor: preview ? fallbackAnchor('') : live?.anchor ?? fallbackAnchor(row.quoted_text ?? row.prompt),
-      spaceId: live?.spaceId ?? row.space_id ?? '__workspace__', createdAt: row.created_at,
+      spaceId: live?.spaceId ?? row.space_id ?? '__workspace__', spaceTitle: row.space_title,
+      createdAt: row.created_at,
       pendingApprovalId: live?.pendingApprovalId ?? null,
       pendingPermissionKind: live?.pendingPermissionKind ?? null,
       pendingIntention: pending?.intention ?? null, pendingPath: pending?.path ?? null,

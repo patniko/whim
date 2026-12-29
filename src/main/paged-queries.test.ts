@@ -186,6 +186,22 @@ describe("bounded summary queries", () => {
     expect(next.offset).toBe(1);
     expect(() => queryAgentPage(db, { spaceId: "canvas", cursor: first.nextCursor! })).toThrow();
   });
+  it("names the space each worker belongs to, wherever that space is listed", () => {
+    insert("done", "Plan the offsite", "done");
+    const write =
+      db.prepare(`INSERT INTO agent_sessions(id,session_id,space_id,prompt,summary,status,created_at,updated_at)
+      VALUES (?,'session',?,'prompt','summary','running','t','t')`);
+    write.run("a", "done");
+    write.run("b", "__page__done/Venue%20ideas");
+    write.run("c", null);
+    write.run("d", "deleted");
+    expect(queryAgentPage(db).items.map((row) => row.space_title)).toEqual([
+      "Plan the offsite",
+      "Plan the offsite",
+      null,
+      null,
+    ]);
+  });
   it("returns global closed counts using the client local-day boundaries, not the current page", () => {
     insert("older", "Older", "done");
     insert("today", "Today", "done");
