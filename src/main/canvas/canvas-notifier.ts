@@ -6,7 +6,7 @@
  * otherwise the feature becomes a source of noise and gets turned off.
  */
 import { BrowserWindow } from 'electron';
-import { showNotification } from '../agents/agent-notifier';
+import { showNotification } from '../notifications';
 import { openArtifactWindow } from './artifact-window';
 import type { CanvasRunResult } from './canvas-outcome';
 

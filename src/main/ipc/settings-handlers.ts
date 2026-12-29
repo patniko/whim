@@ -1,4 +1,3 @@
-import { Notification } from 'electron';
 import { registerIpcHandler } from './registry';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -7,6 +6,7 @@ import { getCopilotAuthState, signInToGitHub, cancelGitHubSignIn, signOutOfGitHu
 import { getConfigValue, setConfigValue, storeConfig, setFocusedSpaceId, getResolvedHotkeys, DEFAULT_PERSONAS, rotateWebRemoteToken, type AgentPersona } from '../config';
 import { listDiscoveredMcpServers } from '../mcp';
 import { applyNativeTheme } from '../native-theme';
+import { showNotification } from '../notifications';
 import { validateMcpServers, validateCliTools, validateSandboxPolicy, validateWebRemoteConfig } from '../validators';
 import { onAutoHideSidePaneChanged, broadcastHotkeysChanged, openSettingsWindow } from '../window-manager';
 import { setAutoDownload } from '../update-service';
@@ -61,19 +61,14 @@ async function changeHotkeys(hotkeys: Partial<HotkeyConfig>, whenTaken?: string)
   return { ok: true };
 }
 
-/** Held so that a click on it is still delivered. */
-let shortcutNotice: Notification | null = null;
-
 /** The shortcut is how whim is opened, so starting without it must not go unnoticed. */
 export function announceToggleShortcutTaken(): void {
   // The quick start says so itself, next to the shortcut.
-  if (!getConfigValue('quickStartCompleted') || !Notification.isSupported()) return;
-  shortcutNotice = new Notification({
+  if (!getConfigValue('quickStartCompleted')) return;
+  showNotification({
     title: 'The whim shortcut is not working',
     body: 'Another app is using it. Click to choose a different one.',
-  });
-  shortcutNotice.on('click', () => openSettingsWindow({ tab: 'hotkeys' }));
-  shortcutNotice.show();
+  }, () => openSettingsWindow({ tab: 'hotkeys' }));
 }
 
 /**

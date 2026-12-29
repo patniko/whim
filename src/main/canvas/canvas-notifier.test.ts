@@ -4,7 +4,7 @@ vi.mock('electron', () => ({
   BrowserWindow: { getAllWindows: () => windows },
 }));
 
-vi.mock('../agents/agent-notifier', () => ({
+vi.mock('../notifications', () => ({
   showNotification: (options: { title: string; body: string }, onClick: () => void) => {
     shown.push({ title: options.title, body: options.body });
     lastClick = onClick;

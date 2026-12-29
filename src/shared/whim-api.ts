@@ -269,7 +269,6 @@ export interface WhimAPI {
   onAgentCompleted(callback: (data: IpcEventPayload<'agent:completed'>) => void): () => void;
   onAgentYoloChanged(callback: (data: IpcEventPayload<'agent:yolo-changed'>) => void): () => void;
   onAgentRemoteChanged(callback: (data: IpcEventPayload<'agent:remote-changed'>) => void): () => void;
-  onNotificationApprovalClicked(callback: (data: IpcEventPayload<'notification:approval-clicked'>) => void): () => void;
   onAgentPresenceStarted(callback: (data: IpcEventPayload<'agent:presence-started'>) => void): () => void;
   onAgentPresenceEnded(callback: (data: IpcEventPayload<'agent:presence-ended'>) => void): () => void;
   onCanvasContentUpdated(callback: (data: IpcEventPayload<'canvas:content-updated'>) => void): () => void;
@@ -580,7 +579,6 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
     onAgentCompleted: (callback) => subscribe('agent:completed', callback),
     onAgentYoloChanged: (callback) => subscribe('agent:yolo-changed', callback),
     onAgentRemoteChanged: (callback) => subscribe('agent:remote-changed', callback),
-    onNotificationApprovalClicked: (callback) => subscribe('notification:approval-clicked', callback),
     onAgentPresenceStarted: (callback) => subscribe('agent:presence-started', callback),
     onAgentPresenceEnded: (callback) => subscribe('agent:presence-ended', callback),
     onCanvasContentUpdated: (callback) => subscribe('canvas:content-updated', callback),

@@ -8,7 +8,7 @@ import { joinCanvasDocument, mergeCanvasDocuments, splitCanvasDocument, splitCom
 import { splitFrontmatter } from '../../shared/frontmatter';
 import { extractMarkdownTitleInfo } from '../../shared/markdown-title';
 import { merge3Async } from '../../shared/text-merge-node';
-import { showNotification } from '../agents/agent-notifier';
+import { showNotification } from '../notifications';
 import { completeScheduledRun, failScheduledRun, getSkill, getSpace, readDocument, writeDocument } from '../storage';
 import { notifyAllWindows } from '../notify';
 import { resolveSpaceFolder, scheduleAutoCommit } from '../workspace';

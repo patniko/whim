@@ -102,7 +102,6 @@ export const DESKTOP_ONLY_EVENT_CHANNELS = new Set([
   // Shortcuts are read from the desktop config, which a browser can't.
   'hotkeys:changed',
   'main-window:open-agent-chat',
-  'notification:approval-clicked',
   'settings-window:refresh',
   'window:pinned-changed',
   'window:request-hide',
