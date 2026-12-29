@@ -2,7 +2,6 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import {
   detectSSOError,
   fetchRepoMetadata,
-  isRepoPublic,
   getAuthenticatedLogin,
   forkRepo,
   prepareForkedWriteContext,
@@ -155,20 +154,6 @@ describe('github-public', () => {
       if ('error' in meta) return;
       expect(meta.fork).toBe(true);
       expect(meta.parent).toEqual({ owner: 'github', repo: 'copilot-sdk' });
-    });
-  });
-
-  describe('isRepoPublic', () => {
-    it('returns true for public repos', async () => {
-      setupFetch(async () => jsonResponse({
-        owner: { login: 'github' }, name: 'copilot-sdk', private: false, default_branch: 'main', fork: false,
-      }));
-      expect(await isRepoPublic('github', 'copilot-sdk')).toBe(true);
-    });
-
-    it('returns null on error', async () => {
-      setupFetch(async () => textResponse('boom', { status: 500 }));
-      expect(await isRepoPublic('a', 'b')).toBeNull();
     });
   });
 
