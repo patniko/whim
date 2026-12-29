@@ -38,7 +38,7 @@ export function createGetWorkerInfoTool(ctx: WhimToolContext) {
       try {
         const agent = ctx.registry.get(args.agent_id);
         if (!agent) {
-          return json({ error: `Agent not found: ${args.agent_id}` });
+          return json({ error: `There is no worker ${args.agent_id}.` });
         }
 
         const pendingApprovals = ctx.broker.pendingApprovals(args.agent_id)

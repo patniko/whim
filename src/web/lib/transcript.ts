@@ -63,6 +63,10 @@ export function applyChatEvent(bubbles: Bubble[], event: ChatEvent): Bubble[] {
     return index < 0 ? [...bubbles, next] : bubbles.map((bubble, i) => i === index ? next : bubble);
   }
   switch (event.type) {
+    case 'user.message': {
+      const id = event.messageId ? `user:${event.messageId}` : genId();
+      return bubbles.some(bubble => bubble.id === id) ? bubbles : [...bubbles, { kind: 'user', id, text: event.content }];
+    }
     case 'assistant.message_delta': {
       const last = bubbles[bubbles.length - 1];
       if (last && last.kind === 'assistant' && last.streaming) {

@@ -38,6 +38,6 @@ export function describeError(error: unknown, wording = GENERAL): string {
   if (code) return wording[code] ?? MESSAGES[code] ?? wording.fallback;
 
   const isSentence = /^(?:[A-Z@"“]|whim\b)[^\n]* [^\n]*$/.test(text)
-    && !/^E[A-Z]{3,}\b|Error:|\bat .+:\d+:\d+/.test(text);
+    && !/\bE_?[A-Z_]{3,}\b|Error:|\bat .+:\d+:\d+|[{}<>]/.test(text);
   return isSentence ? text : wording.fallback;
 }

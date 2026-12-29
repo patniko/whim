@@ -92,6 +92,21 @@ describe('OpenChat', () => {
     await sending;
   });
 
+  it('shows what it sent once, and what was sent from elsewhere as well', async () => {
+    const { invoke, chat } = open();
+    invoke.mockResolvedValueOnce(page(1, 1));
+    await chat.load();
+    let sent!: (value: unknown) => void;
+    invoke.mockReturnValueOnce(new Promise((resolve) => { sent = resolve; }));
+    const sending = chat.send('Hello');
+    // The worker can report the message before the call that sent it returns.
+    chat.receive({ type: 'user.message', messageId: 'u1', content: 'Hello', sequence: 2 });
+    chat.receive({ type: 'user.message', messageId: 'u2', content: 'From the desktop', sequence: 3 });
+    sent({ messageId: 'u1' });
+    await sending;
+    expect(chat.rows.slice(1)).toMatchObject([{ id: 'user:u1', text: 'Hello' }, { id: 'user:u2', text: 'From the desktop' }]);
+  });
+
   it('loads again when a turn ends, for messages sent from the desktop', async () => {
     const { invoke, chat, texts } = open();
     invoke.mockResolvedValueOnce(page(1, 1)).mockResolvedValueOnce(page(1, 3));

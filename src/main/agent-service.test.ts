@@ -380,7 +380,7 @@ describe('a follow-up message', () => {
     await flush();
     expect(sent('agent:completed')).toEqual([]);
     save.mockImplementationOnce(() => { throw new Error('disk is still full'); });
-    expect(await sendChatMessage(agentId, 'Too early')).toEqual({ error: 'disk is still full' });
+    expect(await sendChatMessage(agentId, 'Too early')).toEqual({ error: expect.stringContaining("your message wasn't sent") });
     ok(await sendChatMessage(agentId, 'Now'));
     expect(sent('agent:completed')).toHaveLength(1);
     expect(runtime.last.calls('session.send').map(({ prompt }) => prompt)).toEqual(['Do the thing', 'Now']);
@@ -519,7 +519,7 @@ describe('a session at work', () => {
     const decision = ask(runtime.last, shell('make'));
     await flush();
     expect(row(agentId)?.status).toBe('waiting-approval');
-    expect(await sendChatMessage(agentId, 'Hello?')).toEqual({ error: expect.stringContaining('waiting-approval') });
+    expect(await sendChatMessage(agentId, 'Hello?')).toEqual({ error: expect.stringContaining('waiting for your answer') });
     await finish();
     expect(await decision).toEqual({ kind: 'no-result' });
     expect(listPendingInteractions().approvals).toEqual([]);
@@ -541,7 +541,7 @@ describe('a session at work', () => {
     ok(await sendChatMessage(agentId, 'Go on'));
     expect(runtime.last.config.permissions?.sandbox).toMatchObject({ enabled: true });
     runtime.last.replies['session.options.update'] = { success: false };
-    expect(await disableSandboxForSession(agentId)).toEqual({ error: expect.stringContaining('Could not disable sandbox') });
+    expect(await disableSandboxForSession(agentId)).toEqual({ error: 'The sandbox could not be turned off. Try again.' });
     expect(await getAgentDetail(agentId)).toMatchObject({ sandboxed: true });
   });
 
@@ -646,7 +646,7 @@ describe('stopping and removing', () => {
     await abortAgent(agentId);
     expect(row(agentId)?.status).toBe('failed');
     release();
-    expect(await launched).toEqual({ error: 'Agent launch cancelled' });
+    expect(await launched).toEqual({ error: 'This worker was stopped before it started.' });
     expect(runtime.last.calls('session.send')).toEqual([]);
     expect(runtime.last.calls('session.abort')).toHaveLength(1);
   });
@@ -1065,7 +1065,7 @@ describe('a scheduled run', () => {
     expect(await ask(opened, search)).toMatchObject({ result: { kind: 'approve-once' } });
     expect(await ask(opened, shell('make'))).toMatchObject({ result: { kind: 'reject' } });
     expect(await config.interaction!.onUserInputRequest!({ question: 'Which chat?' }, { sessionId: 's' })).toMatchObject({ answer: expect.stringContaining('Nobody') });
-    expect(await sendChatMessage(agentId, 'Remove this item')).toEqual({ error: expect.stringContaining('scheduled run is still running') });
+    expect(await sendChatMessage(agentId, 'Remove this item')).toEqual({ error: expect.stringContaining('scheduled run is still going') });
 
     await tool(opened, 'publish_scheduled_result')({
       body: 'Three people wrote.', summary: '3 messages need a reply', outcome: 'ready', coverage: [{ source: 'chat', status: 'searched', detail: 'All channels' }],

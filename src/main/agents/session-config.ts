@@ -17,7 +17,7 @@ import type { InteractionBroker } from './interaction-broker';
 import { buildRuntimeSandboxConfig, requireSandboxSupport, sandboxInstructions } from './sandbox-launch';
 
 export const COPILOT_NOT_RUNNING = 'Copilot is not running. Restart whim and try again.';
-export const LAUNCH_CANCELLED = 'Agent launch cancelled';
+export const LAUNCH_CANCELLED = 'This worker was stopped before it started.';
 
 /** Build a system prompt fragment describing available CLI tools */
 function buildCliToolsPrompt(): string {

@@ -174,8 +174,9 @@ function announceStatus(record: AgentRecord, extra: { trackingError?: boolean } 
   });
 }
 
+/** What went wrong, without the name of the runtime's method that the connection puts in front. */
 function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message ? error.message : fallback;
+  return error instanceof Error && error.message ? error.message.replace(/^Request \S+ failed with message: /, '') : fallback;
 }
 
 // ── Turns, one at a time ──────────────────────────────────────
@@ -215,9 +216,8 @@ function queueTurnCleanup(record: AgentRecord, steps: Array<() => Promise<void>>
         next++;
       }
     } catch (error) {
-      const message = `Could not finish the previous turn: ${errorMessage(error, String(error))}. Retry to save it before sending another message.`;
-      console.error(`[agent-service] ${record.agentId}: ${message}`);
-      notifyChat(record, { type: 'session.error', message });
+      console.error(`[sdk-runner] Could not save the end of a turn of ${record.agentId}:`, error);
+      notifyChat(record, { type: 'session.error', message: "whim couldn't save the end of this turn. It tries again when you send a message." });
       throw error;
     }
   };
@@ -630,7 +630,10 @@ ${canvas.content}
 // ── Follow-up messages, and bringing agents back ──────────────
 
 const SESSION_EXPIRED = "This worker's session has expired. Start a new worker to continue.";
-const STILL_STARTING = 'Agent is still starting; try again when it is active';
+/** Said about an agent whose session does not exist yet. */
+export const STILL_STARTING = 'This worker is still starting. Try again in a moment.';
+/** Said about an agent from before whim restarted. Its session is only loaded again when it is needed. */
+const NOT_LOADED = "This worker isn't running right now. Send it a message first.";
 
 /** Whether the folder of an idle agent has moved. Its session can't follow: everything it runs fails from then on. */
 function hasMoved({ status, workingDir, runLocation, ephemeral }: AgentRecord): boolean {
@@ -682,8 +685,8 @@ export async function sendChatMessage(
   const { record, restarted } = revived;
   try {
     return await queueAgentTurn(record, () => sendChatTurn(record, prompt, files, restarted));
-  } catch (error) {
-    return { error: errorMessage(error, 'Failed to finish the previous turn') };
+  } catch {
+    return { error: "whim couldn't save the end of the last turn, so your message wasn't sent. Try again." };
   }
 }
 
@@ -695,9 +698,9 @@ async function sendChatTurn(
 ): Promise<{ error?: string; restarted?: boolean; messageId?: string }> {
   const { session } = record;
   if (record.scheduledResult || record.scheduledOccurrence) {
-    return { error: 'The scheduled run is still running. Wait for it to finish before editing the result.' };
+    return { error: 'The scheduled run is still going. Wait for it to finish, then try again.' };
   }
-  if (record.status === 'waiting-approval') return { error: 'Agent is waiting-approval, cannot send message' };
+  if (record.status === 'waiting-approval') return { error: 'This worker is waiting for your answer. Answer it first.' };
   if (!session || record.phase === 'starting') return { error: STILL_STARTING };
 
   const before = { status: record.status, summary: record.summary };
@@ -707,7 +710,7 @@ async function sendChatTurn(
     if (record.scheduledResultEditor) {
       await record.scheduledResultEditor.beginTurn();
       editing = true;
-      if (record.aborted) throw new Error('The result edit was stopped before the message was sent.');
+      if (record.aborted) throw new Error('This worker was stopped before your message was sent.');
     }
     record.status = 'running';
     record.refused = false;
@@ -730,7 +733,7 @@ async function sendChatTurn(
       });
       announceStatus(record);
     }
-    return { error: errorMessage(error, 'Failed to send message') };
+    return { error: errorMessage(error, 'Your message could not be sent.') };
   }
 }
 
@@ -1009,14 +1012,14 @@ export async function setAgentModel(agentId: string, model: string): Promise<{ e
     await persistence.updateModel({ agentId, model });
     return {};
   } catch (error) {
-    return { error: errorMessage(error, 'Failed to change model') };
+    return { error: errorMessage(error, 'The model could not be changed.') };
   }
 }
 
 /** Turn automatic approval on or off for a worker. Turning it on also answers what it is already waiting for. */
 export async function setAgentYolo(agentId: string, enabled: boolean): Promise<{ ok: true } | { error: string }> {
   const record = registry.get(agentId);
-  if (!record) return { error: 'Agent not found' };
+  if (!record) return { error: NOT_LOADED };
   record.yoloMode = enabled;
   await persistence.updateYolo(record, enabled);
   notifier.notifyRenderer('agent:yolo-changed', { agentId, enabled });
@@ -1033,8 +1036,8 @@ export async function disableSandboxForSession(agentId: string): Promise<{ ok: t
     const { success } = await record.session.rpc.options.update({ permissions: { sandbox: { enabled: false } } });
     if (!success) throw new Error('The runtime refused to turn it off.');
   } catch (error) {
-    console.error(`[sdk-runner] Could not disable the sandbox of ${agentId}:`, error);
-    return { error: `Could not disable sandbox: ${errorMessage(error, 'unknown error')}` };
+    console.error(`[sdk-runner] Could not turn off the sandbox of ${agentId}:`, error);
+    return { error: 'The sandbox could not be turned off. Try again.' };
   }
   record.sandbox.state = 'off';
   notifyChat(record, { type: 'sandbox.disabled' });
@@ -1088,7 +1091,7 @@ function setupAgentEventListeners(session: CopilotSession, record: AgentRecord):
       await save(event);
     } catch (error) {
       console.error('[chat] Durable transcript append failed:', error);
-      notifyChat(record, { type: 'session.error', message: 'Conversation history could not be saved. Keep this window open and retry.' });
+      notifyChat(record, { type: 'session.error', message: "This conversation couldn't be saved. Keep whim open and try again." });
     }
 
     // Canvas instances are shared state: the agent opens and closes them while
@@ -1394,7 +1397,7 @@ function setRemote(record: AgentRecord, state: RemoteState): RemoteState {
 /** Share a worker's session on GitHub, where the user can follow and steer it. */
 export async function enableRemoteControl(agentId: string): Promise<RemoteState | { error: string }> {
   const record = registry.get(agentId);
-  if (!record) return { error: 'Agent not found' };
+  if (!record) return { error: NOT_LOADED };
   if (record.ephemeral) return { error: 'This worker keeps no history, so it can\'t be shared on GitHub.' };
   if (!record.session) return { error: STILL_STARTING };
   try {
@@ -1404,40 +1407,40 @@ export async function enableRemoteControl(agentId: string): Promise<RemoteState 
     // The page can also be announced a moment later, see `session.info`.
     return setRemote(record, { enabled: true, remoteSteerable, url: url ?? record.remote?.url });
   } catch (error) {
-    return { error: errorMessage(error, 'Failed to enable remote control') };
+    return { error: errorMessage(error, 'Remote control could not be turned on.') };
   }
 }
 
 export async function disableRemoteControl(agentId: string): Promise<{ ok: true } | { error: string }> {
   const record = registry.get(agentId);
-  if (!record) return { error: 'Agent not found' };
+  if (!record) return { error: NOT_LOADED };
   try {
     // A worker that was stopped has no session left to steer.
     await record.session?.rpc.remote.disable();
     setRemote(record, { enabled: false, remoteSteerable: false });
     return { ok: true };
   } catch (error) {
-    return { error: errorMessage(error, 'Failed to disable remote control') };
+    return { error: errorMessage(error, 'Remote control could not be turned off.') };
   }
 }
 
 /** Whether a worker is shared right now, for a chat that opens after that changed. */
 export function getRemoteState(agentId: string): RemoteState | { error: string } {
   const record = registry.get(agentId);
-  if (!record) return { error: 'Agent not found' };
+  if (!record) return { error: NOT_LOADED };
   return record.remote ?? { enabled: false, remoteSteerable: false };
 }
 
 /** Share a worker anew, for a link that stopped working. `changed` tells whether it got another link. */
 export async function resetRemoteControl(agentId: string): Promise<RemoteState & { changed: boolean } | { error: string }> {
   const record = registry.get(agentId);
-  if (!record) return { error: 'Agent not found' };
+  if (!record) return { error: NOT_LOADED };
   if (!record.session) return { error: STILL_STARTING };
   const before = record.remote?.url;
   try {
     await record.session.rpc.remote.disable();
   } catch (error) {
-    return { error: errorMessage(error, 'Failed to disable remote control') };
+    return { error: errorMessage(error, 'Remote control could not be turned off.') };
   }
   // Announced once, at the end, so that the link doesn't disappear in between.
   record.remote = undefined;

@@ -296,7 +296,22 @@ describe('sending', () => {
     expect(rows()).toEqual([]);
     expect(box().value).toBe('build it');
     expect(control('Remove plan.txt')).not.toBeNull();
-    expect(alertText()).toBe('Choose a workspace folder in Settings first.');
+    expect(alertText()).toBe('Choose a workspace folder first.');
+  });
+
+  it('shows what it sent once, and what was sent from a terminal or GitHub as well', async () => {
+    const answer = deferred<unknown>();
+    api.sendChatMessage.mockReturnValue(answer.promise);
+    await open('a', [{ id: 'user:old', type: 'user', content: 'build it', timestamp: '', sequence: 1 }], { watermark: 1 });
+    await type('and test it');
+    await enter();
+    // The worker can report the message before the call that sent it returns.
+    emit('a', { type: 'user.message', messageId: 'mine', content: 'and test it', sequence: 2 });
+    await act(async () => answer.resolve({ messageId: 'mine' }));
+    emit('a', { type: 'user.message', messageId: 'theirs', content: 'and ship it', sequence: 3 });
+    expect(rows().map(row => [row.id, row.type === 'user' && row.content])).toEqual([
+      ['user:old', 'build it'], ['user:mine', 'and test it'], ['user:theirs', 'and ship it'],
+    ]);
   });
 
   it('gives a follow-up back when it is refused, and can still stop the worker', async () => {
@@ -412,6 +427,9 @@ describe('sub-agents', () => {
       { toolName: '__subagent__', completed: false, args: { agentId: 'child' } }]);
     expect(replayBufferedEvents([], [...start, { type: 'subagent.completed', toolCallId: 'sub', name: 'task', totalTokens: 9 }]))
       .toMatchObject([{ completed: true, success: true, args: { agentId: 'child', totalTokens: 9 } }]);
+    // Stopping one is neither a success nor a failure.
+    expect(replayBufferedEvents([], [...start, { type: 'subagent.completed', toolCallId: 'sub', name: 'task', cancelled: true }]))
+      .toMatchObject([{ completed: true, success: undefined }]);
   });
 });
 

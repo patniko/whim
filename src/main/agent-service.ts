@@ -27,6 +27,7 @@ import {
   isCloudSessionGone,
   launchRemoteSupervisor,
   resumeAgentSession,
+  STILL_STARTING,
   STOPPED_SUMMARY,
 } from './agents/sdk-runner';
 import { currentFolder } from './agents/session-config';
@@ -468,7 +469,7 @@ export async function getAgentHistoryPage(agentId: string, request: PageRequest 
   if (!isInitialized()) throw new Error('No workspace is open');
   let record = registry.get(agentId);
   if (record?.ephemeral) {
-    if (!record.session) throw new Error('Agent is still starting; retry history when it is active');
+    if (!record.session) throw new Error(STILL_STARTING);
     return loadRuntimeHistoryPage(agentId, record.session, true, request);
   }
   const persisted = await getAgentSession(agentId);
@@ -517,7 +518,7 @@ export async function getAgentHistoryPage(agentId: string, request: PageRequest 
       await resumeAgentSession(agentId, { allowRestart: false });
       record = registry.get(agentId);
     }
-    if (!record?.session) throw new Error('Agent history is not available yet; retry when the session is active');
+    if (!record?.session) throw new Error(STILL_STARTING);
     if (!needsRuntime) return savedHistoryWithNotice(agentId, page, true);
     if (!record.runtimeHistory && persisted) await persistence.prepareHistoryMirror(persisted);
     record.runtimeHistory = true;

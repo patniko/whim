@@ -12,6 +12,8 @@ let nextId = 1;
 export function newRowId(): string {
   return `msg-${nextId++}`;
 }
+/** A row this window made up, which the saved conversation doesn't know. */
+const isLocalRow = (message: ChatMessage) => message.id.startsWith('msg-');
 
 /** Turns one event into transcript rows. Live events and those replayed after history loads take the same path. */
 export function applyChatEvent(messages: ChatMessage[], event: ChatEvent, id: string, timestamp: string): ChatMessage[] {
@@ -24,6 +26,17 @@ export function applyChatEvent(messages: ChatMessage[], event: ChatEvent, id: st
       ? { ...message, ...update(message) } : message);
 
   switch (event.type) {
+    case 'user.message': {
+      const key = event.messageId ? `user:${event.messageId}` : id;
+      if (messages.some(message => message.id === key)) return messages;
+      // It may have been sent from here, with the reply that names its id still on the way. What the chat shows for it
+      // can start with the @agent it was for.
+      const mine = messages.find(message => message.type === 'user' && isLocalRow(message) && message.content.endsWith(event.content));
+      return mine
+        ? messages.map(message => message === mine ? { ...message, id: key } : message)
+        : [...messages, { id: key, type: 'user', content: event.content,
+            ...(event.attachments?.length ? { attachments: event.attachments } : {}), timestamp }];
+    }
     case 'assistant.message_delta':
     case 'assistant.message':
     case 'assistant.reasoning_delta':
@@ -53,7 +66,7 @@ export function applyChatEvent(messages: ChatMessage[], event: ChatEvent, id: st
             args, completed: false, timestamp }];
     }
     case 'subagent.completed':
-      return updateCall(call => ({ ...call, completed: true, success: true, args: { ...call.args,
+      return updateCall(call => ({ ...call, completed: true, success: event.cancelled ? undefined : true, args: { ...call.args,
         agentId: event.agentId ?? call.args.agentId, durationMs: event.durationMs, model: event.model,
         totalTokens: event.totalTokens, totalToolCalls: event.totalToolCalls } }));
     case 'subagent.failed':

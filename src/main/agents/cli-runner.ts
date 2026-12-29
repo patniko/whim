@@ -28,11 +28,11 @@ export function initCliRunner(deps: { registry: AgentRegistry; persistence: Agen
  */
 export async function openAgentCli(agentId: string): Promise<{ error?: string }> {
   const workspaceRoot = getConfigValue('workspace');
-  if (!workspaceRoot) return { error: 'No workspace' };
+  if (!workspaceRoot) return { error: 'Open a workspace first.' };
 
   const record = registry.get(agentId);
   const persisted = await persistence.getSession(agentId);
-  if (!record && !persisted) return { error: 'Agent not found' };
+  if (!record && !persisted) return { error: 'This worker no longer exists.' };
   if (record?.ephemeral) {
     return { error: 'This worker keeps no history, so it can\'t be opened in the Copilot CLI.' };
   }
@@ -68,6 +68,6 @@ export async function openAgentCli(agentId: string): Promise<{ error?: string }>
     await launchCliInTerminal(await publishSessionForCli(client, workspaceRoot, revived.record.sessionId), cwd);
     return {};
   } catch (err: any) {
-    return { error: err?.message || 'Failed to open the Copilot CLI' };
+    return { error: err?.message || 'The Copilot CLI could not be opened.' };
   }
 }

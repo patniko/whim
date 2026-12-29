@@ -10,6 +10,8 @@ describe('describeError', () => {
     ['a code followed by detail', 'merge_stale: Disk changed; retry saving.', wording.fallback],
     ['a code nobody has worded', 'mkdir_failed', wording.fallback],
     ['raw system text', "ENOENT: no such file or directory, open '/a/b.md'", wording.fallback],
+    ['a code inside a sentence', 'Internal: E_BAD_STATE at Session.send', wording.fallback],
+    ['data inside a sentence', 'Model call failed: {"status":500}', wording.fallback],
     ['a stack trace', new Error('Cannot read x\n    at save (app.ts:1:2)'), wording.fallback],
     ['nothing at all', undefined, wording.fallback],
     ['a sentence meant for the user', 'Remote has new changes. Pull first, then push.', 'Remote has new changes. Pull first, then push.'],

@@ -129,6 +129,11 @@ export class OpenChat {
   private apply(event: ChatEvent): void {
     // Delivered late, after history that already has it.
     if (event.sequence !== undefined && event.sequence <= this.watermark) return;
+    if (event.type === 'user.message' && event.messageId) {
+      // This may be the message that is being sent, whose id only comes with whim's answer.
+      const mine = this.rows.find((row) => this.sending.has(row.id) && row.kind === 'user' && row.text === event.content);
+      if (mine) this.rows = acknowledgeUserMessage(this.rows, mine.id, event.messageId);
+    }
     const before = new Set(this.rows);
     this.rows = applyChatEvent(this.rows, event)
       .map((row) => (before.has(row) || event.sequence === undefined ? row : { ...row, sequence: row.sequence ?? event.sequence }));
