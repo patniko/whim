@@ -5,17 +5,26 @@ import { merge3 } from '../../shared/text-merge';
 import { OpenDocument } from './open-document';
 
 beforeEach(() => { vi.useFakeTimers(); });
-afterEach(() => { vi.useRealTimers(); });
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 /** A document on screen, typed into by assigning `screen`. */
 function openDocument(content: string, write: (content: string, base: string) => Promise<CanvasSaveResult>) {
-  const editor = { screen: content, composing: false, write: vi.fn(write), status: '', dirty: false };
+  const editor = {
+    screen: content, composing: false, status: '', dirty: false,
+    read: vi.fn(() => editor.screen),
+    isComposing: vi.fn(() => editor.composing),
+    write: vi.fn(write),
+    onDirtyChange: vi.fn((dirty: boolean) => { editor.dirty = dirty; }),
+  };
   const document = new OpenDocument(content, {
-    read: () => editor.screen,
+    read: editor.read,
     show: text => { editor.screen = text; },
-    isComposing: () => editor.composing,
+    isComposing: editor.isComposing,
     write: editor.write,
-    onDirtyChange: dirty => { editor.dirty = dirty; },
+    onDirtyChange: editor.onDirtyChange,
     onStatus: status => { editor.status = status; },
   });
   const type = (text: string) => {
@@ -26,6 +35,8 @@ function openDocument(content: string, write: (content: string, base: string) =>
 }
 
 const saved = async (): Promise<CanvasSaveResult> => ({ success: true });
+const failed = async (): Promise<CanvasSaveResult> => ({ success: false, error: 'write_failed' });
+const fail = () => { throw new Error('Expected by this test'); };
 
 describe('an open document', () => {
   it('writes only when the text was changed, with the text it started from', async () => {
@@ -68,6 +79,50 @@ describe('an open document', () => {
     works = true;
     await vi.advanceTimersByTimeAsync(10_000);
     expect(editor).toMatchObject({ dirty: false, status: 'Saved ✓' });
+  });
+
+  it.each([['works', saved], ['fails', failed]])('saves every ten seconds while someone types without a pause, when that %s', async (_name, write) => {
+    const { editor, type } = openDocument('', write);
+    for (let seconds = 1; seconds <= 25; seconds++) {
+      type('x'.repeat(seconds));
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    expect(editor.write.mock.calls.map(([text]) => text.length)).toEqual([10, 20]);
+  });
+
+  it.each(['read', 'isComposing'] as const)('still saves after %s failed for an outside change', async method => {
+    const { document, editor, type } = openDocument('a', saved);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    type('b');
+    editor[method].mockImplementationOnce(fail);
+    document.receive('c');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(editor.write).not.toHaveBeenCalled();
+    expect(await document.save()).toEqual({ success: true });
+    expect(editor.write).toHaveBeenCalledWith('b', 'a');
+  });
+
+  it('saves and tries again even when the host cannot show the state', async () => {
+    const { document, editor, type } = openDocument('a', saved);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    editor.onDirtyChange.mockImplementation(fail);
+    editor.write.mockImplementationOnce(failed);
+    type('b');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(editor.write).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(editor.write).toHaveBeenCalledTimes(2);
+    expect(await document.finish()).toEqual({ success: true });
+  });
+
+  it('is saved again when an outside change arrives after an edit was undone', async () => {
+    const { document, editor, type } = openDocument('a', saved);
+    type('b');
+    type('a');
+    document.receive('c');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(editor).toMatchObject({ screen: 'c', dirty: false, status: 'Saved ✓' });
+    expect(editor.write).not.toHaveBeenCalled();
   });
 
   it('waits with outside changes until composed text is finished', async () => {

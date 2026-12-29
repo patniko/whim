@@ -4,6 +4,8 @@ import { startTiming } from '../../shared/performance';
 import { mergeInWorker } from './merge-client';
 
 const AUTOSAVE_DELAY_MS = 2000;
+/** Someone who types without a pause is saved this often. */
+const AUTOSAVE_LIMIT_MS = 10_000;
 const RETRY_DELAY_MS = 10_000;
 const SAVED_MESSAGE_MS = 1500;
 const COMPOSITION_POLL_MS = 100;
@@ -46,6 +48,8 @@ export class OpenDocument {
   private savedAt = -Infinity;
   private queue: Promise<unknown> = Promise.resolve();
   private timer: ReturnType<typeof setTimeout> | undefined;
+  /** When the edits that aren't saved yet have waited long enough. */
+  private saveBy: number | undefined;
   private readonly closed = new AbortController();
   private readonly mergeText: MergeText = async (base, ours, theirs) =>
     (await mergeInWorker(base, ours, theirs, this.closed.signal)).merged;
@@ -61,12 +65,10 @@ export class OpenDocument {
   /** The user changed something. */
   edit(): void {
     this.revision++;
-    if (!this.edited) {
-      this.edited = true;
-      this.editor.onDirtyChange(true);
-      this.editor.onStatus('Saving…');
-    }
-    this.saveIn(AUTOSAVE_DELAY_MS);
+    const isFirst = !this.edited;
+    this.edited = true;
+    this.saveSoon();
+    if (isFirst) this.report('Saving…');
   }
 
   save(): Promise<CanvasSaveResult> {
@@ -93,8 +95,9 @@ export class OpenDocument {
       if (latest === null || latest === this.base || this.closed.signal.aborted) return;
       // The file can have moved on again by now, so unsaved edits aren't merged with
       // this text. Saving them merges with what is really in the file.
-      if (this.edited && this.content !== this.base) await this.write();
-      else await this.adopt(latest);
+      const { base } = this;
+      if (this.edited) await this.write();
+      if (!this.edited && this.base === base) await this.adopt(latest);
     });
   }
 
@@ -103,23 +106,45 @@ export class OpenDocument {
     this.closed.abort();
   }
 
+  /** One task that fails must not hold up the ones after it. */
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
     const result = this.queue.then(task);
-    this.queue = result;
+    this.queue = result.catch(error => console.error('[canvas] Could not save or show a change:', error));
     return result;
+  }
+
+  /** Tell the host, whose errors must not keep anything from being saved. */
+  private report(message: string, clearAfterMs?: number): void {
+    try {
+      this.editor.onDirtyChange(this.edited);
+      this.editor.onStatus(message, clearAfterMs);
+    } catch (error) {
+      console.error('[canvas] Could not show whether everything is saved:', error);
+    }
   }
 
   private async composed(): Promise<void> {
     while (this.editor.isComposing() && !this.closed.signal.aborted) await delay(COMPOSITION_POLL_MS);
   }
 
-  private saveIn(delay: number): void {
+  /** Save at the next pause, or after a while when there is none. */
+  private saveSoon(): void {
+    const now = Date.now();
+    this.saveBy ??= now + AUTOSAVE_LIMIT_MS;
+    this.saveIn(Math.min(AUTOSAVE_DELAY_MS, this.saveBy - now));
+  }
+
+  private saveIn(ms: number): void {
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => void this.save(), delay);
+    this.timer = setTimeout(() => {
+      this.saveBy = undefined;
+      void this.save();
+    }, ms);
   }
 
   private async write(): Promise<CanvasSaveResult> {
     clearTimeout(this.timer);
+    this.saveBy = undefined;
     if (!this.edited || this.closed.signal.aborted) return { success: true };
     const { revision } = this;
     let sent = this.base;
@@ -135,10 +160,10 @@ export class OpenDocument {
     end(result.success);
     if (this.closed.signal.aborted) return result;
     if (!result.success) {
-      this.editor.onStatus(result.error === 'not_found'
+      this.saveIn(RETRY_DELAY_MS);
+      this.report(result.error === 'not_found'
         ? 'This canvas was deleted. Copy your text to keep it.'
         : 'Couldn’t save. Trying again soon…');
-      this.saveIn(RETRY_DELAY_MS);
       return result;
     }
     this.savedAt = Date.now();
@@ -150,9 +175,10 @@ export class OpenDocument {
       await this.adopt(result.content);
     }
     if (this.closed.signal.aborted) return result;
-    this.editor.onDirtyChange(this.edited);
-    if (this.edited) this.saveIn(AUTOSAVE_DELAY_MS);
-    else this.editor.onStatus('Saved ✓', SAVED_MESSAGE_MS);
+    if (this.edited) {
+      this.saveSoon();
+      this.report('Saving…');
+    } else this.report('Saved ✓', SAVED_MESSAGE_MS);
     return { success: true };
   }
 
