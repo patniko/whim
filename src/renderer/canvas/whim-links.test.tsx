@@ -26,13 +26,18 @@ afterEach(() => {
 });
 
 describe('followLink', () => {
+  it('opens a page linked by its file name as a page', async () => {
+    await followLink('space-2', 'research.md', () => {});
+    expect(calls).toEqual([expect.objectContaining({ kind: 'page', spaceId: 'space-2', page: 'research' })]);
+  });
+
   it('says so when a link leads nowhere or cannot be opened', async () => {
     const notified: string[] = [];
     (globalThis as any).whimAPI.openLink = async (_id: string, url: string) =>
-      url === 'missing.md' ? { action: 'none' } : Promise.reject(new Error('EACCES'));
+      url === 'notes/missing.md' ? { action: 'none' } : Promise.reject(new Error('EACCES'));
 
-    await followLink('space', 'missing.md', m => notified.push(m));
-    await followLink('space', 'locked.md', m => notified.push(m));
+    await followLink('space', 'notes/missing.md', m => notified.push(m));
+    await followLink('space', 'notes/locked.md', m => notified.push(m));
     await followLink('space', 'whim://page/%', m => notified.push(m));
 
     expect(notified).toEqual([

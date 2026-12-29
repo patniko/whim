@@ -51,6 +51,14 @@ export function owningSpaceId(target: CanvasTarget | null): string | null {
   return target?.kind === 'space' ? target.id : target?.kind === 'page' ? target.spaceId : null;
 }
 
+/** A page is linked from its space by file name, as in `[Venues](venues.md)`. Turn that into a `whim://` link. */
+export function whimLink(id: string, url: string): string {
+  const spaceId = owningSpaceId(documentTarget(id));
+  const [, page] = /^(?:\.\/)?([a-z0-9][a-z0-9-]*)\.md(?:#.*)?$/.exec(url) ?? [];
+  if (!spaceId || !page) return url;
+  return page === 'canvas' ? `whim://space/${spaceId}` : `whim://page/${spaceId}/${page}`;
+}
+
 export interface DocumentHost {
   /** Load the file and start following it. Failures come back as `error`. */
   read(document: WindowDocument): Promise<{ content: string; error?: string }>;

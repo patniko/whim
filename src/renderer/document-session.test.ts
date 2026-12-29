@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CanvasTarget } from '../shared/types';
-import { createDocumentSession, documentId, documentTarget, type DocumentHost, type DocumentSession } from './document-session';
+import { createDocumentSession, documentId, documentTarget, whimLink, type DocumentHost, type DocumentSession } from './document-session';
 
 const space = (id: string): CanvasTarget => ({ kind: 'space', id, title: id });
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -165,5 +165,17 @@ describe('document ids', () => {
 
   it.each(['__workspace__', '__page__/nameless', '__page__s1/%E0%A4%A', ''])('knows %j is not a document', id => {
     expect(documentTarget(id)).toBeNull();
+  });
+
+  it.each([
+    ['s1', 'venues.md', 'whim://page/s1/venues'],
+    ['s1', './venue-ideas.md#budget', 'whim://page/s1/venue-ideas'],
+    ['__page__s1/venues', 'canvas.md', 'whim://space/s1'],
+    ['s1', 'https://example.com/venues.md', 'https://example.com/venues.md'],
+    ['s1', '../s2/canvas.md', '../s2/canvas.md'],
+    ['__file__%2Fwork%2Fa.md', 'venues.md', 'venues.md'],
+    ['__skill__standup', 'venues.md', 'venues.md'],
+  ])('in %s, a link to %s leads to %s', (id, url, leadsTo) => {
+    expect(whimLink(id, url)).toBe(leadsTo);
   });
 });

@@ -1,5 +1,6 @@
 import type { CanvasTarget } from '../../shared/types';
 import type { WhimAPI } from '../../shared/whim-api';
+import { whimLink } from '../document-session';
 import { isWebRemote } from '../transport-mode';
 
 declare const whimAPI: WhimAPI;
@@ -65,6 +66,7 @@ export function openWhimResource(url: string, notify?: Notify): void {
  */
 export async function followLink(documentId: string, url: string, notify: Notify): Promise<void> {
   try {
+    url = whimLink(documentId, url);
     if (url.startsWith('whim://')) {
       openWhimResource(url, notify);
       return;
