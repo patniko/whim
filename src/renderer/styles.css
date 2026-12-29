@@ -817,8 +817,15 @@ body.web-remote.dark #app {
   line-height: 0;
 }
 
-.welcome-icon svg {
-  border-radius: 8px;
+/* The mark is drawn in dark ink. */
+body.dark :is(.welcome-icon, .tour-icon) img {
+  padding: 4px;
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+body.dark .tour-tray-mark {
+  background: #ffffff;
 }
 
 .welcome-header h1 {
@@ -3582,6 +3589,13 @@ body.dark .skill-action:hover {
   border-right: 0;
   border-bottom: 0;
   min-width: 0;
+}
+
+.schedule-section legend {
+  padding-right: 8px;
+  color: var(--text-muted);
+  font-size: var(--fs-label);
+  font-weight: 500;
 }
 
 .schedule-picker-body label.schedule-check {

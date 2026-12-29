@@ -438,7 +438,7 @@ describe('IPC handlers', () => {
 
     it('theme: is stored and applied to native windows', async () => {
       vi.mocked(storeConfig).mockImplementationOnce(({ theme }) => {
-        vi.mocked(getConfigValue).mockReturnValueOnce(theme);
+        vi.mocked(getConfigValue).mockReturnValueOnce(theme!);
       });
       await invoke('settings:set', 'theme', 'light');
       expect(storeConfig).toHaveBeenCalledWith({ theme: 'light' });
