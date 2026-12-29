@@ -665,7 +665,7 @@ function handleUpgrade(req: http.IncomingMessage, socket: Duplex, head: Buffer):
  * TypeScript rather than a built page. WHIM_WEB_ROOT lets a test point at the
  * actual build output so route wiring is verified against what ships.
  */
-export function webRootDirectory(): string {
+function webRootDirectory(): string {
   return process.env.WHIM_WEB_ROOT
     ? path.resolve(process.env.WHIM_WEB_ROOT)
     : path.resolve(__dirname, '..', '..', 'web');

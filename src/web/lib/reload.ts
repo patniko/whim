@@ -9,7 +9,7 @@ function hasUnsavedText(): boolean {
   // Screens with unsaved work object to being left, so ask them.
   if (!window.dispatchEvent(new Event('beforeunload', { cancelable: true }))) return true;
   const fields = document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
-    'textarea:not([data-autosave]), input:not([type="checkbox"], [type="radio"])',
+    'textarea:not([data-autosave]), input:not([type="checkbox"], [type="radio"], [type="search"])',
   );
   return [...fields].some((field) => edited.has(field) && field.value.trim() !== '');
 }

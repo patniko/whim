@@ -147,6 +147,19 @@ describe('lists', () => {
     expect(button('Done: Found it').getAttribute('aria-checked')).toBe('true');
   });
 
+  it('get longer on request, and stay that long when something changes', async () => {
+    server.commands['space:list-page'] = ({ cursor }) => (cursor
+      ? page([space({ id: 'space-2', description: 'On page two' })])
+      : { ...page([space()]), nextCursor: 'two' });
+    await open();
+    await click('Show more');
+    expect(body()).toContain('On page two');
+    await announce('space:title-updated', { spaceId: 'space-1', title: 'New' });
+    await settle();
+    expect(body()).toContain('Groceries');
+    expect(body()).toContain('On page two');
+  });
+
   it('offer another try when they do not load', async () => {
     server.commands['space:list-page'] = () => { throw new Error('boom'); };
     await open();

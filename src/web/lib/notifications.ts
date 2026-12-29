@@ -8,7 +8,7 @@
  */
 import { promptDetail, promptFromEvent, promptTitle } from './interactions';
 
-export type AlertState = 'on' | 'off' | 'unavailable';
+type AlertState = 'on' | 'off' | 'unavailable';
 
 export function alertState(): AlertState {
   if (typeof Notification === 'undefined') return 'unavailable';
