@@ -40,7 +40,10 @@ vi.mock('./ai', () => ({
 }));
 vi.mock('./notify', () => ({ notifyAllWindows: (channel: string, payload: unknown) => env.sent.push([channel, payload]) }));
 vi.mock('./mcp', () => ({ getAllMcpServers: () => env.servers }));
-vi.mock('./cloud-agent', () => ({ getWorkspaceRepo: async () => ({ owner: 'octo', repo: 'app' }) }));
+vi.mock('./cloud-agent', () => ({
+  getWorkspaceRepo: async () => ({ owner: 'octo', repo: 'app' }),
+  getCloudJobStatus: async () => ({ status: 'completed', pullRequest: { url: 'https://github.com/octo/app/pull/7' } }),
+}));
 vi.mock('./cloud-agent-poller', async importOriginal => ({
   ...await importOriginal<typeof import('./cloud-agent-poller')>(),
   launchTrackedCloudAgent: vi.fn(async () => ({ agentId: 'job', sessionId: 'job-session', jobId: '1' })),
@@ -75,7 +78,7 @@ import {
   listAgentsPage, listPendingInteractions, messageSubagent, approveAgent, reconcileStaleAgents, resetRemoteControl, resolveSandboxBlock,
   getAgentWorkingDir, sendChatMessage, setAgentModel, setAgentYolo, setAppRemote, stopWorkspaceAgents, subagentTracker,
 } from './agent-service';
-import { launchTrackedCloudAgent, stopCloudJobPoller } from './cloud-agent-poller';
+import { launchTrackedCloudAgent, startCloudJobPoller, stopCloudJobPoller } from './cloud-agent-poller';
 import { loadConfig, setConfigValue } from './config';
 import * as database from './database';
 import { initSpaceCanvas, moveSpaceFolder, scheduleAutoCommit } from './workspace';
@@ -913,6 +916,18 @@ describe('an agent called from a comment', () => {
     await flush();
     expect(replies(read()).at(-1)).toBe('@dev: Done.');
     expect(row(agentId)?.summary).toBe('Completed');
+  });
+
+  it('hears in the thread how a job at GitHub ended', async () => {
+    const { id, canvas, read } = space('Notes');
+    fs.writeFileSync(canvas, joinComments('# Notes', [thread('thread', 'please fix @pr'), thread('other')]));
+    database.createAgentSession({
+      id: 'job', session_id: 'job', space_id: id, prompt: 'please fix @pr', status: 'running', summary: '', working_dir: workspace,
+      source: 'cca', persona_handle: 'pr', quoted_text: null, comment_thread_id: 'thread', run_location: 'cloud', created_at: '1', updated_at: '1',
+    });
+    await startCloudJobPoller('job', 'octo', 'app', '1', 'token');
+    expect(replies(read())).toEqual(['@pr: Pull request: https://github.com/octo/app/pull/7']);
+    expect(replies(read(), 'other')).toEqual([]);
   });
 
   it('does not bring back a thread the user deleted', async () => {

@@ -162,6 +162,9 @@ async function pollCloudJob(state: PollState): Promise<void> {
     if (isTerminalStatus(result.status)) {
       stopCloudJobPoller(state.agentId);
       notifyAllWindows('agent:completed', { agentId: state.agentId, status: mapped.status });
+      await answerComment(state.agentId, mapped.summary).catch(error => {
+        console.error(`[cloud-poller] The outcome of ${state.jobId} could not be added to its comment thread:`, error);
+      });
       return;
     }
     scheduleNextPoll(state);
@@ -170,6 +173,14 @@ async function pollCloudJob(state: PollState): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
     await handlePollFailure(state, message, error);
   }
+}
+
+/** Say how a job ended in the comment thread it was called from, as other agents do. */
+async function answerComment(agentId: string, outcome: string): Promise<void> {
+  const session = await getAgentSession(agentId);
+  if (!session?.comment_thread_id || !session.space_id) return;
+  const { replyInThread } = await import('./agents/comment-workflow');
+  await replyInThread(session.space_id, session.comment_thread_id, `@${session.persona_handle}: ${outcome}`);
 }
 
 export async function startCloudJobPoller(
