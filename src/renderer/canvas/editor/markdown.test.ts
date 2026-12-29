@@ -7,6 +7,7 @@ describe('writing square brackets', () => {
   it('drops the backslash where no link can start', () => {
     expect(write('See \\[\\[Some Page]] and \\[!NOTE]')).toBe('See [[Some Page]] and [!NOTE]');
     expect(write('a\\[0] \\\\\\[b]')).toBe('a[0] \\\\[b]');
+    expect(write('\\[a]\\[b](c)')).toBe('[a]\\[b](c)');
   });
 
   it('keeps it where the text would become a link, a footnote or a checkbox', () => {
