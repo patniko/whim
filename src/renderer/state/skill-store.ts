@@ -3,7 +3,6 @@ import { reconcileByKey } from './reconcile';
 
 export interface SkillState {
   skills: Skill[];
-  selectedSkillId: string | null;
 }
 
 type Listener = () => void;
@@ -11,7 +10,6 @@ type Listener = () => void;
 class SkillStore {
   private state: SkillState = {
     skills: [],
-    selectedSkillId: null,
   };
   private listeners: Set<Listener> = new Set();
 
@@ -23,11 +21,6 @@ class SkillStore {
     skills = reconcileByKey(this.state.skills, skills, skill => skill.id);
     if (skills === this.state.skills) return;
     this.state = { ...this.state, skills };
-    this.notify();
-  }
-
-  setSelectedSkill(id: string | null): void {
-    this.state = { ...this.state, selectedSkillId: id };
     this.notify();
   }
 

@@ -10,7 +10,7 @@ const skill: Skill = {
   id: 'messages', name: 'Missed messages', description: 'Follow-ups', emoji: '',
   folder: '', filePath: '', schedule: 'daily', schedule_time: '09:00', schedule_day: null,
   next_run_at: '2026-09-08T09:00:00Z', last_run_at: '2026-09-07T09:00:00Z', created_at: '', updated_at: '',
-  canvas: 'legacy-report',
+  canvas: true,
   schedule_details: {
     id: 'schedule', skillId: 'messages', frequency: 'daily', time: '09:00', day: null,
     enabled: true, output: 'canvas', createdAt: '', updatedAt: '', nextRunAt: null,
@@ -63,13 +63,22 @@ describe('SkillsList scheduled outcomes', () => {
     const details = skill.schedule_details!;
     skillStore.setSkills([{ ...skill, schedule_details: {
       ...details, lastRun: { ...details.lastRun!, status: 'failed', spaceId: undefined, summary: 'Connection interrupted.' },
-      lastSuccessfulRun: details.lastRun,
+      lastResultRun: details.lastRun,
     } }]);
     act(() => root.render(<SkillsList {...actions} />));
     expect(host.textContent).toContain('Failed');
     expect(host.textContent).toContain('Connection interrupted.');
     act(() => host.querySelector<HTMLButtonElement>('.skill-result-link')!.click());
     expect(actions.onOpenResult).toHaveBeenCalledWith('result');
+  });
+  it('says what is wrong with a skill, and what schedule it suggests', () => {
+    skillStore.setSkills([
+      { ...skill, id: 'broken', schedule: null, schedule_details: undefined, problem: 'The settings at the top of SKILL.md have a mistake near line 3.' },
+      { ...skill, id: 'suggests', schedule: null, schedule_details: undefined, suggested_schedule: { frequency: 'daily', time: '09:00', day: null } },
+    ]);
+    act(() => root.render(<SkillsList {...actions} />));
+    expect(host.querySelector('.skill-problem')?.textContent).toContain('mistake near line 3');
+    expect(host.textContent).toContain('Not scheduled.');
   });
   it('keeps legacy report badges and independent run-now behavior', () => {
     skillStore.setSkills([{ ...skill, schedule_details: undefined }]);

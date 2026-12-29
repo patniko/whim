@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { parseFrontmatter, serializeFrontmatter, hasFrontmatter, hasDisplayableFrontmatter, tryParseFrontmatter } from './frontmatter';
+import { parseFrontmatter, serializeFrontmatter, hasDisplayableFrontmatter, tryParseFrontmatter } from './frontmatter';
+import { splitFrontmatter } from '../shared/frontmatter';
 
 describe('frontmatter', () => {
   describe('parseFrontmatter', () => {
@@ -120,18 +121,10 @@ describe('frontmatter', () => {
     });
   });
 
-  describe('hasFrontmatter', () => {
-    it('returns true for content with frontmatter', () => {
-      expect(hasFrontmatter('---\nname: test\n---\nBody')).toBe(true);
-    });
-
-    it('returns false for content without frontmatter', () => {
-      expect(hasFrontmatter('# Just markdown')).toBe(false);
-    });
-
-    it('returns false for content with only one delimiter', () => {
-      expect(hasFrontmatter('---\nNot real frontmatter')).toBe(false);
-    });
+  it('reads the block of a file saved with a byte-order mark and Windows line endings, and keeps both', () => {
+    const block = '\uFEFF---\r\nname: test\r\n---\r\n';
+    expect(splitFrontmatter(`${block}Body\r\n`)).toMatchObject({ block, body: 'Body\r\n' });
+    expect(parseFrontmatter(`${block}Body\r\n`).frontmatter).toEqual({ name: 'test' });
   });
 
   describe('hasDisplayableFrontmatter', () => {

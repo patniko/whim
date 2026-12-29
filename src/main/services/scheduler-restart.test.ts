@@ -18,8 +18,6 @@ vi.mock('../storage', async () => ({
   withStorageGeneration: (_generation: number, run: () => unknown) => run(),
   listSkills: async () => [skill],
   getSkill: async () => skill,
-  updateSkillSchedule: vi.fn(),
-  markSkillRun: vi.fn(),
   getAgentSession: async (id: string) => state.sessions.get(id) ?? null,
   listAgentSessions: async () => [...state.sessions.values()],
   updateAgentSessionStatus: async (id: string, status: AgentSession['status'], summary: string) => {
@@ -42,13 +40,13 @@ vi.mock('../agents/cli-runner', () => ({ initCliRunner: vi.fn() }));
 vi.mock('../agents/comment-workflow', () => ({ initCommentWorkflow: vi.fn() }));
 vi.mock('../agents/agent-notifier', () => ({ AgentNotifier: class {} }));
 vi.mock('../agents/interaction-broker', () => ({ InteractionBroker: class {} }));
+vi.mock('./scheduled-result', () => ({ reportFailedRun: vi.fn(), notifyScheduleProblem: vi.fn() }));
 
 import { reconcileStaleAgents } from '../agent-service';
 import { invokeSkill } from '../skill-invocation';
 import { checkAndRunDueSkills, stopScheduler } from './scheduler';
-import {
-  getSkillSchedule, listScheduledRuns, MAX_SCHEDULE_ATTEMPTS, migrateLegacySkillSchedule, saveSkillSchedule,
-} from './skill-schedule-store';
+import { getSkillSchedule, importSkillSchedules, listSkillSchedules, saveSkillSchedule } from './skill-schedule-store';
+import { INTERRUPTED } from './scheduled-run-recovery';
 
 const options = { timeZone: 'UTC', intent: 'Read the weekly changes', readOnlyServers: ['github'] };
 
@@ -87,7 +85,7 @@ describe('acknowledged scheduled sessions across app restart', () => {
       vi.setSystemTime(new Date(schedule.nextRunAt!));
       await checkAndRunDueSkills();
 
-      for (let attempt = 1; attempt <= MAX_SCHEDULE_ATTEMPTS; attempt++) {
+      for (let attempt = 1; attempt <= INTERRUPTED.attempts; attempt++) {
         const running = getSkillSchedule(state.workspace, skill.id)!.lastRun!;
         expect(running).toMatchObject({
           status: 'running', attempt, scheduledAt: schedule.nextRunAt,
@@ -105,7 +103,7 @@ describe('acknowledged scheduled sessions across app restart', () => {
         const failed = getSkillSchedule(state.workspace, skill.id)!;
         expect(failed.nextRunAt).toBe('2024-01-08T09:00:00.000Z');
         expect(failed.lastRun).toMatchObject({ id: running.id, status: 'failed', attempt });
-        if (attempt === MAX_SCHEDULE_ATTEMPTS) {
+        if (attempt === INTERRUPTED.attempts) {
           expect(failed.lastRun?.retryAt).toBeUndefined();
           break;
         }
@@ -119,8 +117,8 @@ describe('acknowledged scheduled sessions across app restart', () => {
 
       vi.advanceTimersByTime(10 * 60_000);
       await checkAndRunDueSkills();
-      expect(invokeSkill).toHaveBeenCalledTimes(MAX_SCHEDULE_ATTEMPTS);
-      expect(listScheduledRuns(state.workspace, schedule.id)).toHaveLength(MAX_SCHEDULE_ATTEMPTS);
+      expect(invokeSkill).toHaveBeenCalledTimes(INTERRUPTED.attempts);
+      expect(listSkillSchedules(state.workspace)[0].runs).toHaveLength(INTERRUPTED.attempts);
     },
   );
 
@@ -145,7 +143,7 @@ describe('acknowledged scheduled sessions across app restart', () => {
     await reconcileStaleAgents();
     await checkAndRunDueSkills(true);
     expect(getSkillSchedule(state.workspace, skill.id)?.lastRun).toMatchObject({
-      status: 'failed', summary: 'The runtime reported a permanent failure.',
+      status: 'failed', summary: 'The runtime reported a permanent failure. Choose Run now to try again.',
     });
     expect(getSkillSchedule(state.workspace, skill.id)?.lastRun?.retryAt).toBeUndefined();
   });
@@ -166,31 +164,28 @@ describe('acknowledged scheduled sessions across app restart', () => {
     expect(invokeSkill).toHaveBeenCalledTimes(1);
   });
 
-  it('does not let restart recovery bypass the run timeout', async () => {
+  it('still tries again when whim is reopened hours after the interruption', async () => {
     const schedule = saveSkillSchedule(state.workspace, skill.id, 'weekly', '09:00', 1, options);
     vi.setSystemTime(new Date(schedule.nextRunAt!));
     await checkAndRunDueSkills();
-    vi.advanceTimersByTime(2 * 60 * 60_000);
+    vi.advanceTimersByTime(5 * 60 * 60_000);
     await reconcileStaleAgents();
     await checkAndRunDueSkills(true);
-    expect(getSkillSchedule(state.workspace, skill.id)?.lastRun).toMatchObject({
-      status: 'failed', summary: 'Scheduled run timed out; it will not be retried automatically.',
-    });
-    expect(getSkillSchedule(state.workspace, skill.id)?.lastRun?.retryAt).toBeUndefined();
+    expect(getSkillSchedule(state.workspace, skill.id)?.lastRun).toMatchObject({ status: 'failed', retryAt: expect.any(String) });
   });
 
-  it('never retries an interrupted legacy run with possible external effects', async () => {
-    const schedule = migrateLegacySkillSchedule(state.workspace, {
-      ...skill, schedule: 'weekly', schedule_time: '09:00', schedule_day: 1,
-      next_run_at: '2024-01-01T09:00:00.000Z',
-    })!;
-    vi.setSystemTime(new Date(schedule.nextRunAt!));
+  it.each([[false, 2], [true, 1]])('repeats an interrupted old schedule unless its agent never asks (%s)', async (yolo_mode, launches) => {
+    importSkillSchedules(state.workspace, [{
+      ...skill, schedule: 'weekly', schedule_time: '09:00', schedule_day: 1, next_run_at: '2024-01-01T09:00:00.000Z',
+    }]);
+    vi.setSystemTime(new Date('2024-01-01T09:00:00.000Z'));
     await checkAndRunDueSkills();
+    state.sessions.set('agent-1', { ...state.sessions.get('agent-1')!, yolo_mode });
     vi.advanceTimersByTime(5 * 60_000);
     await reconcileStaleAgents();
     await checkAndRunDueSkills(true);
-    expect(getSkillSchedule(state.workspace, skill.id)?.lastRun).toMatchObject({ status: 'failed', attempt: 1 });
-    expect(getSkillSchedule(state.workspace, skill.id)?.lastRun?.retryAt).toBeUndefined();
-    expect(invokeSkill).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(60_000);
+    await checkAndRunDueSkills();
+    expect(invokeSkill).toHaveBeenCalledTimes(launches);
   });
 });

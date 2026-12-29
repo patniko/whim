@@ -32,6 +32,9 @@ vi.mock('./storage', async () => ({
   ...(await import('./services/skill-schedule-store')),
   ...(await import('./canvas/artifact-store')),
   documentMatches: (await import('./storage-documents')).documentMatches,
+  readDocument: (await import('./storage-documents')).readDocument,
+  writeDocument: (await import('./storage-documents')).writeDocument,
+  readSkillDocument: (await import('./storage-skills')).readSkillDocument,
   getStorageGeneration: () => 0,
   withWorkspaceContext: (run: () => unknown) => run(),
   withStorageGeneration: (_generation: number, run: () => unknown) => run(),
@@ -76,7 +79,7 @@ vi.mock('./canvas/artifact-window', () => ({
 
 import { invokeSkill } from './skill-invocation';
 import { resolveRunCanvasConfig } from './canvas/canvas-launch';
-import { getPrimaryArtifact, listArtifacts } from './canvas/artifact-store';
+import { listArtifacts } from './canvas/artifact-store';
 import { buildArtifactUrl, parseArtifactUrl } from './canvas/artifact-protocol';
 import { WHIM_REPORT_CANVAS_ID } from './canvas/sdk-canvas-provider';
 import { InteractionBroker } from './agents/interaction-broker';
@@ -148,10 +151,10 @@ describe('scheduled skill to opened artifact', () => {
 
     // The artifact outlives the session because disk is what makes "open it
     // three days later" work.
-    const artifact = getPrimaryArtifact(workspace, invocation.space.folder);
-    expect(artifact?.published).toBe(true);
-    expect(artifact?.status).toBe('3 open questions');
-    expect(fs.readFileSync(artifact!.htmlPath, 'utf-8')).toBe('<h1>3 open questions</h1>');
+    const [artifact] = listArtifacts(workspace, invocation.space.folder);
+    expect(artifact.published).toBe(true);
+    expect(artifact.status).toBe('3 open questions');
+    expect(fs.readFileSync(artifact.htmlPath, 'utf-8')).toBe('<h1>3 open questions</h1>');
 
     // Not shown at all — this run was unattended, and a hidden window per
     // unread report is a renderer process nobody asked for. The chip, the tray
@@ -161,11 +164,11 @@ describe('scheduled skill to opened artifact', () => {
     // The id the agent got back names that artifact, and the URL whim builds
     // host-side for the artifact window resolves to it. No URL is handed to the
     // runtime — `whim-artifact://` is a private scheme it would reject.
-    expect(result.artifactId).toBe(artifact!.artifactId);
+    expect(result.artifactId).toBe(artifact.artifactId);
     expect(result.url).toBeUndefined();
-    expect(parseArtifactUrl(buildArtifactUrl(spaceId, artifact!.artifactId))).toMatchObject({
+    expect(parseArtifactUrl(buildArtifactUrl(spaceId, artifact.artifactId))).toMatchObject({
       spaceId,
-      artifactId: artifact!.artifactId,
+      artifactId: artifact.artifactId,
       file: 'index.html',
     });
   });
@@ -187,9 +190,9 @@ describe('scheduled skill to opened artifact', () => {
     const result = await runAgent(second.session.canvases.definitions[0] as any, spaceDir, '<h1>5 open questions</h1>');
 
     expect(result.changed).toBe(true);
-    expect(listArtifacts(workspace, invocation.space.folder)).toHaveLength(1);
-    expect(fs.readFileSync(getPrimaryArtifact(workspace, invocation.space.folder)!.htmlPath, 'utf-8'))
-      .toBe('<h1>5 open questions</h1>');
+    const artifacts = listArtifacts(workspace, invocation.space.folder);
+    expect(artifacts).toHaveLength(1);
+    expect(fs.readFileSync(artifacts[0].htmlPath, 'utf-8')).toBe('<h1>5 open questions</h1>');
   });
 
   it('lets an unattended run use the canvas tools without waiting for a prompt', async () => {
@@ -245,7 +248,6 @@ describe('runs that produce nothing', () => {
     // Opening binds an artifact but publishes nothing, so there is no report to
     // show and nothing to notify about.
     expect(listArtifacts(workspace, invocation.space.folder).map(a => a.published)).toEqual([false]);
-    expect(getPrimaryArtifact(workspace, invocation.space.folder)).toBeNull();
     expect(openedWindows).toEqual([]);
   });
 });
@@ -297,6 +299,6 @@ describe('failed publication', () => {
     });
 
     expect(result.ok).toBe(false);
-    expect(getPrimaryArtifact(workspace, invocation.space.folder)).toBeNull();
+    expect(listArtifacts(workspace, invocation.space.folder).map(a => a.published)).toEqual([false]);
   });
 });

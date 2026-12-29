@@ -1,10 +1,12 @@
 import type { Tool } from '@microsoft/copilot-sdk';
-import { merge3Async } from '../../shared/text-merge-node';
-import { parseFrontmatter } from '../frontmatter';
+import { joinCanvasDocument, splitCanvasDocument, splitComments } from '../../shared/canvas-document';
+import { parseFrontmatter, splitFrontmatter } from '../../shared/frontmatter';
 import {
+  mergeIntoCanvas,
   persistScheduledCanvas,
   readScheduledCanvas,
   resolveScheduledCanvasTarget,
+  type ResolvedCanvasTarget,
   type ScheduledCanvasTarget,
 } from './scheduled-result';
 
@@ -24,7 +26,7 @@ export function isScheduledResultDocument(content: string): boolean {
 }
 
 interface EditTurn {
-  target: ScheduledCanvasTarget;
+  target: ResolvedCanvasTarget;
   baseline: string;
   pending: Promise<void>;
   closed: boolean;
@@ -89,17 +91,19 @@ export class ScheduledResultEditor {
       return Promise.reject(new Error('Supply a nonblank Markdown body of at most 1048576 characters.'));
     }
     const body = args.body.trim();
-    if (/^---\r?\n/.test(body)) return Promise.reject(new Error('Supply Markdown body only, without frontmatter.'));
+    if (splitFrontmatter(body)) return Promise.reject(new Error('Supply Markdown body only, without frontmatter.'));
     const operation = turn.pending.then(async () => {
       if (turn.cancelled) throw new Error('The result edit was cancelled.');
       const target = turn.target;
-      const prefix = /^(---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$))/.exec(turn.baseline)?.[1] ?? '';
-      const oldBody = turn.baseline.slice(prefix.length);
-      const title = /^\s*(#\s+.+)(?:\r?\n|$)/.exec(oldBody)?.[1];
-      const revisedBody = title ? `${title}\n\n${body.replace(/^#\s+[^\n]*(?:\n|$)/, '').trim()}` : body;
-      const generated = `${prefix}${revisedBody}\n`;
+      const canvas = splitCanvasDocument(turn.baseline);
+      const title = /^\s*(#\s+.+)(?:\r?\n|$)/.exec(canvas.body)?.[1];
+      // The comments aren't the agent's to change, whether or not it repeats them.
+      const revised = splitComments(body).body;
+      const generated = joinCanvasDocument({
+        ...canvas, body: `${title ? `${title}\n\n${revised.replace(/^#\s+[^\n]*(?:\n|$)/, '').trim()}` : revised}\n`,
+      });
       await persistScheduledCanvas(target, async current => {
-        const { merged } = await merge3Async(turn.baseline, current, generated);
+        const merged = await mergeIntoCanvas(turn.baseline, current, generated);
         if (turn.cancelled) throw new Error('The result edit was cancelled.');
         return merged;
       });

@@ -1,6 +1,5 @@
 export {
   hasDisplayableFrontmatter,
-  hasFrontmatter,
   parseFrontmatter,
   serializeFrontmatter,
   tryParseFrontmatter,

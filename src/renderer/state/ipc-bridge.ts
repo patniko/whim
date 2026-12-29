@@ -223,7 +223,6 @@ export function installIpcBridge(api: WhimAPI, options: BridgeOptions = {}): voi
     spaceStore.reset();
     agentStore.reset();
     skillStore.setSkills([]);
-    skillStore.setSelectedSkill(null);
     historyStore.reset();
     personaStore.reset();
     canvasArtifactStore.clear();

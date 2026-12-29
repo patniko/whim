@@ -27,7 +27,7 @@ import {
   listSpaceSummaries, archiveSpaceFolder,
   withStorageBarrier, createSubagentRecord, createSubagentToolCall, listSubagentToolCalls,
   createAgentSession, updateCanvasAgentStatus, updateAgentSessionStatus, getAgentSession,
-  createSkillDocument, deleteSkillDirectory, getSkillCanvasSettings, readDocument,
+  createSkillDocument, deleteSkillDirectory, describeSkills, readDocument,
   openRuntimeHistory, appendRuntimeHistory, queryRuntimeHistory, listAgentChatEvents,
   saveSkillSchedule,
   indexSkills, listSkills, setSpaceSessionId, updateCanvasContent,
@@ -126,7 +126,7 @@ describe('sole persistence worker', () => {
       schedule: null, schedule_time: null, schedule_day: null, next_run_at: null, last_run_at: null,
       created_at: '', updated_at: '',
     };
-    expect(await getSkillCanvasSettings(workspace, skill, 'whim-report')).toEqual({ canvas: 'whim-report', space_mode: 'reuse', canvas_template: null });
+    expect(await describeSkills(workspace, [skill])).toEqual([{ canvas: true }]);
     await writeDocument({ filePath, root: workspace, expected: content, content: `${content}Saved\n` });
     await expect(writeDocument({ filePath, root: workspace, expected: content, content: 'stale' })).rejects.toThrow('merge_stale');
     expect(fs.readFileSync(filePath, 'utf8')).toBe(`${content}Saved\n`);

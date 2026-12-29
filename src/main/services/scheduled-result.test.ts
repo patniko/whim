@@ -36,27 +36,35 @@ vi.mock('../storage', async () => ({
   getStorageGeneration: () => 0,
   withWorkspaceContext: (run: () => unknown) => run(),
   withStorageGeneration: (_generation: number, run: () => unknown) => run(),
- updateCanvasContent: (await import('../database')).updateCanvasContent }));
+  updateCanvasContent: (await import('../database')).updateCanvasContent,
+  getSkill: async () => ({ name: 'Follow-ups' }),
+  getSpace: async (id: string) => ({ id, folder: 'follow-ups', description: 'Follow-ups space' }),
+}));
 vi.mock('../database', () => ({ updateCanvasContent: vi.fn(() => ({ title: 'Follow-ups', titleChanged: false })) }));
 vi.mock('../canvas-watcher', () => ({ markSelfWrite: vi.fn(), clearSelfWrite: vi.fn() }));
 vi.mock('../notify', () => ({ notifyAllWindows: vi.fn() }));
 vi.mock('../workspace', async importOriginal => ({
   ...(await importOriginal<typeof import('../workspace')>()), scheduleAutoCommit: vi.fn(),
 }));
-vi.mock('./skill-schedule-store', () => ({ completeScheduledRun: vi.fn() }));
+vi.mock('./skill-schedule-store', () => ({ completeScheduledRun: vi.fn(), failScheduledRun: vi.fn() }));
 
+import { joinComments, splitCanvasDocument } from '../../shared/canvas-document';
 import { notifyAllWindows } from '../notify';
 import { updateCanvasContent } from '../storage';
 import { scheduleAutoCommit } from '../workspace';
-import { completeScheduledRun } from './skill-schedule-store';
+import { completeScheduledRun, failScheduledRun } from './skill-schedule-store';
 import {
   createPublishScheduledResultTool,
   createScheduledResultContext,
+  createUnattendedRun,
+  finishReportRun,
   finishScheduledResult,
   markScheduledInteractionBlocked,
+  reportFailedRun,
   scheduledPermissionDecision,
   type ScheduledResultContext,
 } from './scheduled-result';
+import { INTERRUPTED, setRunsInterrupted, stopRunBecause } from './scheduled-run-recovery';
 import { isScheduledResultDocument, ScheduledResultEditor } from './scheduled-result-editor';
 import * as storage from '../storage';
 
@@ -74,6 +82,8 @@ const useful = {
   body: '- [ ] Reply to Alex: confirm the launch date. [Thread](https://example.test/thread/123)',
   summary: 'One person is waiting on you.', outcome: 'ready', coverage: searched,
 };
+
+const thread = (body: string) => ({ id: body, quote: '', anchor: {}, comments: [{ body, updatedAt: '2026-09-07T03:00:00.000Z' }] });
 
 let root: string;
 let workspaceRoot: string;
@@ -186,6 +196,18 @@ describe('scheduled result publication', () => {
       expect(content).not.toContain('<<<<<<<');
     });
 
+    it('keeps the comments on a result, whether or not the agent repeats them', async () => {
+      fs.writeFileSync(canvas, joinComments(fs.readFileSync(canvas, 'utf-8'), [thread('Is this one done?')]));
+      await editor.beginTurn();
+      const { body } = splitCanvasDocument(fs.readFileSync(canvas, 'utf-8'));
+      await edit(body.replace('- [ ]', '- [x]'));
+      await edit(joinComments('Only this is left.', [thread('Forged')]));
+      await editor.endTurn();
+      const after = splitCanvasDocument(fs.readFileSync(canvas, 'utf-8'));
+      expect(after.threads).toEqual([thread('Is this one done?')]);
+      expect(after.body).toContain('Only this is left.');
+    });
+
     it('rejects overlapping turns, drains accepted writes, and blocks late tools during completion', async () => {
       await editor.beginTurn();
       await expect(editor.beginTurn()).rejects.toThrow(/still finishing/);
@@ -244,10 +266,23 @@ describe('scheduled result publication', () => {
       fs.writeFileSync(outside, 'Unrelated file');
       fs.unlinkSync(canvas);
       fs.symlinkSync(outside, canvas);
-      await expect(edit('Overwrite')).rejects.toThrow(/Symbolic-link/);
+      await expect(edit('Overwrite')).rejects.toThrow(/link to another file/);
       await editor.endTurn(true);
       expect(fs.readFileSync(outside, 'utf-8')).toBe('Unrelated file');
     });
+  });
+
+  it('keeps comments left in the space before and during the run', async () => {
+    fs.writeFileSync(canvas, joinComments(initial, [thread('Before')]));
+    context = await createScheduledResultContext({ workspaceRoot, workingDir, spaceId: 'space-1', invocation });
+    fs.writeFileSync(canvas, joinComments(initial, [thread('Before'), thread('During')]));
+    await publish();
+    await finishScheduledResult(context, 'Disconnected');
+    const { body, threads } = splitCanvasDocument(fs.readFileSync(canvas, 'utf-8'));
+    expect(threads).toEqual([thread('Before'), thread('During')]);
+    expect(body).toContain(useful.body);
+    expect(body).toContain('**Failed**: Disconnected.');
+    expect(body).not.toContain('Preparing your result.');
   });
 
   it('removes the model title and coverage section, without duplicating host headings', async () => {
@@ -257,6 +292,13 @@ describe('scheduled result publication', () => {
     expect(content.match(/^## Source coverage$/gm)).toHaveLength(1);
     expect(content).not.toContain('Everything was searched.');
     expect(content).toContain('## Next steps\n\nReply today.');
+  });
+
+  it('keeps a section of the skill\'s own that is called Coverage, and a body that opens with a rule', async () => {
+    await publish({ ...useful, body: '---\n\nToday\'s numbers.\n\n---\n\n## Coverage\n\nTests cover 81% of lines.' });
+    const content = fs.readFileSync(canvas, 'utf-8');
+    expect(content).toContain('Today\'s numbers.');
+    expect(content).toContain('## Coverage\n\nTests cover 81% of lines.');
   });
 
   it('preserves user edits to frontmatter, the title, checkboxes, and notes across multiple publications', async () => {
@@ -285,7 +327,7 @@ describe('scheduled result publication', () => {
   });
 
   it('uses the same host-generated downgrade summary in the tool, ledger and notification', async () => {
-    const summary = 'Partial result: Sources not searched: github-mcp-server. Review the saved findings and source coverage.';
+    const summary = 'Couldn\'t search github-mcp-server. The result says what was covered.';
     expect(await publish({
       ...useful, summary: 'Ready: every source was searched successfully.', coverage: searched.slice(0, 1),
     })).toMatchObject({ status: 'partial', summary });
@@ -337,7 +379,7 @@ describe('scheduled result publication', () => {
     fs.writeFileSync(unrelated, 'private');
     fs.unlinkSync(canvas);
     fs.symlinkSync(unrelated, canvas);
-    await expect(publish()).rejects.toThrow(/Symbolic-link/);
+    await expect(publish()).rejects.toThrow(/link to another file/);
     expect(context.publication).toBeUndefined();
     expect(fs.readFileSync(unrelated, 'utf-8')).toBe('private');
   });
@@ -346,7 +388,7 @@ describe('scheduled result publication', () => {
     const original = path.join(workspaceRoot, 'moved');
     fs.renameSync(workingDir, original);
     fs.symlinkSync(original, workingDir);
-    await expect(publish()).rejects.toThrow(/Symbolic-link/);
+    await expect(publish()).rejects.toThrow(/link to another file/);
     expect(fs.readFileSync(path.join(original, 'canvas.md'), 'utf-8')).toBe(initial);
   });
 
@@ -368,12 +410,12 @@ describe('scheduled result publication', () => {
 describe('unattended permissions', () => {
   it('approves only exact selected MCP servers with explicit read-only metadata, never tool-name heuristics', () => {
     expect(scheduledPermissionDecision(context, mcp())).toEqual({ kind: 'approve-once' });
-    expect(scheduledPermissionDecision(context, mcp({ readOnly: false, toolName: 'read_everything' }))).toEqual({ kind: 'reject' });
-    expect(scheduledPermissionDecision(context, mcp({ readOnly: undefined }))).toEqual({ kind: 'reject' });
+    expect(scheduledPermissionDecision(context, mcp({ readOnly: false, toolName: 'read_everything' }))).toMatchObject({ kind: 'reject' });
+    expect(scheduledPermissionDecision(context, mcp({ readOnly: undefined }))).toMatchObject({ kind: 'reject' });
     for (const serverName of ['Slack', 'slack-extra', 'other', '*']) {
-      expect(scheduledPermissionDecision(context, mcp({ serverName }))).toEqual({ kind: 'reject' });
+      expect(scheduledPermissionDecision(context, mcp({ serverName }))).toMatchObject({ kind: 'reject' });
     }
-    expect(context.blockedReasons.size).toBe(6);
+    expect([...context.blockedReasons]).toContain('Slack isn\'t one of this schedule\'s sources. Edit the schedule to add it.');
   });
 
   it('snapshots source identities instead of following configuration mutations', async () => {
@@ -382,7 +424,7 @@ describe('unattended permissions', () => {
       workspaceRoot, workingDir, spaceId: 'space-1', invocation: { ...invocation, readOnlyServers: selected },
     });
     selected.push('other');
-    expect(scheduledPermissionDecision(target, mcp({ serverName: 'other' }))).toEqual({ kind: 'reject' });
+    expect(scheduledPermissionDecision(target, mcp({ serverName: 'other' }))).toMatchObject({ kind: 'reject' });
   });
 
   it('allows concrete workspace reads, including skill snapshots, directories and previous spaces', () => {
@@ -402,16 +444,46 @@ describe('unattended permissions', () => {
     fs.symlinkSync(outside, path.join(workingDir, 'escape'));
     fs.symlinkSync(canvas, path.join(workingDir, 'alias.md'));
     for (const target of ['', 'missing.md', '../../workspace-other/secret.md', outside, 'escape/secret.md', 'escape/../canvas.md', 'alias.md']) {
-      expect(scheduledPermissionDecision(context, read(target))).toEqual({ kind: 'reject' });
+      expect(scheduledPermissionDecision(context, read(target))).toMatchObject({ kind: 'reject' });
     }
   });
 
+  it('approves files spelled the way the workspace was opened, when that is a link', async () => {
+    const opened = path.join(root, 'opened');
+    fs.symlinkSync(workspaceRoot, opened, 'dir');
+    const linked = await createScheduledResultContext({
+      workspaceRoot: opened, workingDir: path.join(opened, 'follow-ups'), spaceId: 'space-1', invocation,
+    });
+    for (const target of [path.join(opened, 'follow-ups', 'canvas.md'), canvas]) {
+      expect(scheduledPermissionDecision(linked, read(target))).toEqual({ kind: 'approve-once' });
+    }
+    expect(linked.blockedReasons.size).toBe(0);
+  });
+
+  it('lets an old report run write only inside its own space', () => {
+    const run = createUnattendedRun({ workspaceRoot, workingDir, spaceId: 'space-1', invocation: { ...invocation, output: 'legacy' } });
+    const write = (fileName: string, moved?: string): PermissionRequest => ({
+      kind: 'write', fileName, intention: 'Write', diff: '', canOfferSessionApproval: false,
+      ...(moved ? { fileEdits: [{ after: { path: moved, content: '' } }] } : {}),
+    });
+    fs.symlinkSync(root, path.join(workingDir, 'escape'));
+    for (const file of ['report.html', path.join(workingDir, 'data', 'report.json')]) {
+      expect(scheduledPermissionDecision(run, write(file))).toEqual({ kind: 'approve-once' });
+    }
+    for (const request of [
+      write(path.join(workspaceRoot, 'other', 'canvas.md')), write('../other.md'), write('escape/secret.md'),
+      write(workingDir), write('report.html', path.join(root, 'elsewhere.html')),
+    ]) expect(scheduledPermissionDecision(run, request)).toMatchObject({ kind: 'reject' });
+    expect(scheduledPermissionDecision(run, mcp())).toEqual({ kind: 'approve-once' });
+    expect(scheduledPermissionDecision(run, mcp({ serverName: 'mail' }))).toMatchObject({ kind: 'reject' });
+  });
+
   it('denies managed approvals and sandbox bypass without prompting', () => {
-    expect(scheduledPermissionDecision(context, read(canvas, { managedApprovalRequired: true }))).toEqual({ kind: 'reject' });
-    expect(scheduledPermissionDecision(context, mcp({ managedApprovalRequired: true }))).toEqual({ kind: 'reject' });
-    expect(scheduledPermissionDecision(context, read(canvas, { requestSandboxBypass: true }))).toEqual({ kind: 'reject' });
-    expect([...context.blockedReasons].join('\n')).toContain('Managed policy');
-    expect([...context.blockedReasons].join('\n')).toContain('Sandbox bypass');
+    expect(scheduledPermissionDecision(context, read(canvas, { managedApprovalRequired: true }))).toMatchObject({ kind: 'reject' });
+    expect(scheduledPermissionDecision(context, mcp({ managedApprovalRequired: true }))).toMatchObject({ kind: 'reject' });
+    expect(scheduledPermissionDecision(context, read(canvas, { requestSandboxBypass: true }))).toMatchObject({ kind: 'reject' });
+    expect([...context.blockedReasons].join('\n')).toContain('Your organization requires a person');
+    expect([...context.blockedReasons].join('\n')).toContain('leave its sandbox');
   });
 
   it('rejects raw canvas writes, unrelated writes, shell, URL, and custom tools', () => {
@@ -425,7 +497,7 @@ describe('unattended permissions', () => {
       { kind: 'url', url: 'https://example.test', intention: 'Read' },
       { kind: 'custom-tool', toolName: 'publish_scheduled_result', toolDescription: 'Publish', args: {} },
     ];
-    for (const request of requests) expect(scheduledPermissionDecision(context, request)).toEqual({ kind: 'reject' });
+    for (const request of requests) expect(scheduledPermissionDecision(context, request)).toMatchObject({ kind: 'reject' });
     expect(native.show).not.toHaveBeenCalled();
   });
 });
@@ -436,7 +508,7 @@ describe('scheduled completion', () => {
     const completion = finishScheduledResult(context);
     const repeated = finishScheduledResult(context);
     expect(completeScheduledRun).not.toHaveBeenCalled();
-    expect(scheduledPermissionDecision(context, mcp())).toEqual({ kind: 'reject' });
+    expect(scheduledPermissionDecision(context, mcp())).toMatchObject({ kind: 'reject' });
     await expect(publish()).rejects.toThrow(/already finished/);
     await publication;
     expect(await completion).toEqual({ status: 'ready', summary: useful.summary });
@@ -458,7 +530,7 @@ describe('scheduled completion', () => {
     native.listeners.get('click')!();
     expect(native.emit).toHaveBeenCalledWith('canvas-window:open', undefined, { kind: 'space', id: 'space-1', title: '' });
     await expect(publish()).rejects.toThrow(/already finished/);
-    expect(scheduledPermissionDecision(context, read(canvas))).toEqual({ kind: 'reject' });
+    expect(scheduledPermissionDecision(context, read(canvas))).toMatchObject({ kind: 'reject' });
   });
 
   it('records a published empty result durably without a native notification', async () => {
@@ -475,7 +547,7 @@ describe('scheduled completion', () => {
     expect((await finishScheduledResult(context)).status).toBe('failed');
     const content = fs.readFileSync(canvas, 'utf-8');
     expect(content).toContain('A draft the user wrote while waiting.');
-    expect(content).toContain('without publishing a result');
+    expect(content).toContain('without saving a result');
     expect(content).toContain('**Failed**');
     expect(notifyAllWindows).toHaveBeenCalledWith('canvas:content-updated', { spaceId: 'space-1', content });
     expect(native.show).toHaveBeenCalledTimes(1);
@@ -486,7 +558,9 @@ describe('scheduled completion', () => {
     markScheduledInteractionBlocked(context, 'Slack requires sign-in.');
     expect((await finishScheduledResult(context)).status).toBe('needs-connection');
     expect(fs.readFileSync(canvas, 'utf-8')).toContain('Slack requires sign-in.');
-    expect(native.created).toHaveBeenCalledWith(expect.objectContaining({ title: 'Scheduled result: Needs connection' }));
+    expect(native.created).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'Follow-ups - Sep 6, 2026: Needs connection', body: 'Nothing was saved. Slack requires sign-in.',
+    }));
   });
 
   it('downgrades useful results when necessary reads or interactions were blocked after publishing', async () => {
@@ -513,6 +587,79 @@ describe('scheduled completion', () => {
     expect(content).not.toContain('Outcome: Ready');
     expect(completeScheduledRun).toHaveBeenCalledWith(workspaceRoot, 'schedule-1', 'run-1',
       expect.objectContaining({ status: 'failed', summary: expect.stringContaining('SDK disconnected') }));
+  });
+
+  it('leaves a run that never started to whoever launched it', async () => {
+    expect(await finishScheduledResult(context, 'No network', false)).toMatchObject({ status: 'failed' });
+    expect(fs.readFileSync(canvas, 'utf-8')).toBe(initial);
+    expect(completeScheduledRun).not.toHaveBeenCalled();
+    expect(failScheduledRun).not.toHaveBeenCalled();
+    expect(native.show).not.toHaveBeenCalled();
+  });
+
+  describe('when whim closes', () => {
+    beforeEach(() => { setRunsInterrupted(true); });
+    afterEach(() => { setRunsInterrupted(false); });
+
+    it('leaves an unfinished run to be tried again, without a word', async () => {
+      vi.mocked(failScheduledRun).mockReturnValueOnce('retry');
+      await finishScheduledResult(context, 'Stopped by user');
+      expect(failScheduledRun).toHaveBeenCalledExactlyOnceWith(workspaceRoot, 'schedule-1', 'run-1', INTERRUPTED.summary, 2);
+      expect(fs.readFileSync(canvas, 'utf-8')).toBe(initial);
+      expect(native.show).not.toHaveBeenCalled();
+    });
+
+    it('counts a report an old schedule already filed, and tries the run again otherwise', async () => {
+      const finish = (published: boolean) => finishReportRun(
+        createUnattendedRun({ workspaceRoot, workingDir, spaceId: 'space-1', invocation: { ...invocation, output: 'legacy' } }),
+        { error: 'Stopped by user', published, started: true, repeatable: true },
+      );
+      await finish(true);
+      expect(completeScheduledRun).toHaveBeenCalledExactlyOnceWith(workspaceRoot, 'schedule-1', 'run-1', expect.objectContaining({ status: 'ready' }));
+      expect(failScheduledRun).not.toHaveBeenCalled();
+      await finish(false);
+      expect(failScheduledRun).toHaveBeenCalledExactlyOnceWith(workspaceRoot, 'schedule-1', 'run-1', INTERRUPTED.summary, 2);
+      expect(native.show).not.toHaveBeenCalled();
+    });
+
+    it('counts a result that was already saved', async () => {
+      await publish();
+      expect(await finishScheduledResult(context, 'Stopped by user')).toEqual({ status: 'ready', summary: useful.summary });
+      expect(failScheduledRun).not.toHaveBeenCalled();
+      expect(completeScheduledRun).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('says why whim stopped a run instead of blaming the user', async () => {
+    vi.mocked(failScheduledRun).mockReturnValueOnce('failed');
+    await stopRunBecause('run-1', { summary: 'Stopped after two hours.', attempts: 1 }, async () => {
+      await finishScheduledResult(context, 'Stopped by user');
+    });
+    expect(context.finished?.summary).toBe('Stopped after two hours.');
+    expect(fs.readFileSync(canvas, 'utf-8')).toContain('Stopped after two hours.');
+    expect(native.show).toHaveBeenCalledTimes(1);
+  });
+
+  it('explains a run that failed before its agent took over, above the comments', async () => {
+    fs.writeFileSync(canvas, joinComments(initial, [thread('A note')]));
+    await reportFailedRun({ workspaceRoot, skillId: 'follow-ups', output: 'canvas', spaceId: 'space-1' }, 'No network. Choose Run now to try again.');
+    expect(fs.readFileSync(canvas, 'utf-8')).toMatch(/Preparing your result\.\n\n## Scheduled run status\n\n\*\*Failed\*\*: No network[^\n]*\n\n:::whim-comments/);
+    expect(native.created).toHaveBeenCalledWith(expect.objectContaining({ title: 'Follow-ups: Failed' }));
+  });
+
+  it.each([
+    [{ published: true }, [], 'ready', 0],
+    [{ published: true }, ['Mail isn\'t one of this schedule\'s sources.'], 'partial', 0],
+    [{ published: false }, ['Mail isn\'t one of this schedule\'s sources.'], 'needs-connection', 1],
+    [{ published: false }, [], 'failed', 1],
+    [{}, [], 'ready', 0],
+  ] as const)('settles an old report run from what it filed and what it was refused (%#)', async (outcome, reasons, status, notifications) => {
+    const run = createUnattendedRun({ workspaceRoot, workingDir, spaceId: 'space-1', invocation: { ...invocation, output: 'legacy' } });
+    reasons.forEach(reason => markScheduledInteractionBlocked(run, reason));
+    await finishReportRun(run, { ...outcome, started: true, repeatable: true });
+    expect(completeScheduledRun).toHaveBeenCalledExactlyOnceWith(workspaceRoot, 'schedule-1', 'run-1', expect.objectContaining({ status }));
+    expect(native.show).toHaveBeenCalledTimes(notifications);
+    expect(fs.readFileSync(canvas, 'utf-8')).toBe(initial);
   });
 
   it.each([{ manual: true }, { scheduleId: '' }])('manual/unsaved previews publish normally but do not touch the ledger (%#)', async override => {
@@ -548,8 +695,8 @@ describe('scheduled completion', () => {
     await publish();
     const result = (await finishScheduledResult(context));
     expect(result.status).toBe('failed');
-    expect(result.summary).toContain('Ledger unavailable');
-    expect(fs.readFileSync(canvas, 'utf-8')).toContain('Ledger unavailable');
+    expect(result.summary).toContain('couldn\'t record this run');
+    expect(fs.readFileSync(canvas, 'utf-8')).toContain('couldn\'t record this run');
     expect((await finishScheduledResult(context))).toBe(result);
     expect(completeScheduledRun).toHaveBeenCalledTimes(1);
     expect(native.show).toHaveBeenCalledTimes(1);
@@ -565,7 +712,7 @@ describe('scheduled completion', () => {
     expect(fs.readFileSync(unrelated, 'utf-8')).toBe('private');
     expect(notifyAllWindows).toHaveBeenCalledWith('space:processed', { spaceId: 'space-1' });
     expect(completeScheduledRun).toHaveBeenCalledWith(workspaceRoot, 'schedule-1', 'run-1',
-      expect.objectContaining({ status: 'failed', summary: expect.stringContaining('Could not save') }));
+      expect.objectContaining({ status: 'failed', summary: expect.stringContaining('couldn\'t save') }));
     expect(native.show).toHaveBeenCalledTimes(1);
   });
 });

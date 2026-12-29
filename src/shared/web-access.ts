@@ -241,13 +241,10 @@ export const WEB_ACCESS: Record<IpcCommandChannel, WebAccess> = {
   'skill:create-from-prompt': 'allow',
   'skill:delete': 'allow',
   'skill:open-folder': 'desktop-only',
-  'skill:create-space': 'allow',
-  'skill:launch': 'allow',
   'skill:invoke': 'allow',
   'skill:set-schedule': 'allow',
   'skill:schedule-sources': 'allow',
   'skill:clear-schedule': 'allow',
-  'skill:set-canvas': 'allow',
 
   // The updater drives a native download and relaunch.
   'update:install': 'desktop-only',

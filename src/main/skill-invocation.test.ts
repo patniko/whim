@@ -24,6 +24,9 @@ vi.mock('./storage', async () => ({
   ...(await import('./services/skill-schedule-store')),
   ...(await import('./canvas/artifact-store')),
   documentMatches: (await import('./storage-documents')).documentMatches,
+  readDocument: (await import('./storage-documents')).readDocument,
+  writeDocument: (await import('./storage-documents')).writeDocument,
+  readSkillDocument: (await import('./storage-skills')).readSkillDocument,
   getStorageGeneration: () => 0,
   withWorkspaceContext: (run: () => unknown) => run(),
   withStorageGeneration: (_generation: number, run: () => unknown) => run(),
@@ -54,10 +57,11 @@ vi.mock('./workspace', async (importOriginal) => ({
   scheduleAutoCommit: vi.fn(),
 }));
 
+let launchResult: { agentId: string; sessionId: string } | { error: string };
 vi.mock('./agent-service', () => ({
   launchDocumentAgent: (...args: any[]) => {
     launchCalls.push(args);
-    return Promise.resolve({ agentId: 'agent-1', sessionId: 'session-1' });
+    return Promise.resolve(launchResult);
   },
 }));
 
@@ -82,6 +86,7 @@ beforeEach(() => {
   spaces.length = 0;
   skills.clear();
   launchCalls.length = 0;
+  launchResult = { agentId: 'agent-1', sessionId: 'session-1' };
   savedSchedule = null;
 });
 
@@ -344,14 +349,52 @@ describe('concurrent invocation', () => {
       expect(frontmatterOf(second.canvasContent).instructions).toContain('checked-off or dismissed items');
     });
 
+    const dailyMentions = (): SkillSchedule => ({
+      id: 'schedule-1', skillId: 'missed-messages', frequency: 'daily', time: '09:00', day: null,
+      timeZone: occurrence.timeZone, readOnlyServers: ['chat'], intent: 'Look for unanswered mentions',
+      enabled: true, output: 'canvas', nextRunAt: occurrence.scheduledAt,
+      createdAt: occurrence.scheduledAt, updatedAt: occurrence.scheduledAt,
+    });
+
+    it.each([
+      { source: 'side-panel' as const, intent: 'What did Dana ask me yesterday?' },
+      { source: 'skill-editor' as const },
+    ])('treats a request from the $source as an ordinary run, whatever its schedule says', async input => {
+      addSkill('missed-messages', '');
+      savedSchedule = dailyMentions();
+      const result = await invokeSkill({ skillId: 'missed-messages', run: true, ...input });
+      if (!('space' in result)) throw new Error(result.error);
+      expect(launchCalls[0][3].scheduledRun).toBeUndefined();
+      expect(frontmatterOf(result.canvasContent).instructions).not.toContain('unattended');
+      expect(frontmatterOf(result.canvasContent).instructions).not.toContain('Look for unanswered mentions');
+    });
+
+    it('continues in the space an earlier attempt made', async () => {
+      addSkill('missed-messages', '');
+      const start = (scheduledRun: ScheduledInvocation) =>
+        invokeSkill({ skillId: 'missed-messages', source: 'schedule', run: true, scheduledRun }) as Promise<any>;
+      launchResult = { error: 'No network' };
+      const first = await start(occurrence);
+      expect(first).toMatchObject({ error: 'No network' });
+      expect(fs.readFileSync(path.join(workspace, first.space.folder, 'canvas.md'), 'utf-8')).toBe(first.canvasContent);
+      launchResult = { agentId: 'agent-1', sessionId: 'session-1' };
+      const second = await start({ ...occurrence, runId: 'run-2', spaceId: first.space.id });
+      expect(second.space.id).toBe(first.space.id);
+      expect(frontmatterOf(second.canvasContent).skill_invocation.run_id).toBe('run-2');
+      expect(spaces).toHaveLength(1);
+    });
+
+    it('explains in its space why a run the user started could not begin', async () => {
+      addSkill('missed-messages', '');
+      savedSchedule = dailyMentions();
+      launchResult = { error: 'No network' };
+      const result = await invokeSkill({ skillId: 'missed-messages', run: true, source: 'skill-card' }) as any;
+      expect(fs.readFileSync(path.join(workspace, result.space.folder, 'canvas.md'), 'utf-8')).toContain('**Failed**: No network');
+    });
+
     it('uses the saved schedule for Run now without consuming its occurrence', async () => {
       addSkill('missed-messages', '');
-      savedSchedule = {
-        id: 'schedule-1', skillId: 'missed-messages', frequency: 'daily', time: '09:00', day: null,
-        timeZone: occurrence.timeZone, readOnlyServers: ['chat'], intent: 'Look for unanswered mentions',
-        enabled: true, output: 'canvas', nextRunAt: occurrence.scheduledAt,
-        createdAt: occurrence.scheduledAt, updatedAt: occurrence.scheduledAt,
-      };
+      savedSchedule = dailyMentions();
       const before = structuredClone(savedSchedule);
       const result = await invokeSkill({ skillId: 'missed-messages', run: true, source: 'skill-card' });
       if (!('space' in result)) throw new Error(result.error);
@@ -367,19 +410,23 @@ describe('concurrent invocation', () => {
       const canvasPath = path.join(workspace, first.space.folder!, 'canvas.md');
       fs.appendFileSync(canvasPath, '\n## My notes\n\nKeep my drafted reply.\n');
       const second = await invokeSkill({
-        skillId: 'reporter', source: 'schedule', scheduledRun: { ...occurrence, output: 'legacy' },
+        skillId: 'reporter', source: 'schedule', intent: 'Only the design channel', scheduledRun: { ...occurrence, output: 'legacy' },
       });
       if (!('space' in second)) throw new Error(second.error);
       expect(second.space.id).toBe(first.space.id);
       expect(second.canvasContent).toContain('Keep my drafted reply.');
       expect(frontmatterOf(second.canvasContent).canvas_artifacts).toBe(WHIM_REPORT_CANVAS_ID);
+      const { instructions } = frontmatterOf(second.canvasContent);
+      expect(instructions).toContain('Only the design channel');
+      expect(instructions).toContain('read-only tools from: chat');
+      expect(instructions).not.toContain('publish_scheduled_result');
     });
 
     it('fails explicitly if the skill instructions cannot be read', async () => {
       addSkill('missing', '');
       fs.unlinkSync(skills.get('missing').filePath);
       const result = await invokeSkill({ skillId: 'missing', scheduledRun: occurrence });
-      expect(result).toEqual({ error: expect.stringContaining('Could not read the skill instructions') });
+      expect(result).toEqual({ error: expect.stringContaining('SKILL.md is missing') });
       expect(spaces).toHaveLength(0);
     });
   });

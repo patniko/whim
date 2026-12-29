@@ -24,13 +24,6 @@ function makeSkill(overrides: Partial<Skill> & { id: string }): Skill {
 describe('SkillStore', () => {
   beforeEach(() => {
     skillStore.setSkills([]);
-    skillStore.setSelectedSkill(null);
-  });
-
-  it('has correct initial state after reset', () => {
-    const state = skillStore.getState();
-    expect(state.skills).toEqual([]);
-    expect(state.selectedSkillId).toBeNull();
   });
 
   it('setSkills() updates skills and notifies listeners', () => {
@@ -43,14 +36,6 @@ describe('SkillStore', () => {
     expect(skillStore.getState().skills).toEqual(skills);
     expect(listener).toHaveBeenCalledTimes(1);
     unsub();
-  });
-
-  it('setSelectedSkill() updates the selected skill', () => {
-    skillStore.setSelectedSkill('s1');
-    expect(skillStore.getState().selectedSkillId).toBe('s1');
-
-    skillStore.setSelectedSkill(null);
-    expect(skillStore.getState().selectedSkillId).toBeNull();
   });
 
   it('getSkill() returns the skill by id', () => {
@@ -68,12 +53,12 @@ describe('SkillStore', () => {
     const listener = vi.fn();
     const unsub = skillStore.subscribe(listener);
 
-    skillStore.setSelectedSkill('a');
+    skillStore.setSkills([makeSkill({ id: 'a' })]);
     expect(listener).toHaveBeenCalledTimes(1);
 
     unsub();
 
-    skillStore.setSelectedSkill('b');
+    skillStore.setSkills([makeSkill({ id: 'b' })]);
     expect(listener).toHaveBeenCalledTimes(1); // not called again
   });
 
@@ -83,7 +68,7 @@ describe('SkillStore', () => {
     const u1 = skillStore.subscribe(l1);
     const u2 = skillStore.subscribe(l2);
 
-    skillStore.setSelectedSkill('x');
+    skillStore.setSkills([makeSkill({ id: 'x' })]);
 
     expect(l1).toHaveBeenCalledTimes(1);
     expect(l2).toHaveBeenCalledTimes(1);

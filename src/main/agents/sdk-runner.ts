@@ -29,16 +29,18 @@ import {
   reconcileOpenCanvases,
   releaseCanvasInstances,
 } from '../canvas/canvas-lifecycle';
-import { endCanvasRun, reportCanvasRun } from '../canvas/canvas-outcome';
+import { endCanvasRun, hasPublishedReport, reportCanvasRun } from '../canvas/canvas-outcome';
 import { notifyCanvasRun } from '../canvas/canvas-notifier';
 import {
   createScheduledResultContext,
   createPublishScheduledResultTool,
+  createUnattendedRun,
   scheduledPermissionDecision,
+  finishReportRun,
   finishScheduledResult,
   markScheduledInteractionBlocked,
 } from '../services/scheduled-result';
-import { completeScheduledRun, readDocument } from '../storage';
+import { readDocument } from '../storage';
 import { deriveMarkdownTitle } from '../../shared/markdown-title';
 import { isScheduledResultDocument, ScheduledResultEditor, SCHEDULED_EDIT_PROMPT } from '../services/scheduled-result-editor';
 import { RUNTIME_HISTORY_REQUIRED_EVENT } from '../../shared/chat-history';
@@ -64,18 +66,17 @@ async function restoreScheduledResultEditor(
 /** Persist the outcome before clearing the occurrence's unattended privileges. */
 export async function finishScheduledAgent(record: AgentRecord, error?: string, legacyPublished?: boolean): Promise<AgentRecord['status']> {
   await record.scheduledResultEditor?.endTurn(error !== undefined);
+  const started = record.phase !== 'starting';
   try {
     if (record.scheduledResult) {
-      const result = (await finishScheduledResult(record.scheduledResult, error));
+      const result = (await finishScheduledResult(record.scheduledResult, error, started));
       record.summary = result.summary;
       if (result.status === 'failed' || result.status === 'needs-connection') record.status = 'failed';
-    } else if (record.scheduledOccurrence && !record.scheduledOccurrence.invocation.manual) {
-      const { workspaceRoot, invocation } = record.scheduledOccurrence;
-      (await completeScheduledRun(workspaceRoot, invocation.scheduleId, invocation.runId, {
-        status: error || legacyPublished === false ? 'failed' : 'ready',
-        summary: error || (legacyPublished === false ? NO_REPORT_SUMMARY : 'Completed'),
-        spaceId: record.spaceId,
-      }));
+    } else if (record.scheduledOccurrence) {
+      await finishReportRun(record.scheduledOccurrence, {
+        error, started, repeatable: !record.yoloMode,
+        published: error === undefined ? legacyPublished : hasPublishedReport(record.agentId),
+      });
     }
   } catch (failure) {
     record.status = 'failed';
@@ -430,7 +431,7 @@ function shouldEnableWhimTools(spaceId?: string | null): boolean {
 
 function createCustomToolsContext(agentId: string, enableWhimTools = false): CustomToolsContext {
   if (!enableWhimTools) {
-    return { agentId, broker };
+    return { agentId, broker, registry };
   }
 
   return {
@@ -1056,7 +1057,9 @@ ${scheduledContext ? '' : cliToolsPrompt}`;
       ...(canvasConfig?.run.scheduled ? { autoApproveCanvasTools: true } : {}),
       canvasSnapshot: { path: canvasPath, hashBefore: canvasHashBefore },
       ...(scheduledContext ? { scheduledResult: scheduledContext, scheduledResultEditor } : {}),
-      ...(options.scheduledRun ? { scheduledOccurrence: { workspaceRoot, invocation: options.scheduledRun } } : {}),
+      ...(options.scheduledRun
+        ? { scheduledOccurrence: createUnattendedRun({ workspaceRoot, workingDir, spaceId, invocation: options.scheduledRun }) }
+        : {}),
     };
     registry.set(agentId, record);
     if (!scheduledContext && persona?.yolo) {

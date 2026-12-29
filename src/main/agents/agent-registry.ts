@@ -2,8 +2,7 @@ import type { CopilotSession } from '@microsoft/copilot-sdk';
 import type { AgentAnchor } from '../../shared/types';
 import type { ResolvedPathPolicy } from './sandbox-policies';
 import type { SandboxConfigDirs } from '../ai';
-import type { ScheduledInvocation } from '../../shared/skill-schedule';
-import type { ScheduledResultContext } from '../services/scheduled-result';
+import type { ScheduledResultContext, UnattendedRun } from '../services/scheduled-result';
 import type { ScheduledResultEditor } from '../services/scheduled-result-editor';
 
 export type AgentStatus = 'running' | 'waiting-approval' | 'completed' | 'failed';
@@ -79,7 +78,8 @@ export interface AgentRecord {
   scheduledResultEditor?: ScheduledResultEditor;
   /** Pending asynchronous cleanup; failed steps are retried by the turn queue. */
   turnCompletion?: Promise<void>;
-  scheduledOccurrence?: { workspaceRoot: string; invocation: ScheduledInvocation };
+  /** Set for every scheduled run until its first turn ends. Nobody is there to answer its prompts. */
+  scheduledOccurrence?: UnattendedRun;
   /** True when session was recreated after the original SDK session expired. */
   restarted?: boolean;
   /** Sandbox runtime state — present iff the agent was launched as sandboxed. */

@@ -65,6 +65,7 @@ export function initWorkspace(rootPath: string): void {
     '.whim/*.db-journal',
     '.whim/*.db-wal',
     '.whim/*.db-shm',
+    '.whim/local/',
     '*/attachments/',
     '*/uploads/',
     '*/.workspace/',

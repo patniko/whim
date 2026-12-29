@@ -5,11 +5,11 @@ import { getActivityStats } from './activity-stats';
 import { initWorkspace, readCanvas, writeCanvas, initSpaceCanvas, ensureSpaceCanvas, materializeSpaceCanvas,
   archiveSpaceFolder, unarchiveSpaceFolder, deleteSpaceFolder, saveAttachment,
   readSpaceFile, createPage, readPage, writePage, listPages } from './workspace';
-import { getSkillSchedule, listSkillSchedules, listScheduledRuns, saveSkillSchedule,
-  migrateLegacySkillSchedule, clearSkillSchedule, claimScheduledRun,
+import { getSkillSchedule, listSkillSchedules, importSkillSchedules, saveSkillSchedule,
+  clearSkillSchedule, deleteSkillSchedule, claimScheduledRun,
   recordScheduledRunLaunch, completeScheduledRun, failScheduledRun } from './services/skill-schedule-store';
 import { bindArtifact, publishArtifact, acknowledgeArtifactPublication, setArtifactStatus, getArtifact, listArtifacts,
-  getPrimaryArtifact, findArtifactByInstance, deleteArtifact, writeArtifactFile } from './canvas/artifact-store';
+  writeArtifactFile } from './canvas/artifact-store';
 import { indexSkills, indexSkillsBatch } from './storage-index';
 import { resolveContent } from './subagent-content-store';
 import { compactOldSegments } from './compaction';
@@ -45,11 +45,11 @@ const commands: StorageCommands = {
   readCanvas, writeCanvas, initSpaceCanvas, ensureSpaceCanvas, materializeSpaceCanvas,
   archiveSpaceFolder, unarchiveSpaceFolder, deleteSpaceFolder, saveAttachment,
   readSpaceFile, createPage, readPage, writePage, listPages,
-  getSkillSchedule, listSkillSchedules, listScheduledRuns, saveSkillSchedule,
-  migrateLegacySkillSchedule, clearSkillSchedule, claimScheduledRun,
+  getSkillSchedule, listSkillSchedules, importSkillSchedules, saveSkillSchedule,
+  clearSkillSchedule, deleteSkillSchedule, claimScheduledRun,
   recordScheduledRunLaunch, completeScheduledRun, failScheduledRun,
   bindArtifact, publishArtifact, acknowledgeArtifactPublication, setArtifactStatus, getArtifact, listArtifacts,
-  getPrimaryArtifact, findArtifactByInstance, deleteArtifact, writeArtifactFile,
+  writeArtifactFile,
   getActivityStats, initWorkspace, indexSkills, indexSkillsBatch,
   migrateOldDatabase,
   documentMatches, writeDocument, readDocument,

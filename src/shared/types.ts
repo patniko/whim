@@ -285,6 +285,13 @@ export interface SkillFrontmatter {
 
 export type SkillScheduleFrequency = 'daily' | 'weekdays' | 'weekly' | 'biweekly' | 'monthly';
 
+/** When a skill's file says it should run. It only fills in the schedule dialog. */
+export interface SuggestedSchedule {
+  frequency: SkillScheduleFrequency;
+  time: string;
+  day: number | null;
+}
+
 export interface Skill {
   /** Folder name inside .agents/skills/ (e.g. "pdf-processing") — used as primary key */
   id: string;
@@ -310,16 +317,11 @@ export interface Skill {
   schedule_details?: SkillSchedule;
   /** Occurrence history, used to group only spaces actually created by this schedule. */
   schedule_runs?: ScheduledRun[];
-  /**
-   * Canvas this skill's runs publish a report to, or null when reports are
-   * off. Resolved from the `canvas` field in SKILL.md rather than stored in
-   * the projection, because the file is the source of truth for it.
-   */
-  canvas?: string | null;
-  /** Whether repeat runs refresh one space or start a new one. */
-  space_mode?: 'new' | 'reuse' | null;
-  /** The report template this skill ships in `canvas/`, when it has one. */
-  canvas_template?: { id: string; displayName: string } | null;
+  /** Whether its runs publish a report. Read from SKILL.md, which is the source of truth for it. */
+  canvas?: boolean;
+  suggested_schedule?: SuggestedSchedule;
+  /** What is wrong with SKILL.md, in words for the user. */
+  problem?: string;
   created_at: string;
   updated_at: string;
 }

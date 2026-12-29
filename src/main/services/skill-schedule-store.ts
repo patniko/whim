@@ -1,7 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
-import { syncDirectory, writeAll } from '../persistence-snapshot';
+import { writeFileAtomic } from '../atomic-file';
+import { syncDirectory } from '../persistence-snapshot';
 import { notifyAllWindows } from '../notify';
 import type { Skill, SkillScheduleFrequency } from '../../shared/types';
 import type { ScheduleOptions, ScheduledRun, ScheduledRunStatus, SkillSchedule } from '../../shared/skill-schedule';
@@ -9,14 +10,20 @@ import type { ScheduleOptions, ScheduledRun, ScheduledRunStatus, SkillSchedule }
 const FREQUENCIES: SkillScheduleFrequency[] = ['daily', 'weekdays', 'weekly', 'biweekly', 'monthly'];
 const STATUSES: ScheduledRunStatus[] = ['running', 'ready', 'empty', 'partial', 'needs-connection', 'failed'];
 const DAY_MS = 86_400_000;
-export const MAX_SCHEDULE_ATTEMPTS = 3;
+/** Longer than any real wait for a retry, so a wait beyond it means the clock was set back. */
+const MAX_RETRY_WAIT_MS = 10 * 60_000;
+const MAX_RUNS = 100;
+
+type StoredSchedule = Omit<SkillSchedule, 'lastRun' | 'lastSuccessfulRun' | 'lastResultRun'>;
 interface ScheduleRecord {
-  schedule: SkillSchedule;
+  schedule: StoredSchedule;
   anchorAt: string;
+  /** Oldest first. */
   runs: ScheduledRun[];
 }
 interface ScheduleState {
-  version: 1;
+  /** Whether schedules from before this file existed have been brought over. */
+  imported: boolean;
   records: ScheduleRecord[];
 }
 
@@ -111,7 +118,26 @@ export function computeNextRunAt(
   throw new Error('Cannot calculate next scheduled occurrence');
 }
 
+/**
+ * When a schedule is next due. A run that already happened doesn't come again
+ * because the clock was set back a little. One dated by a clock that was wrong
+ * by days is ignored, or the schedule would stop until that date.
+ */
+function nextOccurrence({ schedule, anchorAt, runs }: ScheduleRecord, now: Date): string {
+  const last = Date.parse(runs[runs.length - 1]?.scheduledAt ?? '');
+  const after = last > now.getTime() && last <= now.getTime() + DAY_MS ? new Date(last) : now;
+  return computeNextRunAt(schedule.frequency, schedule.time, schedule.day, { timeZone: schedule.timeZone, anchorAt, after });
+}
+
+// ── Storage ──────────────────────────────────────────────
+
+/** Schedules belong to one computer. `.whim/local` is never synced, so two computers can't both run them. */
 function statePath(workspace: string): string {
+  return path.join(workspace, '.whim', 'local', 'skill-schedules.json');
+}
+
+/** Where schedules lived up to 0.0.20. This file synced with the workspace. */
+function sharedStatePath(workspace: string): string {
   return path.join(workspace, '.whim', 'skill-schedules.json');
 }
 
@@ -119,123 +145,123 @@ function isDate(value: unknown): value is string {
   return typeof value === 'string' && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 }
 
-function validateRun(run: ScheduledRun): void {
-  if (!run || typeof run.id !== 'string' || !run.id || !isDate(run.scheduledAt) ||
-      !isDate(run.startedAt) || !STATUSES.includes(run.status) ||
-      !Number.isInteger(run.attempt) || run.attempt < 1 || run.attempt > MAX_SCHEDULE_ATTEMPTS ||
-      (run.completedAt !== undefined && !isDate(run.completedAt)) ||
-      (run.retryAt !== undefined && !isDate(run.retryAt)) ||
-      (run.spaceId !== undefined && typeof run.spaceId !== 'string') ||
-      (run.agentId !== undefined && typeof run.agentId !== 'string') ||
-      (run.summary !== undefined && typeof run.summary !== 'string') ||
-      (run.status !== 'running' && !run.completedAt) ||
-      (run.status === 'running' && run.completedAt !== undefined) ||
-      (run.retryAt !== undefined && (run.status !== 'failed' || run.attempt >= MAX_SCHEDULE_ATTEMPTS))) {
-    throw new Error('Invalid scheduled run');
+function isRun(run: ScheduledRun | null): run is ScheduledRun {
+  return !!run && typeof run.id === 'string' && isDate(run.scheduledAt) && isDate(run.startedAt)
+    && STATUSES.includes(run.status) && Number.isInteger(run.attempt);
+}
+
+/** Read one schedule. A damaged one is dropped, so it can't stop the others. */
+function parseRecord(value: ScheduleRecord | null): ScheduleRecord | null {
+  const { schedule, anchorAt, runs } = (value ?? {}) as Partial<ScheduleRecord>;
+  try {
+    if (!schedule || typeof schedule.id !== 'string' || typeof schedule.skillId !== 'string' || !schedule.skillId
+      || !isDate(anchorAt) || !['canvas', 'legacy'].includes(schedule.output)) throw new Error('Incomplete schedule');
+    validateTiming(schedule.frequency, schedule.time, schedule.day);
+    validateScheduleOptions(schedule);
+    const { id, skillId, frequency, time, day, timeZone, intent, readOnlyServers, output, createdAt, updatedAt } = schedule;
+    return {
+      schedule: {
+        id, skillId, frequency, time, day, timeZone, intent, readOnlyServers, output, createdAt, updatedAt,
+        enabled: schedule.enabled === true, nextRunAt: isDate(schedule.nextRunAt) ? schedule.nextRunAt : null,
+      },
+      anchorAt,
+      runs: Array.isArray(runs) ? runs.filter(isRun) : [],
+    };
+  } catch (error) {
+    console.error('[schedules] Skipped an unusable schedule:', error);
+    return null;
   }
 }
 
-function sameRun(left: ScheduledRun | undefined, right: ScheduledRun | undefined): boolean {
-  if (!left || !right) return left === right;
-  const fields = ['id', 'scheduledAt', 'startedAt', 'completedAt', 'status', 'attempt', 'spaceId', 'agentId', 'summary', 'retryAt'] as const;
-  return fields.every(field => left[field] === right[field]);
+function parseState(text: string): ScheduleState | null {
+  let value: { imported?: unknown; records?: unknown } | null;
+  try { value = JSON.parse(text); } catch { return null; }
+  if (!Array.isArray(value?.records)) return null;
+  const records = new Map<string, ScheduleRecord>();
+  for (const record of value.records.map(parseRecord)) {
+    if (record && !records.has(record.schedule.skillId)) records.set(record.schedule.skillId, record);
+  }
+  return { imported: value.imported === true, records: [...records.values()] };
 }
 
-function readState(workspace: string): ScheduleState {
-  let text: string;
+function readIfPresent(file: string): string | null {
   try {
-    text = fs.readFileSync(statePath(workspace), 'utf8');
+    return fs.readFileSync(file, 'utf8');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { version: 1, records: [] };
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
   }
-  const state: ScheduleState = JSON.parse(text);
-  if (!state || state.version !== 1 || !Array.isArray(state.records)) throw new Error('Invalid skill schedule state');
-  const skills = new Set<string>();
-  const ids = new Set<string>();
-  for (const record of state.records) {
-    const schedule = record?.schedule;
-    if (!schedule || typeof schedule.id !== 'string' || !schedule.id || typeof schedule.skillId !== 'string' ||
-        !schedule.skillId || skills.has(schedule.skillId) || ids.has(schedule.id) ||
-        typeof schedule.enabled !== 'boolean' || !['canvas', 'legacy'].includes(schedule.output) ||
-        !isDate(schedule.createdAt) || !isDate(schedule.updatedAt) || !isDate(record.anchorAt) ||
-        (schedule.nextRunAt !== null && !isDate(schedule.nextRunAt)) || !Array.isArray(record.runs)) {
-      throw new Error('Invalid skill schedule record');
-    }
-    validateScheduleOptions(schedule);
-    validateTiming(schedule.frequency, schedule.time, schedule.day);
-    record.runs.forEach(validateRun);
-    if (schedule.lastRun) validateRun(schedule.lastRun);
-    if (schedule.lastSuccessfulRun) validateRun(schedule.lastSuccessfulRun);
-    const successes = record.runs.filter(run => run.status === 'ready' || run.status === 'empty');
-    const attempts = new Map<string, number>();
-    for (const run of record.runs) {
-      const attempt = (attempts.get(run.scheduledAt) ?? 0) + 1;
-      if (run.attempt !== attempt) throw new Error('Inconsistent scheduled run attempts');
-      attempts.set(run.scheduledAt, attempt);
-    }
-    if ((schedule.enabled && !schedule.nextRunAt) || (!schedule.enabled && schedule.nextRunAt !== null) ||
-        new Set(record.runs.map(run => run.id)).size !== record.runs.length ||
-        record.runs.filter(run => run.status === 'running').length > 1 ||
-        record.runs.some(run => run.status === 'running' && run.id !== schedule.lastRun?.id) ||
-        !sameRun(schedule.lastRun, record.runs[record.runs.length - 1]) ||
-        !sameRun(schedule.lastSuccessfulRun, successes[successes.length - 1])) {
-      throw new Error('Inconsistent skill schedule history');
-    }
-    skills.add(schedule.skillId);
-    ids.add(schedule.id);
-  }
-  return state;
 }
 
-/** Atomic snapshots are owned by one local main process, not a cross-device lease. */
-function writeState(workspace: string, state: ScheduleState): void {
-  const target = statePath(workspace);
-  const directory = path.dirname(target);
-  const directoryExisted = fs.existsSync(directory);
-  fs.mkdirSync(directory, { recursive: true });
-  if (!directoryExisted) syncDirectory(workspace);
-  const temporary = `${target}.${randomUUID()}.tmp`;
-  try {
-    const fd = fs.openSync(temporary, 'wx', 0o600);
-    try {
-      writeAll(fd, JSON.stringify(state));
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
-    fs.renameSync(temporary, target);
-    syncDirectory(directory);
-  } finally {
-    if (fs.existsSync(temporary)) fs.unlinkSync(temporary);
+let damagedCopy: string | null = null;
+
+function readState(workspace: string): ScheduleState {
+  const file = statePath(workspace);
+  const text = readIfPresent(file);
+  if (text !== null) {
+    const state = parseState(text);
+    if (state) return state;
+    damagedCopy = file.replace(/\.json$/, `.damaged-${Date.now()}.json`);
+    fs.renameSync(file, damagedCopy);
+    const empty = { imported: true, records: [] };
+    writeState(workspace, empty);
+    return empty;
   }
+  // A sync conflict left both versions of this one-line file in it. Take the first that reads.
+  const shared = readIfPresent(sharedStatePath(workspace))?.split('\n').map(parseState).find(state => state !== null);
+  return { imported: false, records: shared?.records ?? [] };
+}
+
+function writeState(workspace: string, state: ScheduleState): void {
+  const file = statePath(workspace);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const records = state.records.map(({ schedule, anchorAt, runs }) => {
+    const success = findLast(runs, 'ready', 'empty');
+    return { schedule, anchorAt, runs: runs.filter((run, index) => index >= runs.length - MAX_RUNS || run === success) };
+  });
+  writeFileAtomic(file, JSON.stringify({ version: 1, imported: state.imported, records }));
+  syncDirectory(path.dirname(file));
   notifyAllWindows('skills:changed');
 }
 
+function findLast(runs: ScheduledRun[], ...statuses: ScheduledRunStatus[]): ScheduledRun | undefined {
+  return [...runs].reverse().find(run => statuses.includes(run.status));
+}
+
+function toSchedule({ schedule, runs }: ScheduleRecord): SkillSchedule {
+  return {
+    ...schedule,
+    lastRun: runs[runs.length - 1],
+    lastSuccessfulRun: findLast(runs, 'ready', 'empty'),
+    lastResultRun: findLast(runs, 'ready', 'empty', 'partial'),
+  };
+}
+
+// ── Schedules ────────────────────────────────────────────
+
 export function getSkillSchedule(workspace: string, skillId: string): SkillSchedule | null {
-  return readState(workspace).records.find(record => record.schedule.skillId === skillId)?.schedule ?? null;
+  const record = readState(workspace).records.find(({ schedule }) => schedule.skillId === skillId);
+  return record ? toSchedule(record) : null;
 }
 
-export function listSkillSchedules(workspace: string): SkillSchedule[] {
-  return readState(workspace).records.map(record => record.schedule);
-}
-
-export function listScheduledRuns(workspace: string, scheduleId: string): ScheduledRun[] {
-  return readState(workspace).records.find(record => record.schedule.id === scheduleId)?.runs ?? [];
+export function listSkillSchedules(workspace: string): (SkillSchedule & { runs: ScheduledRun[] })[] {
+  return readState(workspace).records.map(record => ({ ...toSchedule(record), runs: record.runs }));
 }
 
 function newRecord(skillId: string, frequency: SkillScheduleFrequency, time: string, day: number | null, options: ScheduleOptions): ScheduleRecord {
-  if (typeof skillId !== 'string' || !skillId) throw new Error('invalid_skill_id');
   const now = new Date().toISOString();
   const nextRunAt = computeNextRunAt(frequency, time, day, { timeZone: options.timeZone });
-  const schedule: SkillSchedule = {
-    id: randomUUID(), skillId, frequency, time, day,
-    timeZone: options.timeZone, intent: options.intent, readOnlyServers: [...new Set(options.readOnlyServers)],
-    enabled: true, output: 'canvas',
-    createdAt: now, updatedAt: now,
-    nextRunAt,
+  return {
+    schedule: {
+      id: randomUUID(), skillId, frequency, time, day,
+      timeZone: options.timeZone, intent: options.intent, readOnlyServers: [...new Set(options.readOnlyServers)],
+      enabled: true, output: 'canvas',
+      createdAt: now, updatedAt: now,
+      nextRunAt,
+    },
+    anchorAt: frequency === 'biweekly' ? nextRunAt : now,
+    runs: [],
   };
-  return { schedule, anchorAt: frequency === 'biweekly' ? nextRunAt : now, runs: [] };
 }
 
 export function saveSkillSchedule(
@@ -245,15 +271,15 @@ export function saveSkillSchedule(
   validateTiming(frequency, time, day);
   validateScheduleOptions(options);
   const state = readState(workspace);
-  let record = state.records.find(entry => entry.schedule.skillId === skillId);
+  let record = state.records.find(({ schedule }) => schedule.skillId === skillId);
   if (!record) {
     record = newRecord(skillId, frequency, time, day, options);
     state.records.push(record);
   } else {
-    const schedule = record.schedule;
+    const { schedule } = record;
     const useCanvas = !schedule.enabled || options.migrateToCanvas === true;
     if (useCanvas && schedule.output === 'legacy' && record.runs.some(run => run.status === 'running')) {
-      throw new Error('Wait for the current scheduled run to finish before changing its output.');
+      throw new Error('run_in_progress');
     }
     if (!schedule.enabled || schedule.frequency !== frequency) {
       record.anchorAt = frequency === 'biweekly'
@@ -269,123 +295,139 @@ export function saveSkillSchedule(
       readOnlyServers: [...new Set(options.readOnlyServers)], enabled: true,
       output: useCanvas ? 'canvas' : schedule.output,
       updatedAt: new Date().toISOString(),
-      nextRunAt: computeNextRunAt(frequency, time, day, { timeZone: options.timeZone, anchorAt: record.anchorAt }),
     });
-    delete schedule.migrateToCanvas;
+    schedule.nextRunAt = nextOccurrence(record, new Date());
   }
   writeState(workspace, state);
-  return record.schedule;
+  return toSchedule(record);
 }
 
-/** Import only once; a disabled record deliberately wins over stale frontmatter. */
-export function migrateLegacySkillSchedule(workspace: string, skill: Skill): SkillSchedule | null {
+/**
+ * Bring over schedules from before they were kept per computer: those in the
+ * file that used to sync, and those whim 0.0.19 and older ran from settings in
+ * SKILL.md. Those settings only count for a skill whim was already running on
+ * this computer. Otherwise a skill file from someone else could start itself.
+ *
+ * Returns where a damaged schedules file was set aside, if there was one.
+ */
+export function importSkillSchedules(workspace: string, skills: Skill[]): string | null {
   const state = readState(workspace);
-  const existing = state.records.find(record => record.schedule.skillId === skill.id);
-  if (existing) return existing.schedule;
-  if (!skill.schedule) return null;
-  const record = newRecord(skill.id, skill.schedule, skill.schedule_time ?? '09:00', skill.schedule_day, {
-    timeZone: localTimeZone(), intent: '', readOnlyServers: [],
-  });
-  record.schedule.output = 'legacy';
-  if (skill.next_run_at) {
-    record.schedule.nextRunAt = skill.next_run_at;
-    if (skill.schedule === 'biweekly') record.anchorAt = skill.next_run_at;
+  if (!state.imported) {
+    for (const skill of skills) {
+      if (!skill.schedule || !skill.next_run_at || state.records.some(({ schedule }) => schedule.skillId === skill.id)) continue;
+      try {
+        const record = newRecord(skill.id, skill.schedule, skill.schedule_time ?? '09:00', skill.schedule_day, {
+          timeZone: localTimeZone(), intent: '', readOnlyServers: [],
+        });
+        record.schedule.output = 'legacy';
+        record.schedule.nextRunAt = skill.next_run_at;
+        if (skill.schedule === 'biweekly') record.anchorAt = skill.next_run_at;
+        state.records.push(record);
+      } catch (error) {
+        console.error(`[schedules] Could not bring over the schedule for ${skill.id}:`, error);
+      }
+    }
+    writeState(workspace, { ...state, imported: true });
   }
-  state.records.push(record);
-  writeState(workspace, state);
-  return record.schedule;
+  fs.rmSync(sharedStatePath(workspace), { force: true });
+  const copy = damagedCopy;
+  damagedCopy = null;
+  return copy;
 }
 
 export function clearSkillSchedule(workspace: string, skillId: string): void {
   const state = readState(workspace);
-  let record = state.records.find(entry => entry.schedule.skillId === skillId);
-  if (!record) {
-    record = newRecord(skillId, 'daily', '09:00', null, { timeZone: localTimeZone(), intent: '', readOnlyServers: [] });
-    state.records.push(record);
-  }
+  const record = state.records.find(({ schedule }) => schedule.skillId === skillId);
+  if (!record) return;
   record.schedule.enabled = false;
   record.schedule.nextRunAt = null;
   record.schedule.updatedAt = new Date().toISOString();
   for (const run of record.runs) delete run.retryAt;
-  if (record.schedule.lastRun) delete record.schedule.lastRun.retryAt;
   writeState(workspace, state);
 }
 
-export function claimScheduledRun(workspace: string, scheduleId: string, now = new Date()): ScheduledRun | null {
+/** Drop a deleted skill's schedule and history, so a new skill in the same folder doesn't inherit them. */
+export function deleteSkillSchedule(workspace: string, skillId: string): void {
   const state = readState(workspace);
-  const record = state.records.find(entry => entry.schedule.id === scheduleId);
-  if (!record || !record.schedule.enabled || record.runs.some(run => run.status === 'running')) return null;
-  const schedule = record.schedule;
-  const previous = schedule.lastRun;
-  const retry = previous?.retryAt && previous.attempt < MAX_SCHEDULE_ATTEMPTS;
-  if (retry ? previous.retryAt! > now.toISOString() : !schedule.nextRunAt || schedule.nextRunAt > now.toISOString()) return null;
+  const records = state.records.filter(({ schedule }) => schedule.skillId !== skillId);
+  if (records.length !== state.records.length) writeState(workspace, { ...state, records });
+}
+
+// ── Runs ─────────────────────────────────────────────────
+
+/** Start the run that is due, if there is one. */
+export function claimScheduledRun(
+  workspace: string, scheduleId: string, now = new Date(),
+): { schedule: SkillSchedule; run: ScheduledRun } | null {
+  const state = readState(workspace);
+  const record = state.records.find(({ schedule }) => schedule.id === scheduleId);
+  if (!record?.schedule.enabled || record.runs.some(run => run.status === 'running')) return null;
+  const { schedule, runs } = record;
+
+  const next = nextOccurrence(record, now);
+  // A time saved while the clock was ahead can be far away once the clock is right.
+  const corrected = !schedule.nextRunAt || schedule.nextRunAt > next;
+  if (corrected) schedule.nextRunAt = next;
+
+  const previous = runs[runs.length - 1];
+  const wait = previous?.retryAt ? Date.parse(previous.retryAt) - now.getTime() : null;
+  const retry = wait !== null && (wait <= 0 || wait > MAX_RETRY_WAIT_MS);
+  if (!retry && (wait !== null || schedule.nextRunAt! > now.toISOString())) {
+    if (corrected) writeState(workspace, state);
+    return null;
+  }
   const run: ScheduledRun = {
     id: randomUUID(), scheduledAt: retry ? previous.scheduledAt : schedule.nextRunAt!,
     startedAt: now.toISOString(), status: 'running', attempt: retry ? previous.attempt + 1 : 1,
+    // Another attempt continues in the space the first one made.
+    ...(retry && previous.spaceId ? { spaceId: previous.spaceId } : {}),
   };
-  if (previous) delete previous.retryAt;
-  for (const previousRun of record.runs) delete previousRun.retryAt;
-  schedule.nextRunAt = computeNextRunAt(schedule.frequency, schedule.time, schedule.day, {
-    after: now, timeZone: schedule.timeZone, anchorAt: record.anchorAt,
-  });
-  record.runs.push(run);
-  schedule.lastRun = run;
-  schedule.updatedAt = now.toISOString();
+  for (const earlier of runs) delete earlier.retryAt;
+  runs.push(run);
+  schedule.nextRunAt = nextOccurrence(record, now);
   writeState(workspace, state);
-  return run;
+  return { schedule: toSchedule(record), run };
 }
 
-export function recordScheduledRunLaunch(workspace: string, scheduleId: string, runId: string, launch: { spaceId: string; agentId?: string }): void {
+/** Change a run in place. The schedule may be gone by now, because its skill was deleted. */
+function updateRun<T>(workspace: string, scheduleId: string, runId: string, update: (run: ScheduledRun, record: ScheduleRecord) => T): T | undefined {
   const state = readState(workspace);
-  const record = state.records.find(entry => entry.schedule.id === scheduleId);
-  const run = record?.runs.find(entry => entry.id === runId);
-  if (!record || !run) throw new Error('Scheduled run not found');
-  // Completion can race the awaited launch. Attach identity without replacing status.
-  run.spaceId = launch.spaceId;
-  if (launch.agentId) run.agentId = launch.agentId;
-  if (record.schedule.lastRun?.id === runId) record.schedule.lastRun = run;
-  if (record.schedule.lastSuccessfulRun?.id === runId) record.schedule.lastSuccessfulRun = run;
-  writeState(workspace, state);
+  const record = state.records.find(({ schedule }) => schedule.id === scheduleId);
+  const run = record?.runs.find(({ id }) => id === runId);
+  if (!record || !run) return undefined;
+  const result = update(run, record);
+  if (result !== undefined) writeState(workspace, state);
+  return result;
+}
+
+/** Completion can race the awaited launch, so this attaches identity without touching the status. */
+export function recordScheduledRunLaunch(workspace: string, scheduleId: string, runId: string, launch: { spaceId: string; agentId?: string }): void {
+  updateRun(workspace, scheduleId, runId, run => Object.assign(run, launch));
 }
 
 export function completeScheduledRun(
   workspace: string, scheduleId: string, runId: string,
   result: { status: Exclude<ScheduledRunStatus, 'running'>; summary: string; spaceId?: string },
 ): void {
-  const state = readState(workspace);
-  const record = state.records.find(entry => entry.schedule.id === scheduleId);
-  const run = record?.runs.find(entry => entry.id === runId);
-  if (!record || !run) throw new Error('Scheduled run not found');
-  if (run.status !== 'running') return;
-  if (!STATUSES.includes(result.status) || result.status === ('running' as ScheduledRunStatus) ||
-      typeof result.summary !== 'string' || (result.spaceId !== undefined && typeof result.spaceId !== 'string')) {
-    throw new Error('Invalid scheduled run completion');
-  }
-  run.status = result.status;
-  run.summary = result.summary;
-  run.completedAt = new Date().toISOString();
-  if (result.spaceId !== undefined) run.spaceId = result.spaceId;
-  delete run.retryAt;
-  if (record.schedule.lastRun?.id === runId) record.schedule.lastRun = run;
-  if (result.status === 'ready' || result.status === 'empty') record.schedule.lastSuccessfulRun = run;
-  record.schedule.updatedAt = new Date().toISOString();
-  writeState(workspace, state);
+  updateRun(workspace, scheduleId, runId, run => run.status === 'running'
+    ? Object.assign(run, result, { completedAt: new Date().toISOString() })
+    : undefined);
 }
 
-/** Only launch failures and interrupted read-only attempts may be retried. */
-export function failScheduledRun(workspace: string, scheduleId: string, runId: string, summary: string, retryable: boolean): void {
-  const state = readState(workspace);
-  const record = state.records.find(entry => entry.schedule.id === scheduleId);
-  const run = record?.runs.find(entry => entry.id === runId);
-  if (!record || !run) throw new Error('Scheduled run not found');
-  if (run.status !== 'running') return;
-  run.status = 'failed';
-  run.summary = summary;
-  run.completedAt = new Date().toISOString();
-  if (retryable && record.schedule.enabled && run.attempt < MAX_SCHEDULE_ATTEMPTS) {
-    run.retryAt = new Date(Date.now() + 60_000 * run.attempt).toISOString();
-  }
-  if (record.schedule.lastRun?.id === run.id) record.schedule.lastRun = run;
-  record.schedule.updatedAt = run.completedAt;
-  writeState(workspace, state);
+/**
+ * Record that a run failed. The same occurrence is tried again until it has had
+ * `attempts` goes. Returns what happens next, or undefined when the run was
+ * already settled and someone else has reported it.
+ */
+export function failScheduledRun(
+  workspace: string, scheduleId: string, runId: string, summary: string, attempts = 1,
+): 'retry' | 'failed' | undefined {
+  return updateRun(workspace, scheduleId, runId, (run, { schedule }) => {
+    if (run.status !== 'running') return undefined;
+    const now = Date.now();
+    Object.assign(run, { status: 'failed', summary, completedAt: new Date(now).toISOString() });
+    if (!schedule.enabled || run.attempt >= attempts) return 'failed';
+    run.retryAt = new Date(now + 60_000 * run.attempt).toISOString();
+    return 'retry';
+  });
 }

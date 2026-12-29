@@ -6,7 +6,7 @@ import type { AgentPersistence } from './agent-persistence';
 import type { AgentRecord } from './agent-registry';
 import type { PendingCanvasInteraction } from '../../shared/types';
 import type { AgentPendingInteractions } from '../../shared/ipc-contract';
-import { markScheduledInteractionBlocked } from '../services/scheduled-result';
+import { markScheduledInteractionBlocked, scheduledPermissionDecision, type UnattendedRun } from '../services/scheduled-result';
 import {
   checkPathScope,
   normalizePath,
@@ -38,6 +38,13 @@ interface AgentInteractionContext {
   agentId: string;
   spaceId?: string;
   commentContext?: { threadId: string | null };
+  scheduledResult?: UnattendedRun;
+  scheduledOccurrence?: UnattendedRun;
+}
+
+/** The scheduled run this agent is doing, while nobody is there to answer its prompts. */
+function unattendedRun(agent: AgentInteractionContext): UnattendedRun | undefined {
+  return agent.scheduledResult ?? agent.scheduledOccurrence;
 }
 
 /** Source of a sandbox block emitted to the renderer. */
@@ -116,8 +123,9 @@ export class InteractionBroker {
    * altogether.
    */
   async emitSandboxBlock(record: AgentRecord, req: Omit<SandboxBlockRequest, 'agentId' | 'requestId'> & { requestId?: string }): Promise<SandboxResolution> {
-    if (record.scheduledResult) {
-      markScheduledInteractionBlocked(record.scheduledResult, `Sandbox denied ${req.kind}: ${req.target}`);
+    const unattended = unattendedRun(record);
+    if (unattended) {
+      markScheduledInteractionBlocked(unattended, `The agent's sandbox doesn't allow this ${req.kind}: ${req.target}`);
       return Promise.resolve({ decision: 'deny' });
     }
     const requestId = req.requestId ?? crypto.randomUUID();
@@ -475,12 +483,10 @@ export class InteractionBroker {
    * Whether a permission request is a canvas tool call that this run may make
    * unattended.
    *
-   * Scheduled runs exist precisely because nobody is watching, so a permission
-   * prompt does not get answered — it just hangs until the run times out and
-   * the report never appears.  The exemption is deliberately narrow: only the
-   * canvas tools, only for runs launched by the scheduler to produce an
-   * artifact.  Everything else still prompts, so a scheduled run cannot quietly
-   * gain shell or write access it would not otherwise have.
+   * Deliberately narrow: only the canvas tools, only for runs whose whole point
+   * is a report. Everything else a scheduled run asks for goes through
+   * `scheduledPermissionDecision`, and everything else a comment run asks for
+   * still prompts.
    */
   private isAutoApprovedCanvasTool(record: AgentRecord, request: PermissionRequest): boolean {
     if (!record.autoApproveCanvasTools) return false;
@@ -497,6 +503,9 @@ export class InteractionBroker {
     return async (request: PermissionRequest, invocation: { sessionId: string }) => {
       const record = findRecord(invocation.sessionId);
       if (!record) return { kind: 'reject' as const };
+
+      const unattended = record.yoloMode ? undefined : unattendedRun(record);
+      if (unattended && !this.isAutoApprovedCanvasTool(record, request)) return scheduledPermissionDecision(unattended, request);
 
       // Auto-approve read operations (view, grep, glob, etc.)
       if (request.kind === 'read') return { kind: 'approve-once' as const };
@@ -616,6 +625,11 @@ export class InteractionBroker {
    * custom ask_user tool.
    */
   async requestUserInput(agentOrRecord: string | AgentInteractionContext, request: UserInputRequest): Promise<UserInputResponse> {
+    const unattended = typeof agentOrRecord === 'string' ? undefined : unattendedRun(agentOrRecord);
+    if (unattended) {
+      markScheduledInteractionBlocked(unattended, `The agent had a question: ${request.question}`);
+      return { answer: 'Nobody is available to answer. Continue with what you know, and say what is missing.', wasFreeform: true };
+    }
     const agentId = typeof agentOrRecord === 'string' ? agentOrRecord : agentOrRecord.agentId;
     const context = typeof agentOrRecord === 'string'
       ? { agentId }
@@ -667,6 +681,11 @@ export class InteractionBroker {
     return async (context: ElicitationContext): Promise<ElicitationResult> => {
       const record = findRecord(context.sessionId);
       if (!record) return { action: 'cancel' };
+      const unattended = unattendedRun(record);
+      if (unattended) {
+        markScheduledInteractionBlocked(unattended, `A source needs you to connect or answer something: ${context.message}`);
+        return { action: 'cancel' };
+      }
 
       const requestId = crypto.randomUUID();
 

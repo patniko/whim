@@ -330,13 +330,10 @@ export interface WhimAPI {
   createSkillFromPrompt(description: string): Promise<IpcCommandResult<'skill:create-from-prompt'>>;
   deleteSkill(skillId: string): Promise<IpcCommandResult<'skill:delete'>>;
   openSkillFolder(skillId: string): Promise<IpcCommandResult<'skill:open-folder'>>;
-  createSpaceFromSkill(skillId: string): Promise<IpcCommandResult<'skill:create-space'>>;
-  launchSkill(skillId: string): Promise<IpcCommandResult<'skill:launch'>>;
   invokeSkill(input: IpcCommandArgs<'skill:invoke'>[0]): Promise<IpcCommandResult<'skill:invoke'>>;
   setSkillSchedule(skillId: string, frequency: SkillScheduleFrequency, time: string, day: number | null, options?: ScheduleOptions): Promise<IpcCommandResult<'skill:set-schedule'>>;
   listSkillScheduleSources(): Promise<IpcCommandResult<'skill:schedule-sources'>>;
   clearSkillSchedule(skillId: string): Promise<IpcCommandResult<'skill:clear-schedule'>>;
-  setSkillCanvas(skillId: string, canvas: string | null, spaceMode: 'new' | 'reuse' | null): Promise<IpcCommandResult<'skill:set-canvas'>>;
   onSkillsChanged(callback: () => void): () => void;
 
   // ── Updates ──────────────────────────────────────────────
@@ -680,13 +677,10 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
     createSkillFromPrompt: (description) => ipcRenderer.invoke('skill:create-from-prompt', description),
     deleteSkill: (skillId) => ipcRenderer.invoke('skill:delete', skillId),
     openSkillFolder: (skillId) => ipcRenderer.invoke('skill:open-folder', skillId),
-    createSpaceFromSkill: (skillId) => ipcRenderer.invoke('skill:create-space', skillId),
-    launchSkill: (skillId) => ipcRenderer.invoke('skill:launch', skillId),
     invokeSkill: (input) => ipcRenderer.invoke('skill:invoke', input),
     setSkillSchedule: (skillId, frequency, time, day, options) => ipcRenderer.invoke('skill:set-schedule', skillId, frequency, time, day, options),
     listSkillScheduleSources: () => ipcRenderer.invoke('skill:schedule-sources'),
     clearSkillSchedule: (skillId) => ipcRenderer.invoke('skill:clear-schedule', skillId),
-    setSkillCanvas: (skillId, canvas, spaceMode) => ipcRenderer.invoke('skill:set-canvas', skillId, canvas, spaceMode),
     onSkillsChanged: (callback) => subscribe('skills:changed', callback),
 
     // ── Updates ──────────────────────────────────────────────

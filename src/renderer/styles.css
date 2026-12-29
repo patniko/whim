@@ -4082,7 +4082,7 @@ body.dark .schedule-section {
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
-.schedule-error { color: var(--danger, #dc2626); font-size: var(--fs-label); }
+.schedule-error, .skill-problem { color: var(--danger, #dc2626); font-size: var(--fs-label); }
 .schedule-check { overflow-wrap: anywhere; }
 .schedule-check input { flex-shrink: 0; }
 .skill-run-outcome { margin-top: 6px; }

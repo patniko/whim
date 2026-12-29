@@ -2,59 +2,89 @@ import { registerIpcHandler } from './registry';
 import { shell } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
-import { isInitialized, listSkills, getSkill, upsertSkill, removeSkill, updateSkillSchedule } from '../storage';
-import { readDocument, writeDocument, createSkillDocument, deleteSkillDirectory, getSkillCanvasSettings } from '../storage';
+import {
+  clearSkillSchedule, createSkillDocument, deleteSkillDirectory, deleteSkillSchedule, describeSkills, getSkill,
+  getSkillSchedule, isInitialized, listSkills, listSkillSchedules, readSkillDocument, removeSkill, saveSkillSchedule,
+  upsertSkill, writeDocument,
+} from '../storage';
 import { rememberCanvasEditorContent, writeEditorFileWithMergeAsync } from '../services/canvas-editor-state';
 import { getConfigValue } from '../config';
-import { parseFrontmatter, serializeFrontmatter } from '../frontmatter';
+import { parseFrontmatter, serializeFrontmatter, splitFrontmatter } from '../../shared/frontmatter';
 import { getSkillsDir } from '../skill-watcher';
 import { pickEmoji } from '../emoji-picker';
-import { projectSkillSchedule } from '../services/scheduler';
 import { localTimeZone, validateScheduleOptions } from '../services/skill-schedule-store';
-import { clearSkillSchedule, getSkillSchedule, listScheduledRuns, migrateLegacySkillSchedule, saveSkillSchedule } from '../storage';
 import { getAllMcpServers } from '../mcp';
 import { notifyAllWindows } from '../notify';
 import { invokeSkill } from '../skill-invocation';
-import { WHIM_REPORT_CANVAS_ID } from '../canvas/sdk-canvas-provider';
 import type { SkillFrontmatter, Skill, SkillInvocationInput, SkillScheduleFrequency } from '../../shared/types';
 import type { ScheduleOptions } from '../../shared/skill-schedule';
 
-/**
- * Resolve the report settings a skill declares on disk.
- *
- * These deliberately are not columns on the `skills` table: SKILL.md is the
- * source of truth for them, and a projection rebuilt from the event log has
- * never seen the file. Reading them at list time keeps the UI showing what the
- * run will actually do, including edits made in an editor outside whim.
- */
-async function withCanvasSettings(skill: Skill): Promise<Skill> {
-  const workspace = getConfigValue('workspace');
-  const settings = workspace ? await getSkillCanvasSettings(workspace, skill, WHIM_REPORT_CANVAS_ID) : {};
-  const schedule = workspace ? (await migrateLegacySkillSchedule(workspace, skill)) : null;
-  if (!schedule) return { ...skill, ...settings };
-  (await projectSkillSchedule(schedule));
-  return {
-    ...skill, ...settings, schedule_details: schedule,
-    ...(schedule.output === 'canvas' && workspace
-      ? { schedule_runs: (await listScheduledRuns(workspace, schedule.id)).slice(-100) }
-      : {}),
-    schedule: schedule.enabled ? schedule.frequency : null,
-    schedule_time: schedule.enabled ? schedule.time : null,
-    schedule_day: schedule.enabled ? schedule.day : null,
-    next_run_at: schedule.enabled ? schedule.nextRunAt : null,
-    last_run_at: schedule.lastRun?.startedAt ?? null,
-  };
+/** What went wrong, in words for the user, next to the code callers can check. */
+const MESSAGES = {
+  no_workspace: 'Open a workspace first.',
+  not_found: 'This skill is no longer in the workspace.',
+  already_exists: 'A skill with this name already exists. Choose another name.',
+  create_failed: 'whim couldn\'t create the skill\'s folder. Check that the workspace is writable and try again.',
+  delete_failed: 'whim couldn\'t delete this skill. Close any program that has its folder open and try again.',
+  invalid_frequency: 'Choose how often this skill runs.',
+  invalid_time: 'Enter a time, such as 09:00.',
+  invalid_day: 'Choose a weekday.',
+  invalid_time_zone: 'whim doesn\'t know that time zone. Use a name such as America/Los_Angeles.',
+  invalid_schedule_options: 'whim couldn\'t read these settings. Close the dialog and open it again.',
+  invalid_read_only_servers: 'One of the selected sources is no longer set up. Close the dialog, open it again and choose the sources.',
+  run_in_progress: 'This skill is running. Change where its results go when the run has finished.',
+  save_failed: 'whim couldn\'t save this schedule. Try again.',
+  clear_failed: 'whim couldn\'t remove this schedule. Try again.',
+} as const;
+type ErrorCode = keyof typeof MESSAGES;
+
+function failure(error: ErrorCode): { error: ErrorCode; message: string } {
+  return { error, message: MESSAGES[error] };
+}
+
+/** The failure for an error whose message is one of the codes above. */
+function failureFrom(cause: unknown, fallback: ErrorCode): { error: ErrorCode; message: string } {
+  const code = cause instanceof Error ? cause.message : '';
+  if (Object.prototype.hasOwnProperty.call(MESSAGES, code)) return failure(code as ErrorCode);
+  console.error(`[skills] ${fallback}:`, cause);
+  return failure(fallback);
+}
+
+function sameSettings(left: Record<string, unknown>, right: Record<string, unknown>): boolean {
+  const comparable = (settings: Record<string, unknown>) =>
+    JSON.stringify(Object.entries(settings).filter(([, value]) => value !== null && value !== undefined));
+  return comparable(left) === comparable(right);
+}
+
+/** Skills as the list shows them: the indexed row, the current file and this computer's schedule. */
+async function describe(workspace: string, skills: Skill[]): Promise<Skill[]> {
+  const [details, schedules] = await Promise.all([describeSkills(workspace, skills), listSkillSchedules(workspace)]);
+  return skills.map((skill, index) => {
+    const found = schedules.find(schedule => schedule.skillId === skill.id);
+    const listed: Skill = {
+      ...skill, ...details[index],
+      schedule: null, schedule_time: null, schedule_day: null, next_run_at: null, last_run_at: null,
+    };
+    if (!found) return listed;
+    const { runs, ...schedule } = found;
+    return {
+      ...listed,
+      suggested_schedule: undefined,
+      schedule_details: schedule,
+      ...(schedule.output === 'canvas' ? { schedule_runs: runs } : {}),
+      ...(schedule.enabled
+        ? { schedule: schedule.frequency, schedule_time: schedule.time, schedule_day: schedule.day, next_run_at: schedule.nextRunAt }
+        : {}),
+      last_run_at: schedule.lastRun?.startedAt ?? null,
+    };
+  });
 }
 
 export function registerSkillHandlers(): void {
   registerIpcHandler('skill:list', async () => {
-    if (!isInitialized()) return [];
-    const skills = await listSkills();
-    const result: Skill[] = [];
-    for (let offset = 0; offset < skills.length; offset += 16) {
-      result.push(...await Promise.all(skills.slice(offset, offset + 16).map(withCanvasSettings)));
-    }
-    return result;
+    const workspace = getConfigValue('workspace');
+    if (!workspace || !isInitialized()) return [];
+    return describe(workspace, await listSkills());
   });
 
   registerIpcHandler('skill:read', async (_event, skillId: string) => {
@@ -65,12 +95,12 @@ export function registerSkillHandlers(): void {
     if (!skill) return { error: 'not_found' };
 
     try {
-      const content = await readDocument(skill.filePath, workspace);
+      const content = await readSkillDocument(workspace, skill.filePath);
       rememberCanvasEditorContent(`__skill__${skillId}`, content);
       const { frontmatter, body } = parseFrontmatter<SkillFrontmatter>(content);
       return { frontmatter, body };
-    } catch {
-      return { error: 'read_failed' };
+    } catch (error) {
+      return { error: 'read_failed', message: error instanceof Error ? error.message : String(error) };
     }
   });
 
@@ -82,7 +112,12 @@ export function registerSkillHandlers(): void {
     if (!skill) return { error: 'not_found' };
 
     try {
-      const content = serializeFrontmatter(frontmatter as SkillFrontmatter, body);
+      const current = await readSkillDocument(workspace, skill.filePath);
+      const block = splitFrontmatter(current)?.block;
+      // Keep the author's own formatting and comments unless a setting really changed.
+      const content = block !== undefined && sameSettings(parseFrontmatter(current).frontmatter, frontmatter)
+        ? block + body
+        : serializeFrontmatter(frontmatter as SkillFrontmatter, body);
       return await writeEditorFileWithMergeAsync(`__skill__${skillId}`, skill.filePath, content, async (merged, expected) => {
         await writeDocument({ filePath: skill.filePath, root: workspace, content: merged, expected });
       });
@@ -93,7 +128,7 @@ export function registerSkillHandlers(): void {
 
   registerIpcHandler('skill:create', async (_event, name: string) => {
     const workspace = getConfigValue('workspace');
-    if (!workspace || !isInitialized()) return { error: 'no_workspace' };
+    if (!workspace || !isInitialized()) return failure('no_workspace');
 
     // Slugify the name for the folder
     const slug = name
@@ -105,15 +140,15 @@ export function registerSkillHandlers(): void {
     const skillsDir = getSkillsDir(workspace);
     const folderPath = path.join(skillsDir, slug);
 
-    if (fs.existsSync(folderPath)) {
-      return { error: 'already_exists' };
-    }
+    if (fs.existsSync(folderPath)) return failure('already_exists');
 
     const content = serializeFrontmatter(
       { name, description: '' } as SkillFrontmatter,
       '\n'
     );
-    const filePath = await createSkillDocument(workspace, slug, content);
+    let filePath: string;
+    try { filePath = await createSkillDocument(workspace, slug, content); }
+    catch (error) { return failureFrom(error, 'create_failed'); }
 
     // The watcher will pick it up, but we can also index immediately
     const now = new Date().toISOString();
@@ -138,20 +173,19 @@ export function registerSkillHandlers(): void {
 
   registerIpcHandler('skill:delete', async (_event, skillId: string) => {
     const workspace = getConfigValue('workspace');
-    if (!workspace || !isInitialized()) return false;
+    if (!workspace || !isInitialized()) return failure('no_workspace');
 
     const skill = (await getSkill(skillId));
-    if (!skill) return false;
+    if (!skill) return failure('not_found');
 
     try {
-      (await clearSkillSchedule(workspace, skillId));
       await deleteSkillDirectory(workspace, skill.folder);
+      await deleteSkillSchedule(workspace, skillId);
       (await removeSkill(skillId));
       notifyAllWindows('skills:changed');
-      return true;
+      return { success: true as const };
     } catch (error) {
-      console.error('[skills] Failed to delete skill:', error);
-      return false;
+      return failureFrom(error, 'delete_failed');
     }
   });
 
@@ -212,26 +246,9 @@ export function registerSkillHandlers(): void {
     return result;
   });
 
-  registerIpcHandler('skill:create-space', async (_event, skillId: string) => {
-    const workspace = getConfigValue('workspace');
-    if (!workspace || !isInitialized()) return { error: 'no_workspace' };
-
-    const result = await invokeSkill({ skillId, run: false, source: 'skill-card' });
-    return 'error' in result ? result : result.space;
-  });
-
-  registerIpcHandler('skill:launch', async (_event, skillId: string) => {
-    const workspace = getConfigValue('workspace');
-    if (!workspace || !isInitialized()) return { error: 'no_workspace' };
-
-    const result = await invokeSkill({ skillId, run: true, source: 'skill-editor' });
-    if (result.error) return { error: result.error };
-    return 'space' in result ? result.space : result;
-  });
-
   registerIpcHandler('skill:invoke', async (_event, input: SkillInvocationInput) => {
     const workspace = getConfigValue('workspace');
-    if (!workspace || !isInitialized()) return { error: 'no_workspace' };
+    if (!workspace || !isInitialized()) return { error: MESSAGES.no_workspace };
     if (!input || typeof input !== 'object' || typeof input.skillId !== 'string' || !input.skillId ||
         (input.intent !== undefined && typeof input.intent !== 'string') ||
         (input.run !== undefined && typeof input.run !== 'boolean') ||
@@ -254,102 +271,40 @@ export function registerSkillHandlers(): void {
 
   registerIpcHandler('skill:set-schedule', async (_event, skillId: string, frequency: SkillScheduleFrequency, time: string, day: number | null, options?: ScheduleOptions) => {
     const workspace = getConfigValue('workspace');
-    if (!workspace || !isInitialized()) return { error: 'no_workspace' };
+    if (!workspace || !isInitialized()) return failure('no_workspace');
 
     const skill = (await getSkill(skillId));
-    if (!skill) return { error: 'not_found' };
+    if (!skill) return failure('not_found');
 
-    // Validate inputs to protect main process from arbitrary IPC payloads.
-    const validFrequencies: SkillScheduleFrequency[] = ['daily', 'weekdays', 'weekly', 'biweekly', 'monthly'];
-    if (!validFrequencies.includes(frequency)) {
-      return { error: 'invalid_frequency' };
-    }
-    if (typeof time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
-      return { error: 'invalid_time' };
-    }
-    if (day !== null && (!Number.isInteger(day) || day < 0 || day > 6)) {
-      return { error: 'invalid_day' };
-    }
-    // weekly/biweekly require a day; daily/weekdays/monthly ignore it.
-    const normalizedDay = (frequency === 'weekly' || frequency === 'biweekly') ? day : null;
-
-    const existing = (await getSkillSchedule(workspace, skillId));
-    const activeSchedule = existing?.enabled ? existing : null;
-    const effectiveOptions = options ?? {
-      timeZone: activeSchedule?.timeZone ?? localTimeZone(),
-      intent: activeSchedule?.intent ?? '',
-      readOnlyServers: activeSchedule?.readOnlyServers ?? [],
-    };
     try {
+      const existing = (await getSkillSchedule(workspace, skillId));
+      const activeSchedule = existing?.enabled ? existing : null;
+      const effectiveOptions = options ?? {
+        timeZone: activeSchedule?.timeZone ?? localTimeZone(),
+        intent: activeSchedule?.intent ?? '',
+        readOnlyServers: activeSchedule?.readOnlyServers ?? [],
+      };
       validateScheduleOptions(effectiveOptions);
+      const known = new Set([...Object.keys(getAllMcpServers()), ...(activeSchedule?.readOnlyServers ?? [])]);
+      if (effectiveOptions.readOnlyServers.some(name => !known.has(name))) return failure('invalid_read_only_servers');
+      // weekly/biweekly require a day; daily/weekdays/monthly ignore it.
+      const normalizedDay = (frequency === 'weekly' || frequency === 'biweekly') ? day : null;
+      (await saveSkillSchedule(workspace, skillId, frequency, time, normalizedDay, effectiveOptions));
+      return (await describe(workspace, [skill]))[0];
     } catch (error) {
-      return { error: error instanceof Error ? error.message : 'invalid_schedule_options' };
+      return failureFrom(error, 'save_failed');
     }
-    const configured = new Set(Object.keys(getAllMcpServers()));
-    const retained = new Set(activeSchedule?.readOnlyServers ?? []);
-    if (effectiveOptions.readOnlyServers.some(name => !configured.has(name) && !retained.has(name))) {
-      return { error: 'invalid_read_only_servers' };
-    }
-    // Migration precedes timing edits so a legacy report never silently turns
-    // into a read-only canvas digest, even before the scheduler's first tick.
-    (await migrateLegacySkillSchedule(workspace, skill));
-    const schedule = (await saveSkillSchedule(workspace, skillId, frequency, time, normalizedDay, effectiveOptions));
-    (await projectSkillSchedule(schedule));
-
-    return (await withCanvasSettings((await getSkill(skillId))!));
-  });
-
-  registerIpcHandler('skill:set-canvas', async (_event, skillId: string, canvas: string | null, spaceMode: 'new' | 'reuse' | null) => {
-    const workspace = getConfigValue('workspace');
-    if (!workspace || !isInitialized()) return { error: 'no_workspace' };
-
-    const skill = (await getSkill(skillId));
-    if (!skill) return { error: 'not_found' };
-
-    // The canvas id lands in SKILL.md, which is read back at launch to decide
-    // what the run may publish — so it is validated here rather than trusted.
-    if (canvas !== null && (typeof canvas !== 'string' || !/^[a-z0-9][a-z0-9.-]*$/.test(canvas))) {
-      return { error: 'invalid_canvas' };
-    }
-    if (spaceMode !== null && spaceMode !== 'new' && spaceMode !== 'reuse') {
-      return { error: 'invalid_space_mode' };
-    }
-
-    try {
-      const content = await readDocument(skill.filePath, workspace);
-      const { frontmatter, body } = parseFrontmatter<SkillFrontmatter>(content);
-
-      if (canvas === null) {
-        delete frontmatter.canvas;
-        delete frontmatter.space_mode;
-      } else {
-        // `canvas: true` is the spelling for the built-in report, and keeping it
-        // means a skill the user never customised does not grow an id it would
-        // have to keep in step with whim.
-        frontmatter.canvas = canvas === WHIM_REPORT_CANVAS_ID ? true : canvas;
-        if (spaceMode) frontmatter.space_mode = spaceMode;
-        else delete frontmatter.space_mode;
-      }
-
-      await writeDocument({ filePath: skill.filePath, root: workspace, content: serializeFrontmatter(frontmatter, body), expected: content });
-    } catch {
-      return { error: 'write_failed' };
-    }
-
-    return (await withCanvasSettings((await getSkill(skillId))!));
   });
 
   registerIpcHandler('skill:clear-schedule', async (_event, skillId: string) => {
     const workspace = getConfigValue('workspace');
-    if (!workspace || !isInitialized()) return { error: 'no_workspace' };
+    if (!workspace || !isInitialized()) return failure('no_workspace');
 
-    const skill = (await getSkill(skillId));
-    if (!skill) return { error: 'not_found' };
-
-    (await migrateLegacySkillSchedule(workspace, skill));
-    (await clearSkillSchedule(workspace, skillId));
-    (await updateSkillSchedule(skillId, null, null, null, null));
-
-    return { success: true };
+    try {
+      (await clearSkillSchedule(workspace, skillId));
+      return { success: true as const };
+    } catch (error) {
+      return failureFrom(error, 'clear_failed');
+    }
   });
 }

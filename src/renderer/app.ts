@@ -2256,7 +2256,8 @@ async function deleteSkill(skillId: string): Promise<void> {
   const skill = cachedSkills.find(s => s.id === skillId);
   if (!confirm(`Delete skill "${skill?.name || skillId}"?`)) return;
 
-  await whimAPI.deleteSkill(skillId);
+  const result = await whimAPI.deleteSkill(skillId);
+  if ('error' in result) showStatus(result.message, true);
   render();
 }
 

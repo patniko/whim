@@ -60,7 +60,8 @@ const SkillRow = React.memo(function SkillRow({
   const outcome = details?.lastRun;
   const outcomeAt = outcome?.completedAt ?? outcome?.startedAt ?? skill.last_run_at;
   const lastRun = outcomeAt ? formatScheduleDate(outcomeAt) : '';
-  const resultSpaceId = outcome?.spaceId ?? details?.lastSuccessfulRun?.spaceId;
+  const resultSpaceId = outcome?.spaceId ?? details?.lastResultRun?.spaceId;
+  const suggested = skill.suggested_schedule;
 
   return (
     <div
@@ -117,8 +118,10 @@ const SkillRow = React.memo(function SkillRow({
           {skill.name}
         </div>
         {skill.description ? <div className="skill-description">{skill.description}</div> : null}
+        {skill.problem ? <div className="skill-problem">⚠️ {skill.problem}</div> : null}
         <div className="space-meta">
           {scheduleText ? <span className="skill-schedule">⏰ {scheduleText}</span> : null}
+          {suggested ? <span className="skill-schedule">Suggests {suggested.frequency} {suggested.time}. Not scheduled.</span> : null}
           {nextRun ? <span className="skill-next-run">next: {nextRun}</span> : null}
           {skill.canvas && details?.output !== 'canvas' ? (
             <span className="skill-report" title="Publishes a report when it runs">

@@ -492,28 +492,3 @@ export function listArtifacts(workspaceRoot: string, folder: string): CanvasArti
 
   return artifacts.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
 }
-
-/** The artifact an "open the canvas for this space" action should target. */
-export function getPrimaryArtifact(workspaceRoot: string, folder: string): CanvasArtifact | null {
-  const published = listArtifacts(workspaceRoot, folder).filter(a => a.published);
-  return published[0] ?? null;
-}
-
-/** Find the artifact already bound to an SDK canvas instance, if any. */
-export function findArtifactByInstance(
-  workspaceRoot: string,
-  folder: string,
-  instanceId: string,
-): CanvasArtifact | null {
-  return listArtifacts(workspaceRoot, folder).find(a => a.instanceId === instanceId) ?? null;
-}
-
-/** Remove an artifact directory entirely. */
-export function deleteArtifact(workspaceRoot: string, folder: string, artifactId: string): Promise<boolean> {
-  const dir = resolveArtifactDir(workspaceRoot, folder, artifactId);
-  return withArtifactLock(dir, () => {
-    if (!fs.existsSync(dir)) return false;
-    fs.rmSync(dir, { recursive: true, force: true });
-    return true;
-  });
-}

@@ -5,7 +5,8 @@ export interface ParsedFrontmatter<T extends Record<string, unknown> = Record<st
   body: string;
 }
 
-const FRONTMATTER_RE = /^---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/;
+// Some Windows editors start a file with a byte-order mark. It stays in `block`.
+const FRONTMATTER_RE = /^\uFEFF?---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/;
 
 // Dates and similar scalars stay text, so writing them back doesn't change them.
 const SCHEMA = yaml.CORE_SCHEMA;
@@ -93,13 +94,6 @@ export function serializeFrontmatter<T extends Record<string, unknown>>(
   }).trimEnd();
 
   return `---\n${yamlStr}\n---\n${body}`;
-}
-
-/**
- * Check whether a markdown string has a frontmatter block.
- */
-export function hasFrontmatter(content: string): boolean {
-  return splitFrontmatter(content) !== null;
 }
 
 /** Frontmatter keys managed by other UI (e.g. linked skill chips) — not shown in the editor. */

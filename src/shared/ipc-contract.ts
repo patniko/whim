@@ -619,19 +619,16 @@ export interface IpcCommands {
 
   // ── Skills ──────────────────────────────────────────────
   'skill:list': { args: []; result: Skill[] };
-  'skill:read': { args: [skillId: string]; result: SkillContent | { error: string } };
+  'skill:read': { args: [skillId: string]; result: SkillContent | { error: string; message?: string } };
   'skill:write': { args: [skillId: string, frontmatter: Record<string, unknown>, body: string]; result: { success: boolean } | { error: string } };
-  'skill:create': { args: [name: string]; result: Skill | { error: string } };
+  'skill:create': { args: [name: string]; result: Skill | { error: string; message: string } };
   'skill:create-from-prompt': { args: [description: string]; result: { agentId: string; sessionId: string } | { error: string } };
-  'skill:delete': { args: [skillId: string]; result: boolean };
+  'skill:delete': { args: [skillId: string]; result: { success: true } | { error: string; message: string } };
   'skill:open-folder': { args: [skillId: string]; result: void };
-  'skill:create-space': { args: [skillId: string]; result: Space | { error: string } };
-  'skill:launch': { args: [skillId: string]; result: Space | { error: string } };
   'skill:invoke': { args: [input: SkillInvocationInput]; result: SkillInvocationResult | { error: string } };
-  'skill:set-schedule': { args: [skillId: string, frequency: SkillScheduleFrequency, time: string, day: number | null, options?: ScheduleOptions]; result: Skill | { error: string } };
-  'skill:schedule-sources': { args: []; result: Array<{ name: string }> | { error: string } };
-  'skill:clear-schedule': { args: [skillId: string]; result: { success: boolean } | { error: string } };
-  'skill:set-canvas': { args: [skillId: string, canvas: string | null, spaceMode: 'new' | 'reuse' | null]; result: Skill | { error: string } };
+  'skill:set-schedule': { args: [skillId: string, frequency: SkillScheduleFrequency, time: string, day: number | null, options?: ScheduleOptions]; result: Skill | { error: string; message: string } };
+  'skill:schedule-sources': { args: []; result: Array<{ name: string }> };
+  'skill:clear-schedule': { args: [skillId: string]; result: { success: true } | { error: string; message: string } };
 
   // ── Updates ──────────────────────────────────────────────
   'update:install': { args: []; result: void };

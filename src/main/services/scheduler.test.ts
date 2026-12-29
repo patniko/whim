@@ -16,18 +16,14 @@ vi.mock('../storage', async () => ({
   withStorageGeneration: (_generation: number, run: () => unknown) => run(),
 
   ...await import('./skill-schedule-store'),
-  getDueSkills: vi.fn(() => []),
-  getScheduledSkillsNeedingNextRun: vi.fn(() => []),
-  claimSkillRun: vi.fn(() => true),
-  updateSkillSchedule: vi.fn(),
   getSkill: vi.fn(),
   createSpace: vi.fn(),
   assignSpaceFolder: vi.fn(),
   isInitialized: vi.fn(() => false),
   listSkills: vi.fn(() => []),
-  markSkillRun: vi.fn(),
   getAgentSession: vi.fn(() => null),
 }));
+vi.mock('./scheduled-result', () => ({ reportFailedRun: vi.fn(), notifyScheduleProblem: vi.fn() }));
 
 vi.mock('../skill-invocation', () => ({ invokeSkill: vi.fn() }));
 vi.mock('../agent-service', () => ({ getAgentSessionId: vi.fn(() => null), abortAgent: vi.fn() }));
@@ -48,14 +44,15 @@ vi.mock('../notify', () => ({
   notifyAllWindows: vi.fn(),
 }));
 
-import { checkAndRunDueSkills, computeNextRunAt, startScheduler, stopScheduler } from './scheduler';
-import { getAgentSession, getSkill, isInitialized, listSkills, updateSkillSchedule } from '../storage';
+import { checkAndRunDueSkills, startScheduler, stopScheduler } from './scheduler';
+import { reportFailedRun } from './scheduled-result';
+import { getAgentSession, getSkill, isInitialized, listSkills } from '../storage';
 import { getConfigValue } from '../config';
 import { abortAgent, getAgentSessionId } from '../agent-service';
 import { invokeSkill } from '../skill-invocation';
 import {
-  claimScheduledRun, clearSkillSchedule, completeScheduledRun, getSkillSchedule, listScheduledRuns,
-  migrateLegacySkillSchedule, recordScheduledRunLaunch, saveSkillSchedule,
+  claimScheduledRun, completeScheduledRun, computeNextRunAt, getSkillSchedule, importSkillSchedules,
+  listSkillSchedules, recordScheduledRunLaunch, saveSkillSchedule,
 } from './skill-schedule-store';
 
 describe('computeNextRunAt', () => {
@@ -67,6 +64,14 @@ describe('computeNextRunAt', () => {
     let workspace: string;
     const skill = { id: 'digest', name: 'Digest', schedule: null } as Skill;
     const options = { timeZone: 'UTC', intent: 'Find relevant changes', readOnlyServers: ['github'] };
+    const claim = (scheduleId: string) => claimScheduledRun(workspace, scheduleId)!.run;
+    const runs = () => listSkillSchedules(workspace)[0].runs;
+    const importLegacy = () => {
+      importSkillSchedules(workspace, [{
+        ...skill, schedule: 'daily', schedule_time: '09:00', schedule_day: null, next_run_at: '2024-01-01T09:00:00.000Z',
+      }]);
+      return getSkillSchedule(workspace, skill.id)!;
+    };
     beforeEach(() => {
       vi.useFakeTimers();
       vi.setSystemTime(new Date('2024-01-01T08:00:00Z'));
@@ -76,7 +81,7 @@ describe('computeNextRunAt', () => {
       vi.mocked(listSkills).mockResolvedValue([skill]);
       vi.mocked(getSkill).mockResolvedValue(skill);
       vi.mocked(getAgentSession).mockResolvedValue(null);
-      vi.mocked(updateSkillSchedule).mockReset();
+      vi.mocked(reportFailedRun).mockReset();
       vi.mocked(getAgentSessionId).mockReturnValue(null);
       vi.mocked(abortAgent).mockReset().mockResolvedValue(undefined);
       vi.mocked(invokeSkill).mockReset();
@@ -118,7 +123,7 @@ describe('computeNextRunAt', () => {
       completeScheduledRun(workspace, schedule.id, first.id, {
         status: 'ready', summary: 'Original daily result', spaceId: 'result',
       });
-      const completed = listScheduledRuns(workspace, schedule.id)[0];
+      const completed = runs()[0];
       const followup: AgentSession = {
         id: 'agent', session_id: 'session', space_id: 'result', prompt: 'Investigate this result',
         status: 'waiting-approval', summary: 'Waiting for an interactive approval',
@@ -145,47 +150,67 @@ describe('computeNextRunAt', () => {
       }
 
       expect(invokeSkill).toHaveBeenCalledTimes(3);
-      expect(listScheduledRuns(workspace, schedule.id)[0]).toEqual(completed);
+      expect(runs()[0]).toEqual(completed);
       expect(followup.status).toBe('waiting-approval');
       expect(abortAgent).not.toHaveBeenCalled();
     });
 
-    it('recovers interrupted read-only claims and retries the same occurrence', async () => {
+    it('tries an interrupted run once more, in the space it already made', async () => {
       const schedule = saveSkillSchedule(workspace, skill.id, 'daily', '09:00', null, options);
       vi.setSystemTime(new Date(schedule.nextRunAt!));
-      const first = claimScheduledRun(workspace, schedule.id)!;
+      const first = claim(schedule.id);
+      recordScheduledRunLaunch(workspace, schedule.id, first.id, { spaceId: 'first-space' });
       await checkAndRunDueSkills(true);
       expect(invokeSkill).not.toHaveBeenCalled();
       vi.advanceTimersByTime(60_000);
       await checkAndRunDueSkills();
-      expect(getSkillSchedule(workspace, skill.id)?.lastRun).toMatchObject({
-        scheduledAt: first.scheduledAt, attempt: 2, status: 'running',
-      });
+      expect(invokeSkill).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        scheduledRun: expect.objectContaining({ scheduledAt: first.scheduledAt, spaceId: 'first-space' }),
+      }));
+      expect(reportFailedRun).not.toHaveBeenCalled();
+
+      await checkAndRunDueSkills(true);
+      vi.advanceTimersByTime(10 * 60_000);
+      await checkAndRunDueSkills();
+      expect(invokeSkill).toHaveBeenCalledTimes(1);
+      expect(getSkillSchedule(workspace, skill.id)?.lastRun).toMatchObject({ status: 'failed', attempt: 2 });
+      expect(reportFailedRun).toHaveBeenCalledTimes(1);
     });
 
-    it('does not retry interrupted legacy runs with possible external effects', async () => {
-      const legacy = { ...skill, schedule: 'daily' as const, schedule_time: '09:00', schedule_day: null };
-      const schedule = migrateLegacySkillSchedule(workspace, legacy)!;
+    it('keeps the schedule of a skill whose folder is missing for a while', async () => {
+      const schedule = saveSkillSchedule(workspace, skill.id, 'daily', '09:00', null, options);
+      vi.mocked(getSkill).mockResolvedValue(null);
       vi.setSystemTime(new Date(schedule.nextRunAt!));
-      claimScheduledRun(workspace, schedule.id);
-      await checkAndRunDueSkills(true);
-      vi.advanceTimersByTime(300_000);
       await checkAndRunDueSkills();
       expect(invokeSkill).not.toHaveBeenCalled();
-      expect(getSkillSchedule(workspace, skill.id)?.lastRun).toMatchObject({ status: 'failed', attempt: 1 });
+      vi.mocked(getSkill).mockResolvedValue(skill);
+      vi.advanceTimersByTime(60_000);
+      await checkAndRunDueSkills();
+      expect(invokeSkill).toHaveBeenCalledTimes(1);
     });
 
-    it('passes legacy completion context without selecting canvas output', async () => {
-      const schedule = migrateLegacySkillSchedule(workspace, {
-        ...skill, schedule: 'daily', schedule_time: '09:00', schedule_day: null,
-      })!;
+    it('does not let one slow start hold up the other schedules', async () => {
+      const schedule = saveSkillSchedule(workspace, skill.id, 'daily', '09:00', null, options);
+      saveSkillSchedule(workspace, 'other', 'daily', '09:00', null, options);
+      vi.mocked(invokeSkill).mockReturnValueOnce(new Promise(() => {}));
+      vi.setSystemTime(new Date(schedule.nextRunAt!));
+      const check = checkAndRunDueSkills();
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      await check;
+      expect(vi.mocked(invokeSkill).mock.calls.map(([input]) => input.skillId)).toEqual([skill.id, 'other']);
+    });
+
+    it('runs an old schedule with its instructions and sources, and completes it with its report', async () => {
+      const legacy = importLegacy();
+      const schedule = saveSkillSchedule(workspace, skill.id, 'daily', '09:00', null, options);
+      expect(schedule).toMatchObject({ id: legacy.id, output: 'legacy' });
       vi.setSystemTime(new Date(schedule.nextRunAt!));
       await checkAndRunDueSkills();
       expect(invokeSkill).toHaveBeenCalledWith({
-        skillId: skill.id, run: true, source: 'schedule',
+        skillId: skill.id, run: true, source: 'schedule', intent: options.intent,
         scheduledRun: {
           scheduleId: schedule.id, runId: expect.any(String), scheduledAt: schedule.nextRunAt,
-          output: 'legacy', timeZone: schedule.timeZone, readOnlyServers: [],
+          output: 'legacy', timeZone: 'UTC', readOnlyServers: ['github'],
           previousSpaceId: undefined, lastSuccessfulAt: undefined,
         },
       });
@@ -198,7 +223,7 @@ describe('computeNextRunAt', () => {
     it.each(['running', 'waiting-approval'] as const)('stops an unfinished %s agent on timeout before launching again', async status => {
       const schedule = saveSkillSchedule(workspace, skill.id, 'daily', '09:00', null, options);
       vi.setSystemTime(new Date(schedule.nextRunAt!));
-      const run = claimScheduledRun(workspace, schedule.id)!;
+      const run = claim(schedule.id);
       recordScheduledRunLaunch(workspace, schedule.id, run.id, { spaceId: 's', agentId: 'agent' });
       vi.mocked(getAgentSession).mockResolvedValue({ status } as NonNullable<Awaited<ReturnType<typeof getAgentSession>>>);
       vi.mocked(getAgentSessionId).mockReturnValue('session');
@@ -224,10 +249,24 @@ describe('computeNextRunAt', () => {
       expect(invokeSkill).not.toHaveBeenCalled();
     });
 
+    it('does not count the hours the computer slept against a run', async () => {
+      const schedule = saveSkillSchedule(workspace, skill.id, 'daily', '09:00', null, options);
+      vi.mocked(getAgentSession).mockResolvedValue({ status: 'running' } as NonNullable<Awaited<ReturnType<typeof getAgentSession>>>);
+      vi.mocked(getAgentSessionId).mockReturnValue('session');
+      vi.setSystemTime(new Date(schedule.nextRunAt!));
+      await startScheduler();
+      await vi.advanceTimersByTimeAsync(60_000);
+      vi.setSystemTime(Date.now() + 8 * 60 * 60_000);
+      await vi.advanceTimersByTimeAsync(115 * 60_000);
+      expect(abortAgent).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(abortAgent).toHaveBeenCalledWith('agent');
+    });
+
     it('keeps a live run claimed when timeout cancellation fails', async () => {
       const schedule = saveSkillSchedule(workspace, skill.id, 'daily', '09:00', null, options);
       vi.setSystemTime(new Date(schedule.nextRunAt!));
-      const run = claimScheduledRun(workspace, schedule.id)!;
+      const run = claim(schedule.id);
       recordScheduledRunLaunch(workspace, schedule.id, run.id, { spaceId: 's', agentId: 'agent' });
       vi.mocked(getAgentSession).mockResolvedValue({ status: 'running' } as NonNullable<Awaited<ReturnType<typeof getAgentSession>>>);
       vi.mocked(getAgentSessionId).mockReturnValue('session');
@@ -254,28 +293,19 @@ describe('computeNextRunAt', () => {
       expect(getSkillSchedule(workspace, skill.id)?.lastRun).toMatchObject({ status: 'empty', agentId: 'a', spaceId: 's' });
     });
 
-    it('does not launch a claim cleared while its async projection is being saved', async () => {
+    it('reports a run that keeps failing to start once, and leaves one space', async () => {
       const schedule = saveSkillSchedule(workspace, skill.id, 'daily', '09:00', null, options);
-      vi.setSystemTime(new Date(schedule.nextRunAt!));
-      vi.mocked(updateSkillSchedule)
-        .mockResolvedValueOnce(undefined)
-        .mockImplementationOnce(async () => { clearSkillSchedule(workspace, skill.id); });
-      await checkAndRunDueSkills();
-      expect(invokeSkill).not.toHaveBeenCalled();
-      expect(getSkillSchedule(workspace, skill.id)).toMatchObject({
-        enabled: false, lastRun: { status: 'failed', summary: 'Schedule stopped before the run could launch.' },
-      });
-    });
-
-    it('bounds repeated launch failures and stops the local ticker cleanly', async () => {
-      const schedule = saveSkillSchedule(workspace, skill.id, 'daily', '09:00', null, options);
-      vi.mocked(invokeSkill).mockResolvedValue({ error: 'launch_failed' });
+      vi.mocked(invokeSkill).mockResolvedValue({ space: { id: 'only-space' }, error: 'Agent @triage isn\'t set up' } as SkillInvocationResult);
       vi.setSystemTime(new Date(schedule.nextRunAt!));
       (await startScheduler());
       await vi.advanceTimersByTimeAsync(10 * 60_000);
       stopScheduler();
-      expect(invokeSkill).toHaveBeenCalledTimes(3);
-      expect(listScheduledRuns(workspace, schedule.id)).toHaveLength(3);
+      expect(vi.mocked(invokeSkill).mock.calls.map(([input]) => input.scheduledRun?.spaceId)).toEqual([undefined, 'only-space', 'only-space']);
+      expect(runs()).toHaveLength(3);
+      expect(reportFailedRun).toHaveBeenCalledExactlyOnceWith(
+        { workspaceRoot: workspace, skillId: skill.id, output: 'canvas', spaceId: 'only-space' },
+        'Agent @triage isn\'t set up. Choose Run now to try again.',
+      );
       expect(vi.getTimerCount()).toBe(0);
     });
 

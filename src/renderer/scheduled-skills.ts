@@ -19,6 +19,14 @@ export function formatScheduleDate(value: string, now = Date.now()): string {
   return date.toLocaleDateString();
 }
 
+/** Monthly schedules repeat on the day they were made, which nothing else in the dialog says. */
+function describeNextRun(schedule: Pick<ScheduleOptions, 'timeZone'> & { frequency: string }, nextRunAt: string): string {
+  const next = formatScheduleDate(nextRunAt);
+  if (schedule.frequency !== 'monthly') return next;
+  const date = new Intl.DateTimeFormat(undefined, { timeZone: schedule.timeZone, month: 'long', day: 'numeric' }).format(new Date(nextRunAt));
+  return `${date}, then monthly`;
+}
+
 export function scheduleSources(
   configured: { name: string }[],
   saved: string[] | undefined,
@@ -32,9 +40,9 @@ export function scheduleSources(
 }
 
 export interface SchedulePickerAPI {
-  listSkillScheduleSources(): Promise<{ name: string }[] | { error: string }>;
-  setSkillSchedule(id: string, frequency: string, time: string, day: number | null, options: ScheduleOptions): Promise<Skill | { error: string }>;
-  clearSkillSchedule(id: string): Promise<{ success: boolean } | { error: string }>;
+  listSkillScheduleSources(): Promise<{ name: string }[]>;
+  setSkillSchedule(id: string, frequency: string, time: string, day: number | null, options: ScheduleOptions): Promise<Skill | { error: string; message: string }>;
+  clearSkillSchedule(id: string): Promise<{ success: true } | { error: string; message: string }>;
 }
 
 export function createSchedulePicker(
@@ -43,8 +51,9 @@ export function createSchedulePicker(
   actions: { onClose(): void; onSaved(skill: Skill): void; onRunNow(): void },
 ): HTMLDivElement {
   const details = skill.schedule_details;
-  const editing = !!skill.schedule || details?.enabled === true;
-  const legacy = editing && (!details || details.output === 'legacy');
+  const editing = details?.enabled === true;
+  const legacy = editing && details.output === 'legacy';
+  const start = editing ? details : skill.suggested_schedule;
   const overlay = document.createElement('div');
   overlay.id = 'schedule-picker-overlay';
   overlay.className = 'schedule-picker-overlay';
@@ -90,17 +99,17 @@ export function createSchedulePicker(
         <fieldset class="schedule-section"><legend>Sources</legend>
           <div id="schedule-sources" aria-live="polite">Loading sources...</div>
           <button type="button" class="schedule-retry" hidden>Retry loading sources</button>
-          <div class="schedule-hint">Saving explicitly approves only read-only operations from selected servers to run unattended. Messages are not sent automatically. Other permissions surface as needs attention.</div>
+          <div class="schedule-hint">Saving lets this skill read from the selected sources while you're away. It can't send messages or change anything in them. If it needs more, the result says what was missing.</div>
         </fieldset>
-        <div class="schedule-hint">Runs while Whim is running. If a run is missed, Whim catches up once when you reopen it.</div>
+        <div class="schedule-hint">Runs on this computer while whim is open. If a run is missed, whim catches up once when you reopen it.</div>
         <div class="${legacy ? 'schedule-section schedule-migration' : 'schedule-output'}">
           <div class="schedule-preview"></div>
           ${legacy ? `
             <label class="schedule-check">
               <input type="checkbox" id="schedule-migrate-canvas" />
-              <span>Use the new canvas experience</span>
+              <span>Put results on the canvas of a new space instead</span>
             </label>
-            <div class="schedule-hint">One-way change for future runs. Existing spaces and reports are kept.</div>
+            <div class="schedule-hint">You can't switch back. Existing spaces and reports are kept.</div>
           ` : ''}
         </div>
         <div class="schedule-next-run"></div>
@@ -159,11 +168,11 @@ export function createSchedulePicker(
     }
   };
   overlay.querySelector('#schedule-title')!.textContent = `Schedule: ${skill.name}`;
-  frequency.value = editing ? details?.frequency ?? skill.schedule ?? 'daily' : 'daily';
-  time.value = editing ? details?.time ?? skill.schedule_time ?? '09:00' : '09:00';
-  day.value = String(editing ? details?.day ?? skill.schedule_day ?? 1 : 1);
-  zone.value = (editing ? details?.timeZone : undefined) ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  intent.value = editing ? details?.intent ?? '' : '';
+  frequency.value = start?.frequency ?? 'daily';
+  time.value = start?.time ?? '09:00';
+  day.value = String(start?.day ?? 1);
+  zone.value = editing ? details.timeZone : Intl.DateTimeFormat().resolvedOptions().timeZone;
+  intent.value = editing ? details.intent : '';
   const updateZoneSummary = () => {
     overlay.querySelector('#schedule-timezone-summary')!.textContent = zone.value;
   };
@@ -184,43 +193,42 @@ export function createSchedulePicker(
   remove.hidden = !editing;
   const updatePreview = () => {
     overlay.querySelector('.schedule-preview')!.textContent = legacy && !migrate?.checked
-      ? 'Existing report and space behavior is preserved for this legacy schedule.'
-      : 'Creates a dated space with results on its canvas.';
+      ? 'This schedule was made in an older version. It publishes its report the way it always has.'
+      : 'Each run creates a space with the date and puts the result on its canvas.';
   };
   if (migrate) migrate.onchange = updatePreview;
   updatePreview();
-  const nextRunAt = editing ? details?.nextRunAt ?? skill.next_run_at : null;
-  overlay.querySelector('.schedule-next-run')!.textContent = nextRunAt ? `Next run: ${formatScheduleDate(nextRunAt)}` : '';
+  const nextRunAt = editing ? details.nextRunAt : null;
+  overlay.querySelector('.schedule-next-run')!.textContent = nextRunAt ? `Next run: ${describeNextRun(details!, nextRunAt)}`
+    : start ? 'This skill suggests these times. It won\'t run until you save them.' : '';
   const lastRun = details?.lastRun;
   overlay.querySelector('.schedule-last-run')!.textContent = lastRun
     ? `Last outcome: ${scheduledRunLabels[lastRun.status]} · ${formatScheduleDate(lastRun.completedAt ?? lastRun.startedAt)}${lastRun.summary ? ` — ${lastRun.summary}` : ''}`
-    : skill.last_run_at ? `Last run: ${formatScheduleDate(skill.last_run_at)}` : 'Never run yet';
+    : 'Never run yet';
 
   const loadSources = async () => {
     retry.hidden = true;
     error.hidden = true;
     try {
-      const result = await api.listSkillScheduleSources();
+      const configured = await api.listSkillScheduleSources();
       if (!overlay.isConnected) return;
-      if ('error' in result) throw new Error(result.error);
       sources.replaceChildren();
-      for (const source of scheduleSources(result, editing ? details?.readOnlyServers ?? [] : undefined)) {
+      for (const source of scheduleSources(configured, editing ? details.readOnlyServers : undefined)) {
         const label = document.createElement('label');
         label.className = 'schedule-check';
         const input = document.createElement('input');
         input.type = 'checkbox';
         input.value = source.name;
         input.checked = source.checked;
-        label.append(input, document.createTextNode(`${source.name}${source.connected ? '' : ' (not configured)'}`));
+        label.append(input, document.createTextNode(`${source.name}${source.connected ? '' : ' (no longer set up)'}`));
         sources.append(label);
       }
-      if (!sources.childElementCount) sources.textContent = 'No sources configured.';
+      if (!sources.childElementCount) sources.textContent = 'No sources yet. Add MCP servers in Settings.';
       sourcesLoaded = true;
       setBusy(busy);
-    } catch (cause) {
+    } catch {
       if (!overlay.isConnected) return;
-      sources.textContent = 'Could not load sources.';
-      showError(cause instanceof Error ? cause.message : String(cause));
+      sources.textContent = 'whim couldn\'t load your sources.';
       retry.hidden = false;
     }
   };
@@ -240,10 +248,11 @@ export function createSchedulePicker(
           readOnlyServers: [...sources.querySelectorAll<HTMLInputElement>('input:checked')].map(input => input.value),
           ...(legacy && migrate?.checked ? { migrateToCanvas: true } : {}),
         });
-      if ('error' in result) throw new Error(result.error);
-      if (overlay.isConnected) actions.onSaved(result);
-    } catch (cause) {
-      if (overlay.isConnected) showError(cause instanceof Error ? cause.message : String(cause));
+      if (!overlay.isConnected) return;
+      if ('error' in result) showError(result.message);
+      else actions.onSaved(result);
+    } catch {
+      if (overlay.isConnected) showError('whim couldn\'t save this schedule. Try again.');
     } finally { setBusy(false); }
   };
   remove.onclick = async () => {
@@ -252,14 +261,14 @@ export function createSchedulePicker(
     setBusy(true);
     try {
       const result = await api.clearSkillSchedule(skill.id);
-      if ('error' in result) throw new Error(result.error);
-      if (!result.success) throw new Error('Could not remove schedule.');
-      if (overlay.isConnected) actions.onSaved({
+      if (!overlay.isConnected) return;
+      if ('error' in result) showError(result.message);
+      else actions.onSaved({
         ...skill, schedule: null, schedule_time: null, schedule_day: null, next_run_at: null,
         schedule_details: details ? { ...details, enabled: false, nextRunAt: null } : undefined,
       });
-    } catch (cause) {
-      if (overlay.isConnected) showError(cause instanceof Error ? cause.message : String(cause));
+    } catch {
+      if (overlay.isConnected) showError('whim couldn\'t remove this schedule. Try again.');
     } finally { setBusy(false); }
   };
   run.onclick = () => {

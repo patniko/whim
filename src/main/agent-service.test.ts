@@ -122,6 +122,7 @@ const scheduledMocks = vi.hoisted(() => ({
   permission: vi.fn(() => ({ kind: 'reject' })),
   blocked: vi.fn(),
   finish: vi.fn(() => ({ status: 'ready', summary: '3 messages need a reply' })),
+  finishReport: vi.fn(),
   complete: vi.fn(),
   editorBegin: vi.fn(),
   editorEnd: vi.fn(),
@@ -129,6 +130,8 @@ const scheduledMocks = vi.hoisted(() => ({
 }));
 vi.mock('./services/scheduled-result', () => ({
   createScheduledResultContext: scheduledMocks.createContext,
+  createUnattendedRun: (input: object) => input,
+  finishReportRun: scheduledMocks.finishReport,
   createPublishScheduledResultTool: () => scheduledMocks.publishTool,
   scheduledPermissionDecision: scheduledMocks.permission,
   markScheduledInteractionBlocked: scheduledMocks.blocked,
@@ -856,7 +859,7 @@ describe('launchDocumentAgent', () => {
     });
     const error = mockSession.on.mock.calls.find(([name]) => name === 'session.error')![1];
     await error({ data: { message: 'Disconnected' } });
-    expect(scheduledMocks.finish).toHaveBeenCalledWith(scheduledMocks.context, 'Disconnected');
+    expect(scheduledMocks.finish).toHaveBeenCalledWith(scheduledMocks.context, 'Disconnected', true);
     const idle = mockSession.on.mock.calls.find(([name]) => name === 'session.idle')![1];
     await idle();
     expect(scheduledMocks.finish).toHaveBeenCalledTimes(1);

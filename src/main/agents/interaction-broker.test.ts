@@ -5,6 +5,7 @@ import { InteractionBroker } from './interaction-broker';
 import type { AgentNotifier } from './agent-notifier';
 import type { AgentPersistence } from './agent-persistence';
 import type { AgentRecord } from './agent-registry';
+import type { UnattendedRun } from '../services/scheduled-result';
 import { resolvePathPolicy } from './sandbox-policies';
 
 function makeNotifier(): AgentNotifier {
@@ -557,6 +558,30 @@ describe('InteractionBroker', () => {
       expect(record.status).toBe('waiting-approval');
       broker.approveAgent('agent-1', 'req-1', false);
     });
+  });
+
+  it('never waits for an answer during a scheduled run, and remembers what it could not do', async () => {
+    const root = path.resolve('/workspace');
+    const run: UnattendedRun = {
+      workspaceRoot: root, openedRoot: root, workingDir: path.join(root, 'digest'), spaceId: 'space-1', blockedReasons: new Set(),
+      invocation: { scheduleId: 's', runId: 'r', scheduledAt: '2026-09-07T16:00:00.000Z', timeZone: 'UTC', readOnlyServers: ['chat'], output: 'legacy' },
+    };
+    const record = makeRecord({ scheduledOccurrence: run });
+    const decide = broker.createPermissionHandler(() => record);
+    const invocation = { sessionId: 'session-1' };
+
+    expect(await decide({ kind: 'mcp', serverName: 'chat', toolName: 'search', toolTitle: 'Search', readOnly: true, toolCallId: 'a' }, invocation))
+      .toEqual({ kind: 'approve-once' });
+    expect(await decide({ kind: 'url', url: 'https://example.com', intention: 'Look it up', toolCallId: 'b' }, invocation))
+      .toMatchObject({ kind: 'reject', feedback: expect.any(String) });
+    expect((await broker.requestUserInput(record, { question: 'Which channel?' })).answer).toContain('Nobody is available');
+    expect(await broker.createElicitationHandler(() => record)({ ...invocation, message: 'Sign in to chat' })).toEqual({ action: 'cancel' });
+    expect(await broker.emitSandboxBlock(record, { kind: 'write', target: '/elsewhere', source: 'permission' })).toEqual({ decision: 'deny' });
+
+    expect(run.blockedReasons.size).toBe(4);
+    expect(record.status).toBe('running');
+    expect(notifier.notifyRenderer).not.toHaveBeenCalled();
+    expect(notifier.showApprovalNotification).not.toHaveBeenCalled();
   });
 
   describe('createUserInputHandler', () => {
