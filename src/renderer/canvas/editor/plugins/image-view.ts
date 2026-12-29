@@ -1,5 +1,5 @@
 import type { Node as ProseNode } from '@milkdown/kit/prose/model';
-import type { EditorView, NodeView } from '@milkdown/kit/prose/view';
+import type { NodeView } from '@milkdown/kit/prose/view';
 
 export type ImageSrcResolver = (src: string) => Promise<string | null>;
 
@@ -11,15 +11,16 @@ const ABSOLUTE_SRC = /^(https?:|data:|blob:|whim:)/i;
  * host storage bridge into object URLs so on-disk attachments display — the role
  * the previous editor's `storage.readFile` used to serve.
  */
-export function createImageNodeView(resolverRef: { current?: ImageSrcResolver }) {
+export function createImageNodeView(resolve: ImageSrcResolver) {
   return (node: ProseNode): NodeView => {
     const dom = document.createElement('img');
     dom.className = 'milkdown-image';
     let objectUrl: string | null = null;
-    let destroyed = false;
+    let current = '';
 
     const apply = (n: ProseNode) => {
       const src = String(n.attrs.src ?? '');
+      current = src;
       dom.alt = String(n.attrs.alt ?? '');
       if (n.attrs.title) dom.title = String(n.attrs.title);
       if (!src) return;
@@ -28,13 +29,11 @@ export function createImageNodeView(resolverRef: { current?: ImageSrcResolver })
         dom.src = src;
         return;
       }
-      const resolver = resolverRef.current;
-      if (!resolver) return;
-      resolver(src)
+      resolve(src)
         .then((url) => {
           if (!url) return;
-          // The node view may have been destroyed while we were resolving.
-          if (destroyed) {
+          // The image may have changed or gone while its file was being read.
+          if (current !== src) {
             if (url.startsWith('blob:')) URL.revokeObjectURL(url);
             return;
           }
@@ -55,45 +54,9 @@ export function createImageNodeView(resolverRef: { current?: ImageSrcResolver })
         return true;
       },
       destroy: () => {
-        destroyed = true;
+        current = '';
         if (objectUrl) URL.revokeObjectURL(objectUrl);
       },
     };
-  };
-}
-
-export interface ImageUploader {
-  (file: File): Promise<{ src: string } | null>;
-}
-
-/**
- * A `handlePaste` handler that intercepts clipboard image files, persists them
- * through the host uploader, and inserts image nodes at the caret.
- */
-export function createImagePasteHandler(uploaderRef: { current?: ImageUploader }) {
-  return (view: EditorView, event: ClipboardEvent): boolean => {
-    const files = event.clipboardData?.files;
-    if (!files || files.length === 0) return false;
-    const images = Array.from(files).filter((f) => f.type.startsWith('image/'));
-    if (images.length === 0) return false;
-    const uploader = uploaderRef.current;
-    if (!uploader) return false;
-
-    event.preventDefault();
-    void (async () => {
-      for (const file of images) {
-        try {
-          const res = await uploader(file);
-          if (!res?.src) continue;
-          const imageType = view.state.schema.nodes.image;
-          if (!imageType) continue;
-          const node = imageType.createAndFill({ src: res.src, alt: file.name });
-          if (node) view.dispatch(view.state.tr.replaceSelectionWith(node).scrollIntoView());
-        } catch {
-          /* ignore individual paste failures */
-        }
-      }
-    })();
-    return true;
   };
 }

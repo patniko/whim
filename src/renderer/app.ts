@@ -2006,8 +2006,8 @@ async function openSkillEditor(skillId: string): Promise<void> {
 
   // ── Below draws the canvas in this window ──
   await loadCanvasFeature();
-  const result = await whimAPI.readSkill(skillId);
-  if ('error' in result) {
+  const result = await whimAPI.readCanvas('__skill__' + skillId);
+  if (result.error) {
     return;
   }
 
@@ -2036,11 +2036,9 @@ async function openSkillEditor(skillId: string): Promise<void> {
 
   if (canvasMountGen !== myGen) return;
 
-  // Pass frontmatter and body separately — canvas renders them independently
   mountCanvas(canvasRoot, {
     spaceId: '__skill__' + skillId,
-    content: result.body,
-    frontmatter: result.frontmatter,
+    content: result.content,
     theme: currentTheme,
     personas: [],
     onDirtyChange: (dirty: boolean) => {
@@ -3108,7 +3106,7 @@ async function unarchiveIntent(id: string): Promise<void> {
 (window as any).unarchiveIntent = unarchiveIntent;
 
 // ── Canvas view ─────────────────────────────────────────
-import { loadCanvasFeature, mountCanvas, unmountCanvas, getCanvasContent, saveCanvas as saveCanvasEditor, updateCanvasPresence, updateCanvasAgentThreadStatuses, updateCanvasAgentInteractions, updateCanvasDecorations, updateCanvasAgentUsers, addCanvasCommentReply, updateCanvasFrontmatter, toggleCanvasMode, getCanvasEditorMode, replaceCanvasContent, appendCanvasLink, replaceCanvasText, getCanvasSelectedText, focusCanvasEditor, mountCanvasWorkerPanel, unmountCanvasWorkerPanel, isCanvasChatPaneOpen, closeCanvasChatPane } from './canvas/lazy-mount';
+import { loadCanvasFeature, mountCanvas, unmountCanvas, getCanvasContent, saveCanvas as saveCanvasEditor, updateCanvasPresence, updateCanvasAgentThreadStatuses, updateCanvasAgentInteractions, updateCanvasDecorations, updateCanvasAgentUsers, updateCanvasFrontmatter, toggleCanvasMode, getCanvasEditorMode, replaceCanvasContent, appendCanvasLink, replaceCanvasText, getCanvasSelectedText, focusCanvasEditor, mountCanvasWorkerPanel, unmountCanvasWorkerPanel, isCanvasChatPaneOpen, closeCanvasChatPane } from './canvas/lazy-mount';
 import type { CanvasAgentInteraction, CanvasPresence, CanvasUser, CanvasDecoration, CanvasThreadAgentStatus } from './canvas/types';
 import type { MentionEvent } from './canvas/MarkdownCanvas';
 import { normalizeMentionLaunchText } from './canvas/editor/mentions';
@@ -3485,7 +3483,7 @@ async function copyCanvasMarkdown(): Promise<void> {
   if (shareInFlight) return;
   // Flush pending edits so the copy reflects the latest content.
   if (canvasDirty) { try { await saveCanvasEditor(); } catch { /* fall back to in-memory content */ } }
-  const md = getCanvasContent();
+  const md = getCanvasContent() ?? '';
   if (!md.trim()) { flashCanvasStatus('Nothing to copy'); return; }
   try {
     await navigator.clipboard.writeText(md);
@@ -3599,7 +3597,7 @@ canvasSaveAsSkill.addEventListener('click', async () => {
   const name = prompt('Skill name:', defaultName);
   if (!name) return;
 
-  const content = getCanvasContent();
+  const content = getCanvasContent() ?? '';
   const result = await whimAPI.createSkill(name);
   if ('error' in result) {
     showStatus(`Failed: ${(result as any).error}`, true);
@@ -3635,6 +3633,7 @@ async function updateCanvasLinkedSkills(skillIds: string[]): Promise<void> {
   if (!canvasSpaceId) return;
 
   const content = getCanvasContent();
+  if (content === null) return;
   const { frontmatter } = parseFrontmatter<Record<string, unknown>>(content);
   const updatedFrontmatter = { ...frontmatter };
   if (skillIds.length > 0) {
@@ -3872,8 +3871,7 @@ async function openCanvas(spaceId: string, expanded = false): Promise<void> {
   // Mount the canvas editor
   mountCanvas(canvasRoot, {
     spaceId,
-    content: parsedCanvas.body,
-    frontmatter: parsedCanvas.frontmatter,
+    content: result.content || '',
     theme: currentTheme,
     titleFallback: space.description || 'Untitled',
     onTitleChange: (title) => {
@@ -3903,14 +3901,14 @@ async function openCanvas(spaceId: string, expanded = false): Promise<void> {
       await loadSpaces();
       whimAPI.openNewCanvasWindow({ kind: 'space', id: space.id, title: space.description });
     },
-    onExtractToPage: (selectedText) => {
+    onExtractToPage: (selectedText, replaceSelection) => {
       if (!canvasSpaceId) return;
       const sid = canvasSpaceId;
       const pageName = selectedText.trim().split(/\s+/).slice(0, 5).join(' ');
       whimAPI.createPage(sid, pageName).then(async (result) => {
         if (result.error) return;
         await whimAPI.writePage(sid, result.page, ensureMarkdownH1Title(selectedText, pageName).content);
-        replaceCanvasText(selectedText, `[${selectedText}](${result.page}.md)`);
+        replaceSelection(`[${pageName}](${result.page}.md)`);
         whimAPI.openPageWindow({ kind: 'page', spaceId: sid, page: result.page, title: pageName });
       });
     },
@@ -4099,7 +4097,7 @@ async function closeCanvas(): Promise<void> {
     canvasSaveStatus.textContent = '✗ save failed — canvas kept open';
     return;
   }
-  const finalContent = wasPreviewActive ? (savedContent || '') : getCanvasContent();
+  const finalContent = (wasPreviewActive ? savedContent : getCanvasContent()) ?? '';
 
   let closeResult: CanvasSaveResult = { success: true };
   if (skillId) {
@@ -4116,7 +4114,7 @@ async function closeCanvas(): Promise<void> {
     canvasSaveStatus.textContent = '✗ close save failed — canvas kept open';
     return;
   }
-  if (!wasPreviewActive && getCanvasContent() !== finalContent) {
+  if (!wasPreviewActive && (getCanvasContent() ?? '') !== finalContent) {
     canvasSaveStatus.textContent = 'Document changed while closing; newer edits kept open.';
     return;
   }
@@ -4351,12 +4349,11 @@ async function enterPreview(commit: CanvasCommit): Promise<void> {
   const spaceId = canvasSpaceId!;
   await unmountCanvas();
   const currentTheme = getResolvedTheme();
-  const parsedPreview = parseFrontmatter<Record<string, unknown>>(result.content);
   setCanvasHeaderTitle(deriveMarkdownTitle(result.content, canvasTitle.textContent || 'Untitled'));
   mountCanvas(canvasRoot, {
     spaceId,
-    content: parsedPreview.body,
-    frontmatter: parsedPreview.frontmatter,
+    content: result.content,
+    readOnly: true,
     theme: currentTheme,
     titleFallback: canvasTitle.textContent || 'Untitled',
     onTitleChange: setCanvasHeaderTitle,
@@ -4386,12 +4383,10 @@ async function exitPreview(): Promise<void> {
   await unmountCanvas();
   const currentTheme = getResolvedTheme();
   const canvasPersonas = await readCanvasPersonas();
-  const parsedSaved = parseFrontmatter<Record<string, unknown>>(savedContent || '');
   setCanvasHeaderTitle(deriveMarkdownTitle(savedContent || '', canvasTitle.textContent || 'Untitled'));
   mountCanvas(canvasRoot, {
     spaceId,
-    content: parsedSaved.body,
-    frontmatter: parsedSaved.frontmatter,
+    content: savedContent || '',
     theme: currentTheme,
     titleFallback: canvasTitle.textContent || 'Untitled',
     onTitleChange: (title) => {
@@ -4421,14 +4416,14 @@ async function exitPreview(): Promise<void> {
       await loadSpaces();
       whimAPI.openNewCanvasWindow({ kind: 'space', id: space.id, title: space.description });
     },
-    onExtractToPage: (selectedText) => {
+    onExtractToPage: (selectedText, replaceSelection) => {
       const sid = canvasPageSpaceId || canvasSpaceId;
       if (!sid) return;
       const pageName = selectedText.trim().split(/\s+/).slice(0, 5).join(' ');
       whimAPI.createPage(sid, pageName).then(async (result) => {
         if (result.error) return;
         await whimAPI.writePage(sid, result.page, ensureMarkdownH1Title(selectedText, pageName).content);
-        replaceCanvasText(selectedText, `[${selectedText}](${result.page}.md)`);
+        replaceSelection(`[${pageName}](${result.page}.md)`);
         whimAPI.openPageWindow({ kind: 'page', spaceId: sid, page: result.page, title: pageName });
       });
     },
@@ -4514,7 +4509,7 @@ async function saveAndUnmountCurrent(): Promise<boolean> {
     canvasSaveStatus.textContent = '✗ save failed — current canvas kept open';
     return false;
   }
-  const finalContent = getCanvasContent();
+  const finalContent = getCanvasContent() ?? '';
   let closeResult: CanvasSaveResult = { success: true };
   if (canvasSkillId) {
     await saveSkillFromCanvas(canvasSkillId, finalContent);
@@ -4530,7 +4525,7 @@ async function saveAndUnmountCurrent(): Promise<boolean> {
     canvasSaveStatus.textContent = '✗ close save failed — current canvas kept open';
     return false;
   }
-  if (getCanvasContent() !== finalContent) {
+  if ((getCanvasContent() ?? '') !== finalContent) {
     canvasSaveStatus.textContent = 'Document changed while saving; newer edits kept open.';
     return false;
   }
@@ -4930,12 +4925,6 @@ whimAPI.onAgentPresenceEnded((data) => {
   syncCanvasPresence();
 });
 
-whimAPI.onAgentReplyReady((data) => {
-  const activeSpaceId = currentCanvasAgentSpaceId();
-  if (!activeSpaceId || data.spaceId !== activeSpaceId) return;
-  if (data.threadId) addCanvasCommentReply(data.threadId, data.body);
-});
-
 whimAPI.onCanvasContentUpdated((data) => {
   const activeSpaceId = currentCanvasExportId();
   if (!activeSpaceId || data.spaceId !== activeSpaceId) return;
@@ -5299,6 +5288,7 @@ window.addEventListener('beforeunload', (event) => {
 });
 
 document.addEventListener('keydown', (e) => {
+  if (e.defaultPrevented) return;
   // The tour has its own key handling (and Esc must not hide the pane there —
   // the whole point is teaching the global shortcut).
   if (tourActive) return;

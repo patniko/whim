@@ -6,7 +6,6 @@ import type { EditorView } from '@milkdown/kit/prose/view';
 import { $prose } from '@milkdown/kit/utils';
 
 export const typingEffectsPluginKey = new PluginKey<TypingEffectsState>('whim-typing-effects');
-export const SUPPRESS_TYPING_EFFECTS = 'whim-suppress-typing-effects';
 
 const EXPIRE_TYPING_EFFECTS = 'whim-expire-typing-effects';
 const INSERT_EFFECT_MS = 520;
@@ -40,7 +39,6 @@ type TypingEffect = InsertEffect | FadeEffect;
 interface TypingEffectsState {
   effects: TypingEffect[];
   set: DecorationSet;
-  suppressNextDocChange: boolean;
 }
 
 let nextEffectId = 0;
@@ -316,26 +314,9 @@ export const typingEffectsPlugin = $prose(() => {
       init: () => ({
         effects: [],
         set: DecorationSet.empty,
-        suppressNextDocChange: false,
       }),
       apply(tr, value, oldState, newState): TypingEffectsState {
-        const suppressMeta = tr.getMeta(SUPPRESS_TYPING_EFFECTS) as boolean | undefined;
-        const expireIds = tr.getMeta(EXPIRE_TYPING_EFFECTS) as string[] | undefined;
-        const expired = new Set(expireIds ?? []);
-        const suppressThisDocChange =
-          tr.docChanged && (value.suppressNextDocChange || suppressMeta === true);
-
-        let suppressNextDocChange = value.suppressNextDocChange;
-        if (suppressMeta !== undefined) suppressNextDocChange = suppressMeta;
-
-        if (suppressThisDocChange) {
-          return {
-            effects: [],
-            set: DecorationSet.empty,
-            suppressNextDocChange: false,
-          };
-        }
-
+        const expired = new Set((tr.getMeta(EXPIRE_TYPING_EFFECTS) as string[] | undefined) ?? []);
         try {
           const mapped = value.effects
             .filter((effect) => !expired.has(effect.id))
@@ -348,7 +329,6 @@ export const typingEffectsPlugin = $prose(() => {
           return {
             effects,
             set: buildSet(newState.doc, effects),
-            suppressNextDocChange,
           };
         } catch (err) {
           // Typing effects are purely cosmetic. This plugin's `apply` runs inside the
@@ -358,7 +338,6 @@ export const typingEffectsPlugin = $prose(() => {
           return {
             effects: [],
             set: DecorationSet.empty,
-            suppressNextDocChange,
           };
         }
       },

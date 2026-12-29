@@ -5184,11 +5184,8 @@ body.dark .skill-picker-name {
 
 /* Task lists */
 .markdown-canvas-container .milkdown-prose li[data-item-type="task"] { list-style: none; }
-.markdown-canvas-container .milkdown-prose input[type="checkbox"] {
-  margin-right: 0.5em;
-  accent-color: var(--color-accent);
-}
 .markdown-canvas-container .milkdown-prose .md-task-checkbox {
+  accent-color: var(--color-accent);
   position: absolute;
   left: -1.4em;
   top: 0.35em;
@@ -5213,6 +5210,8 @@ body.dark .skill-picker-name {
 .markdown-canvas-container .milkdown-prose code {
   font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, monospace;
   font-size: 0.88em;
+}
+.markdown-canvas-container .milkdown-prose :not(pre) > code {
   background: rgba(124, 102, 220, 0.1);
   border-radius: 4px;
   padding: 0.1em 0.35em;
@@ -5225,11 +5224,7 @@ body.dark .skill-picker-name {
   margin: 0.7em 0;
   overflow: auto;
 }
-.markdown-canvas-container .milkdown-prose pre code {
-  background: none;
-  padding: 0;
-  font-size: 0.85em;
-}
+.markdown-canvas-container .milkdown-prose pre code { font-size: 0.85em; }
 
 .markdown-canvas-container .milkdown-prose blockquote {
   margin: 0.7em 0;
@@ -5266,10 +5261,10 @@ body.dark .skill-picker-name {
 }
 
 /* Dark theme */
-.markdown-canvas-container.md-theme-dark { background: #1c1c20; }
+.markdown-canvas-container.md-theme-dark { background: #1c1c20; color-scheme: dark; }
 .markdown-canvas-container.md-theme-dark .milkdown-prose { color: #e1e1e6; caret-color: #a99bf0; }
 .markdown-canvas-container.md-theme-dark .milkdown-prose a { color: #6ea0ff; }
-.markdown-canvas-container.md-theme-dark .milkdown-prose code { background: rgba(169, 155, 240, 0.18); }
+.markdown-canvas-container.md-theme-dark .milkdown-prose :not(pre) > code { background: rgba(169, 155, 240, 0.18); }
 .markdown-canvas-container.md-theme-dark .milkdown-prose pre {
   background: rgba(255, 255, 255, 0.05);
   border-color: rgba(255, 255, 255, 0.08);
@@ -5384,6 +5379,27 @@ body.dark .skill-picker-name {
   }
 }
 
+/* A place something is on its way to */
+.markdown-canvas-container .md-place {
+  margin: 0 2px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: rgba(124, 102, 220, 0.12);
+  font-size: var(--fs-caption);
+  opacity: 0.8;
+  user-select: none;
+}
+
+/* What Enter does at the end of a line with a mention */
+.markdown-canvas-container .md-mention-ready::after {
+  content: attr(data-hint);
+  margin-left: 8px;
+  font-size: var(--fs-caption);
+  font-weight: 400;
+  opacity: 0.5;
+  pointer-events: none;
+}
+
 /* Comment highlights */
 .markdown-canvas-container .whim-comment {
   background: rgba(255, 196, 0, 0.18);
@@ -5470,6 +5486,9 @@ body.dark .skill-picker-name {
   gap: 8px;
   color: var(--text-strong);
 }
+.md-comment-popover:focus {
+  outline: none;
+}
 .md-comment-agent-status {
   display: inline-flex;
   align-items: center;
@@ -5537,12 +5556,39 @@ body.dark .skill-picker-name {
   padding: 5px 8px;
   font-style: italic;
 }
-.md-comment-list { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
+.md-comment-list { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
 .md-comment-item {
   background: var(--control-hover);
   border-radius: 8px;
   padding: 6px 9px;
 }
+button.md-comment-item {
+  display: block;
+  width: 100%;
+  border: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+button.md-comment-item > span { display: block; }
+.md-unplaced-btn {
+  position: absolute;
+  bottom: 16px;
+  left: 16px;
+  z-index: 8;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 1px solid var(--color-warning);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--color-warning-text);
+  font-size: var(--fs-caption);
+  cursor: pointer;
+}
+.md-unplaced-note { margin: 0; font-size: var(--fs-caption); color: var(--text-muted); }
 .md-comment-body { font-size: var(--fs-body); white-space: pre-wrap; word-break: break-word; }
 .md-comment-meta { font-size: var(--fs-meta); margin-top: 3px; color: var(--text-muted); }
 .md-comment-input {
@@ -5711,6 +5757,7 @@ body.dark .canvas-mic-btn:hover {
   background: rgba(239, 68, 68, 0.03);
   border: 1px solid rgba(239, 68, 68, 0.5);
   border-radius: 10px;
+  font: inherit;
   box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.08);
   cursor: pointer;
   transition: background 0.15s ease;
@@ -5751,52 +5798,49 @@ body.dark .canvas-voice-waveform-bar:hover {
   letter-spacing: 0.5px;
 }
 
+.canvas-voice-failed {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--color-danger-border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text-strong);
+  font-size: var(--fs-caption);
+}
+.canvas-voice-failed button {
+  border: none;
+  background: none;
+  color: var(--color-accent-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 @keyframes canvas-waveform-fadein {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
 }
 
-.canvas-voice-transcribing-bar {
+.canvas-notice {
   position: absolute;
   bottom: 16px;
   left: 50%;
   transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 16px;
-  background: rgba(124, 102, 220, 0.08);
-  border: 1px solid rgba(124, 102, 220, 0.25);
-  border-radius: 20px;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  box-sizing: border-box;
+  padding: 7px 14px;
+  background: var(--surface);
+  border: 1px solid var(--color-accent-border);
+  border-radius: 10px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
   font-size: var(--fs-label);
-  color: #6a52c9;
-  z-index: 8;
-  animation: canvas-waveform-fadein 0.15s ease;
+  color: var(--text-strong);
+  z-index: 9;
 }
 
-body.dark .canvas-voice-transcribing-bar {
-  background: rgba(124, 102, 220, 0.12);
-  border-color: rgba(124, 102, 220, 0.35);
-  color: var(--color-accent-text);
-}
-
-.canvas-voice-transcribing-spinner {
-  width: 14px;
-  height: 14px;
-  border: 2px solid rgba(124, 102, 220, 0.2);
-  border-top-color: #6a52c9;
-  border-radius: 50%;
-  animation: spin 0.6s linear infinite;
-}
-
-body.dark .canvas-voice-transcribing-spinner {
-  border-color: rgba(167, 139, 250, 0.2);
-  border-top-color: #a78bfa;
-}
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
 
 /* ── Canvas History Panel ────────────────────────────── */
 
@@ -6358,6 +6402,10 @@ body.dark .canvas-voice-transcribing-spinner {
 .agent-icon-spinner {
   transform-origin: 9px 9px;
   animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
 }
 
 .agent-card-source {

@@ -539,7 +539,7 @@ export interface IpcCommands {
   'canvas:write': { args: [spaceId: string, content: string, base?: string]; result: CanvasSaveResult };
   /** As `canvas:write`, then releases the document. `null` means nothing to save. */
   'canvas:close': { args: [spaceId: string, content: string | null, base?: string]; result: CanvasSaveResult };
-  'canvas:paste-file': { args: [spaceId: string, filename: string, dataArray: number[]]; result: { path: string } | { error: string } };
+  'canvas:paste-file': { args: [spaceId: string, filename: string, dataArray: number[]]; result: { relativePath?: string; filename?: string; error?: string } };
   'canvas:resolve-attachment': { args: [spaceId: string, relativePath: string]; result: { path: string; mimeType: string } | { error: string } };
   'canvas:fetch-link-meta': { args: [url: string]; result: LinkPreviewMeta };
   'canvas:history': { args: [spaceId: string]; result: { commits: CanvasCommit[]; error?: string } };

@@ -1,41 +1,47 @@
-import React, { useState, useRef, useCallback, useEffect } from 'react';
+import React, { forwardRef, useState, useRef, useCallback, useEffect, useImperativeHandle } from 'react';
 
-export interface VoiceRecordingResult {
-  /** Raw audio blob (webm) */
-  audioBlob: Blob;
-  /** Float32Array audio data for transcription (16kHz mono) */
-  float32Data: Float32Array;
+export interface VoiceRecorderHandle {
+  /**
+   * End a recording and wait until its clip is in the document. Resolves to
+   * false when a clip is left that couldn't be added.
+   */
+  finish(): Promise<boolean>;
 }
 
 interface VoiceRecorderButtonProps {
   theme: 'light' | 'dark';
-  onRecordingComplete: (result: VoiceRecordingResult) => void;
-  onRecordingStart?: () => void;
-  onError?: (message: string) => void;
-  disabled?: boolean;
+  onStart: () => void;
+  /** Put the clip in the document. Rejects when its audio could not be saved. */
+  onClip: (clip: Blob) => Promise<void>;
+  /** There won't be a clip after all. */
+  onCancel: () => void;
+  onProblem: (message: string) => void;
 }
 
-type RecorderState = 'idle' | 'starting' | 'recording' | 'stopping';
+type RecorderState = 'idle' | 'starting' | 'recording' | 'adding' | 'failed';
 
 const MAX_RECORDING_MS = 5 * 60 * 1000; // 5 minutes
 
-export function VoiceRecorderButton({
+export const VoiceRecorderButton = forwardRef<VoiceRecorderHandle, VoiceRecorderButtonProps>(function VoiceRecorderButton({
   theme,
-  onRecordingComplete,
-  onRecordingStart,
-  onError,
-  disabled,
-}: VoiceRecorderButtonProps) {
+  onStart,
+  onClip,
+  onCancel,
+  onProblem,
+}, ref) {
   const [state, setState] = useState<RecorderState>('idle');
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
   const analyserCtxRef = useRef<AudioContext | null>(null);
-  const analyserNodeRef = useRef<AnalyserNode | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const micRef = useRef<HTMLButtonElement>(null);
+  const stopRef = useRef<HTMLButtonElement>(null);
   const maxTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
+  /** A clip that isn't in the document yet. */
+  const clipRef = useRef<Blob | null>(null);
+  const workRef = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -53,7 +59,6 @@ export function VoiceRecorderButton({
     if (analyserCtxRef.current) {
       analyserCtxRef.current.close().catch(() => {});
       analyserCtxRef.current = null;
-      analyserNodeRef.current = null;
     }
     streamRef.current?.getTracks().forEach(t => t.stop());
     streamRef.current = null;
@@ -79,7 +84,6 @@ export function VoiceRecorderButton({
     analyser.fftSize = 256;
     analyser.smoothingTimeConstant = 0.7;
     source.connect(analyser);
-    analyserNodeRef.current = analyser;
 
     const dpr = window.devicePixelRatio || 1;
     const rect = canvas.getBoundingClientRect();
@@ -137,133 +141,145 @@ export function VoiceRecorderButton({
       }
       actx.close().catch(() => {});
       analyserCtxRef.current = null;
-      analyserNodeRef.current = null;
     };
   }, [state, theme]);
 
-  const startRecording = useCallback(async () => {
-    if (state !== 'idle') return;
-    setState('starting');
+  const addClip = async () => {
+    setState('adding');
+    try {
+      await onClip(clipRef.current!);
+      clipRef.current = null;
+      if (mountedRef.current) setState('idle');
+    } catch (error) {
+      if (!mountedRef.current) return;
+      setState('failed');
+      onProblem(error instanceof Error ? error.message : 'Couldn’t add the recording.');
+    }
+  };
 
+  const startRecording = async () => {
+    setState('starting');
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
       if (!mountedRef.current) {
-        stream.getTracks().forEach(t => t.stop());
+        cleanupAudio();
         return;
       }
-
-      streamRef.current = stream;
       const recorder = new MediaRecorder(stream, { mimeType: 'audio/webm' });
+      const chunks: Blob[] = [];
       mediaRecorderRef.current = recorder;
-      audioChunksRef.current = [];
-
       recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) audioChunksRef.current.push(e.data);
+        if (e.data.size > 0) chunks.push(e.data);
       };
-
-      recorder.onstop = async () => {
+      recorder.onstop = () => {
+        cleanupAudio();
         if (!mountedRef.current) return;
-
-        streamRef.current?.getTracks().forEach(t => t.stop());
-        streamRef.current = null;
-        if (maxTimerRef.current) {
-          clearTimeout(maxTimerRef.current);
-          maxTimerRef.current = null;
-        }
-
-        const chunks = audioChunksRef.current;
-        if (chunks.length === 0) {
+        if (!chunks.length) {
           setState('idle');
-          onError?.('No audio captured');
+          onCancel();
+          onProblem('Nothing was recorded. Check your microphone.');
           return;
         }
-
-        setState('stopping');
-        try {
-          const blob = new Blob(chunks, { type: 'audio/webm' });
-          const float32 = await blobToFloat32(blob);
-          if (!mountedRef.current) return;
-          onRecordingComplete({ audioBlob: blob, float32Data: float32 });
-        } catch (err: any) {
-          if (mountedRef.current) {
-            onError?.(`Audio processing failed: ${err.message}`);
-          }
-        } finally {
-          if (mountedRef.current) setState('idle');
-        }
+        clipRef.current = new Blob(chunks, { type: 'audio/webm' });
+        workRef.current = addClip();
       };
-
       recorder.start();
       // Setting state to 'recording' triggers the useEffect that starts waveform
       setState('recording');
-      onRecordingStart?.();
-
+      onStart();
       maxTimerRef.current = setTimeout(() => {
-        if (mediaRecorderRef.current?.state === 'recording') {
-          stopRecording();
-        }
+        onProblem('Recordings stop after 5 minutes.');
+        stopRecording();
       }, MAX_RECORDING_MS);
-    } catch (err: any) {
+    } catch (error) {
       cleanupAudio();
       if (!mountedRef.current) return;
+      console.error('[canvas] Could not record:', error);
       setState('idle');
-      if (err.name === 'NotAllowedError') {
-        onError?.('Microphone access denied');
-      } else {
-        onError?.(`Mic error: ${err.message}`);
+      onProblem(error instanceof DOMException && error.name === 'NotAllowedError'
+        ? 'whim can’t use the microphone. Allow it in your system settings.'
+        : 'Couldn’t start recording. Check your microphone.');
+    }
+  };
+
+  const stopRecording = () => {
+    if (mediaRecorderRef.current?.state === 'recording') mediaRecorderRef.current.stop();
+  };
+
+  const discardClip = () => {
+    clipRef.current = null;
+    setState('idle');
+    onCancel();
+  };
+
+  useImperativeHandle(ref, () => ({
+    async finish() {
+      const recorder = mediaRecorderRef.current;
+      if (recorder?.state === 'recording') {
+        const stopped = new Promise(resolve => recorder.addEventListener('stop', resolve, { once: true }));
+        recorder.stop();
+        await stopped;
       }
-    }
-  }, [state, cleanupAudio, onRecordingComplete, onRecordingStart, onError]);
+      await workRef.current;
+      if (clipRef.current) await (workRef.current = addClip());
+      return clipRef.current === null;
+    },
+  }));
 
-  const stopRecording = useCallback(() => {
-    if (maxTimerRef.current) {
-      clearTimeout(maxTimerRef.current);
-      maxTimerRef.current = null;
-    }
-    if (mediaRecorderRef.current?.state === 'recording') {
-      mediaRecorderRef.current.stop();
-    }
-  }, []);
-
-  const handleClick = useCallback(() => {
-    if (state === 'recording') {
-      stopRecording();
-    } else if (state === 'idle') {
-      startRecording();
-    }
-  }, [state, startRecording, stopRecording]);
+  // One button takes the place of the other, so the focus moves along.
+  const usedRef = useRef(false);
+  useEffect(() => {
+    if (usedRef.current && document.activeElement === document.body) (state === 'recording' ? stopRef : micRef).current?.focus();
+  }, [state]);
 
   const isRecording = state === 'recording';
-  const isBusy = state === 'starting' || state === 'stopping';
-
   return (
     <>
-      <div className={`canvas-voice-waveform-bar ${isRecording ? '' : 'hidden'}`} onClick={stopRecording}>
+      <button
+        ref={stopRef}
+        type="button"
+        className={`canvas-voice-waveform-bar ${isRecording ? '' : 'hidden'}`}
+        aria-label="Stop recording"
+        onClick={stopRecording}
+      >
         <canvas ref={canvasRef} className="canvas-voice-waveform" />
         <span className="canvas-voice-waveform-label">click to stop</span>
-      </div>
+      </button>
       <div className={`canvas-voice-recorder ${isRecording ? 'hidden' : ''}`}>
-        <button
-          className="canvas-mic-btn"
-          onClick={handleClick}
-          disabled={disabled || isBusy}
-          title="Record voice clip"
-          aria-label="Record voice clip"
-        >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
-            <path d="M8 1a2.5 2.5 0 0 0-2.5 2.5v4a2.5 2.5 0 0 0 5 0v-4A2.5 2.5 0 0 0 8 1zM4 6.5a.5.5 0 0 1 1 0v1a3 3 0 0 0 6 0v-1a.5.5 0 0 1 1 0v1a4 4 0 0 1-3.5 3.97V13H10a.5.5 0 0 1 0 1H6a.5.5 0 0 1 0-1h1.5v-1.53A4 4 0 0 1 4 7.5v-1z" />
-          </svg>
-        </button>
+        {state === 'failed' ? (
+          <div className="canvas-voice-failed" role="alert">
+            <span>This recording isn’t saved yet.</span>
+            <button type="button" onClick={() => { workRef.current = addClip(); }}>Try again</button>
+            <button type="button" onClick={discardClip}>Discard</button>
+          </div>
+        ) : (
+          <button
+            ref={micRef}
+            type="button"
+            className="canvas-mic-btn"
+            onClick={() => { usedRef.current = true; void startRecording(); }}
+            disabled={state !== 'idle'}
+            title="Record voice clip"
+            aria-label="Record voice clip"
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden>
+              <path d="M8 1a2.5 2.5 0 0 0-2.5 2.5v4a2.5 2.5 0 0 0 5 0v-4A2.5 2.5 0 0 0 8 1zM4 6.5a.5.5 0 0 1 1 0v1a3 3 0 0 0 6 0v-1a.5.5 0 0 1 1 0v1a4 4 0 0 1-3.5 3.97V13H10a.5.5 0 0 1 0 1H6a.5.5 0 0 1 0-1h1.5v-1.53A4 4 0 0 1 4 7.5v-1z" />
+            </svg>
+          </button>
+        )}
       </div>
     </>
   );
-}
+});
 
-async function blobToFloat32(blob: Blob): Promise<Float32Array> {
-  const arrayBuffer = await blob.arrayBuffer();
-  const audioCtx = new AudioContext({ sampleRate: 16000 });
-  const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer);
-  const channelData = audioBuffer.getChannelData(0);
-  audioCtx.close();
-  return channelData;
+/** Decode a clip into the 16 kHz mono samples that transcription takes. */
+export async function toSamples(clip: Blob): Promise<number[]> {
+  const audio = new AudioContext({ sampleRate: 16000 });
+  try {
+    const decoded = await audio.decodeAudioData(await clip.arrayBuffer());
+    return Array.from(decoded.getChannelData(0));
+  } finally {
+    void audio.close();
+  }
 }

@@ -5,6 +5,10 @@ import type { Anchor, TextAnchor, CommentThread } from '../types';
 // so flattened text offsets stay roughly aligned with ProseMirror positions.
 const OBJ = '\uFFFC';
 const CONTEXT_LEN = 32;
+/** Less than this around a quote says nothing about where it belongs. */
+const MIN_CONTEXT = 4;
+/** A quote this long is unlikely to appear twice by chance. */
+const DISTINCT_QUOTE = 16;
 
 export interface FlatDoc {
   text: string;
@@ -12,12 +16,12 @@ export interface FlatDoc {
   map: number[];
 }
 
-/**
- * Flatten a document to plain text with a per-character position map. Text
- * blocks are separated by '\n'. This lets us resolve content-addressable
- * anchors (quote + prefix/suffix) back to ProseMirror ranges, self-repairing
- * after edits the way the previous editor's quote matching did.
- */
+export interface TextRange {
+  from: number;
+  to: number;
+}
+
+/** Flatten a document to plain text, one line per text block, with the position of every character. */
 export function flattenDoc(doc: ProseNode): FlatDoc {
   let text = '';
   const map: number[] = [];
@@ -49,102 +53,78 @@ export function flattenDoc(doc: ProseNode): FlatDoc {
   return { text, map };
 }
 
-function offsetToPos(flat: FlatDoc, offset: number): number {
-  if (offset <= 0) return flat.map[0] ?? 0;
-  if (offset < flat.map.length) return flat.map[offset];
-  const last = flat.map[flat.map.length - 1];
-  return last === undefined ? 0 : last + 1;
+/** The flattened text between two positions. */
+function sliceOf(flat: FlatDoc, from: number, to: number): { start: number; end: number } {
+  const offsetOf = (pos: number) => {
+    const index = flat.map.findIndex(at => at >= pos);
+    return index < 0 ? flat.map.length : index;
+  };
+  return { start: offsetOf(from), end: offsetOf(to) };
 }
 
-/** Pick the occurrence of `quote` whose surrounding text best matches the anchor. */
-function findBestOccurrence(text: string, quote: string, anchor: TextAnchor): number {
-  if (!quote) return -1;
-  const occurrences: number[] = [];
-  let idx = text.indexOf(quote);
-  while (idx !== -1) {
-    occurrences.push(idx);
-    idx = text.indexOf(quote, idx + 1);
-    if (occurrences.length > 200) break;
-  }
-  if (occurrences.length === 0) return -1;
-  if (occurrences.length === 1) return occurrences[0];
+/** How many characters next to a quote are the ones that were there when it was written. */
+function contextScore(text: string, start: number, end: number, { prefix = '', suffix = '' }: TextAnchor): number {
+  let before = 0;
+  while (before < prefix.length && text[start - 1 - before] === prefix[prefix.length - 1 - before]) before++;
+  let after = 0;
+  while (after < suffix.length && text[end + after] === suffix[after]) after++;
+  return before + after;
+}
 
-  const prefix = anchor.prefix ?? '';
-  const suffix = anchor.suffix ?? '';
-  let best = occurrences[0];
+function findQuote(text: string, quote: string, anchor: TextAnchor): [number, number] | null {
+  if (!quote) return null;
+  let best = -1;
   let bestScore = -1;
-  for (const o of occurrences) {
-    let score = 0;
-    if (prefix) {
-      const before = text.slice(Math.max(0, o - prefix.length), o);
-      if (before.endsWith(prefix)) score += prefix.length;
-      else {
-        // partial suffix match of prefix
-        let k = 0;
-        while (k < prefix.length && before[before.length - 1 - k] === prefix[prefix.length - 1 - k]) k++;
-        score += k;
-      }
-    }
-    if (suffix) {
-      const after = text.slice(o + quote.length, o + quote.length + suffix.length);
-      if (after.startsWith(suffix)) score += suffix.length;
-      else {
-        let k = 0;
-        while (k < suffix.length && after[k] === suffix[k]) k++;
-        score += k;
-      }
-    }
-    if (score > bestScore) {
-      bestScore = score;
-      best = o;
-    }
+  let start = text.indexOf(quote);
+  for (let count = 0; start !== -1 && count < 200; count++) {
+    const score = contextScore(text, start, start + quote.length, anchor);
+    if (score > bestScore) [best, bestScore] = [start, score];
+    start = text.indexOf(quote, start + 1);
   }
-  return best;
+  if (best < 0) return null;
+  // The same few words somewhere else are not the text that was commented on.
+  const context = Math.min(MIN_CONTEXT, (anchor.prefix ?? '').length + (anchor.suffix ?? '').length);
+  return bestScore >= context || quote.length >= DISTINCT_QUOTE ? [best, best + quote.length] : null;
 }
 
-export interface ResolvedRange {
-  from: number;
-  to: number;
+/** Text that was rewritten while the canvas was closed is still between the same words. */
+function findRewritten(text: string, quote: string, { prefix = '', suffix = '' }: TextAnchor): [number, number] | null {
+  if (prefix.trim().length < MIN_CONTEXT || suffix.trim().length < MIN_CONTEXT) return null;
+  const start = text.indexOf(prefix) + prefix.length;
+  if (start < prefix.length || text.indexOf(prefix, start) >= 0) return null;
+  const end = text.indexOf(suffix, start);
+  return end > start && end - start <= quote.length * 2 + 80 ? [start, end] : null;
 }
 
-/** Resolve a comment thread's quote/anchor to a ProseMirror range, or null. */
-export function resolveThreadRange(doc: ProseNode, thread: CommentThread, flat?: FlatDoc): ResolvedRange | null {
-  const f = flat ?? flattenDoc(doc);
-  const s = findBestOccurrence(f.text, thread.quote, thread.anchor ?? {});
-  if (s < 0) return null;
-  const e = s + thread.quote.length;
-  const from = offsetToPos(f, s);
-  const to = offsetToPos(f, e);
-  if (to <= from) return null;
-  return { from, to };
+/** Find the text a comment is about, or null when it is gone. */
+export function resolveThreadRange(flat: FlatDoc, thread: Pick<CommentThread, 'quote' | 'anchor'>): TextRange | null {
+  const found = findQuote(flat.text, thread.quote, thread.anchor) ?? findRewritten(flat.text, thread.quote, thread.anchor);
+  if (!found) return null;
+  const from = flat.map[found[0]];
+  const to = flat.map[found[1] - 1] + 1;
+  return to > from ? { from, to } : null;
 }
 
-/** Build a content-addressable anchor for a new selection range. */
-export function computeAnchor(doc: ProseNode, from: number, to: number): { quote: string; anchor: TextAnchor } {
-  const flat = flattenDoc(doc);
-  // Locate the flattened offset for `from` (positions are monotonic in map).
-  let s = -1;
-  for (let i = 0; i < flat.map.length; i++) {
-    if (flat.map[i] >= from) { s = i; break; }
-  }
-  if (s < 0) s = flat.map.length;
-  const quote = doc.textBetween(from, to, '\n', OBJ);
-  const prefix = flat.text.slice(Math.max(0, s - CONTEXT_LEN), s);
-  const suffix = flat.text.slice(s + quote.length, s + quote.length + CONTEXT_LEN);
-  return { quote, anchor: { kind: 'text', prefix, suffix } };
+/** A quote, and the text around it, to find a range again by. */
+export function computeAnchor(flat: FlatDoc, { from, to }: TextRange): { quote: string; anchor: TextAnchor } {
+  const { start, end } = sliceOf(flat, from, to);
+  return {
+    quote: flat.text.slice(start, end),
+    anchor: {
+      kind: 'text',
+      prefix: flat.text.slice(Math.max(0, start - CONTEXT_LEN), start),
+      suffix: flat.text.slice(end, end + CONTEXT_LEN),
+    },
+  };
 }
 
-/** Resolve a presence cursor anchor to a single ProseMirror position, or null. */
+/** Find the place in the text an agent works at, or null. */
 export function resolveCaretAnchor(doc: ProseNode, anchor: Anchor | undefined): number | null {
   if (!anchor || 'threadId' in anchor) return null;
-  const flat = flattenDoc(doc);
-  if (anchor.prefix) {
-    const idx = flat.text.lastIndexOf(anchor.prefix);
-    if (idx >= 0) return offsetToPos(flat, idx + anchor.prefix.length);
-  }
-  if (anchor.suffix) {
-    const idx = flat.text.indexOf(anchor.suffix);
-    if (idx >= 0) return offsetToPos(flat, idx);
-  }
-  return null;
+  const { text, map } = flattenDoc(doc);
+  const { prefix, suffix } = anchor;
+  const start = prefix ? findQuote(text, prefix, { suffix })?.[0] ?? text.lastIndexOf(prefix) : -1;
+  if (prefix && start >= 0) return map[start + prefix.length - 1] + 1;
+  const next = suffix ? text.indexOf(suffix) : -1;
+  return next < 0 ? null : map[next];
 }

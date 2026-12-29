@@ -101,39 +101,4 @@ export type CanvasDecoration = {
   pattern: RegExp;
 };
 
-export type UserMentionEvent = {
-  lineMarkdown: string;
-  lineNumber: number;
-  userId: string;
-};
-
-export type CommentChange =
-  | {
-      kind: 'added';
-      comment: Comment;
-      mentionedUserIds: string[];
-      thread: CommentThread;
-      threadId: string;
-    }
-  | {
-      kind: 'edited';
-      comment: Comment;
-      previousBody: string;
-      mentionedUserIds: string[];
-      thread: CommentThread;
-      threadId: string;
-    }
-  | {
-      kind: 'deleted';
-      comment: Comment;
-      thread: CommentThread;
-      threadId: string;
-    };
-
 export type CommentTrigger = 'hover-or-caret' | 'caret';
-
-/** A reference to a custom-protocol resource link discovered in the document. */
-export type DocumentResourceReference = {
-  protocol: string;
-  url: string;
-};

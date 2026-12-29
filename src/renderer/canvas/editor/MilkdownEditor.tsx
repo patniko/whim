@@ -1,11 +1,4 @@
-import React, {
-  forwardRef,
-  useCallback,
-  useEffect,
-  useImperativeHandle,
-  useRef,
-  useState,
-} from 'react';
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import {
   Editor,
   rootCtx,
@@ -13,40 +6,44 @@ import {
   editorViewCtx,
   editorViewOptionsCtx,
   parserCtx,
+  serializerCtx,
 } from '@milkdown/kit/core';
-import { commonmark, linkAttr } from '@milkdown/kit/preset/commonmark';
+import { commonmark, linkAttr, listItemKeymap } from '@milkdown/kit/preset/commonmark';
 import { gfm } from '@milkdown/kit/preset/gfm';
-import { listener, listenerCtx } from '@milkdown/kit/plugin/listener';
 import { clipboard } from '@milkdown/kit/plugin/clipboard';
 import { history } from '@milkdown/kit/plugin/history';
 import { cursor } from '@milkdown/kit/plugin/cursor';
-import { $prose, getMarkdown, replaceAll, insert } from '@milkdown/kit/utils';
+import { $prose, getMarkdown, setMarkdown } from '@milkdown/kit/utils';
 import type { EditorView } from '@milkdown/kit/prose/view';
-import { MilkdownProvider, Milkdown, useEditor } from '@milkdown/react';
-import { hostDecorationPlugin, decorationPluginKey } from './plugins/decoration-plugin';
-import {
-  commentPlugin,
-  commentThreadAt,
-  SET_THREADS,
-  SET_ACTIVE,
-  SET_AGENT_THREAD_STATUSES,
-} from './plugins/comment-plugin';
-import { computeAnchor } from './anchor';
-import { createImageNodeView, createImagePasteHandler, type ImageSrcResolver, type ImageUploader } from './plugins/image-view';
-import { presencePlugin, SET_PRESENCE } from './plugins/presence-plugin';
-import { SUPPRESS_TYPING_EFFECTS, typingEffectsPlugin } from './plugins/typing-effects-plugin';
-import type { CanvasDecoration, CanvasPresence, CanvasThreadAgentStatus, CommentThread, CommentTrigger, TextAnchor } from '../types';
-import type { Rect, SelectionInfo, MentionQuery, FormatMark } from './geometry';
-import { detectMentionBeforeCaret } from './mentions';
-import { Plugin, type Command, type EditorState } from '@milkdown/kit/prose/state';
-import type { Node as ProseNode } from '@milkdown/kit/prose/model';
+import { Plugin, PluginKey, Selection, TextSelection, type Command, type EditorState } from '@milkdown/kit/prose/state';
+import { Fragment, Slice, type Node as ProseNode } from '@milkdown/kit/prose/model';
 import { closeHistory } from '@milkdown/kit/prose/history';
+import { MilkdownProvider, Milkdown, useEditor } from '@milkdown/react';
 import { eventMatchesAccelerator } from '../../lib/hotkeys';
+import { isWebRemote } from '../../transport-mode';
+import { decodeAddress, markdownLink, nextPlace, type TextEditorHandle } from '../text-editor';
+import type { CanvasDecoration, CanvasThreadAgentStatus, CommentThread, CommentTrigger, TextAnchor } from '../types';
+import { computeAnchor, flattenDoc, type TextRange } from './anchor';
 import { EditorToolbar, LinkEditor } from './EditorControls';
+import type { FloatingAnchor } from './floating';
 import { formatCommand, getFormattingState, markActive, setTextStyle, splitTaskItem, type FormattingState } from './formatting';
-import { applyLink, getLinkTarget, linkEditingKey, linkEditingPlugin, normalizeLinkUrl, pasteLink, type LinkTarget } from './links';
+import type { FormatMark, Rect } from './geometry';
+import { applyLink, getLinkTarget, linkEditingKey, linkEditingPlugin, linkSelection, normalizeLinkUrl, pasteLink, type LinkTarget } from './links';
+import { configureMarkdown, rangeMarkdown } from './markdown';
+import { detectMentionBeforeCaret, type TextMentionQuery } from './mentions';
+import { findPlace, holdPlace, insertContent, placesPlugin, releasePlace } from './places';
+import { anchorThreads, commentAt, commentPlugin, commentPluginKey, type CommentUpdate } from './plugins/comment-plugin';
+import { hostDecorationPlugin, decorationPluginKey } from './plugins/decoration-plugin';
+import { createImageNodeView, type ImageSrcResolver } from './plugins/image-view';
 import { createListItemNodeView } from './plugins/list-item-view';
-import { inclusiveInlineCode } from './schema';
+import { mentionPlugin, takeReadyMentions, type MentionRequest } from './plugins/mention-plugin';
+import { isUserEdit } from './plugins/plugin-utils';
+import { presencePlugin, presencePluginKey, type NamedPresence } from './plugins/presence-plugin';
+import { typingEffectsPlugin } from './plugins/typing-effects-plugin';
+import { codeBlockWithMeta, inclusiveInlineCode } from './schema';
+
+/** Long enough to tell a click that follows a link from the first half of a double-click. */
+const DOUBLE_CLICK_MS = 300;
 
 /**
  * Host callbacks must not abort the editor's transaction or DOM-event pipeline.
@@ -61,168 +58,136 @@ function runIsolated<T>(where: string, fn: () => T): T | undefined {
   }
 }
 
-/**
- * Imperative surface the canvas wrapper drives. The editor is *uncontrolled*:
- * it is created once from `initialContent`; subsequent edits flow OUT through
- * `onContentChanged`, and host-initiated updates flow IN through these methods.
- */
-export interface MilkdownEditorHandle {
-  isReady(): boolean;
-  getMarkdown(): string;
-  replaceAll(markdown: string, options?: ReplaceAllOptions): void;
-  insertMarkdown(markdown: string, inline?: boolean, options?: ReplaceAllOptions): void;
-  getSelectedText(): string;
-  /** Quote + content-addressable anchor for the current selection (null if collapsed). */
-  getSelectionAnchor(): { quote: string; anchor: TextAnchor } | null;
-  /** Replace an `@`-mention query range with `@handle ` and report the line. */
-  applyMention(handle: string, from: number, to: number): { lineMarkdown: string; lineNumber: number } | null;
-  /** Toggle an inline formatting mark over the current selection. */
+export interface MilkdownEditorHandle extends TextEditorHandle {
+  getSelectedMarkdown(): string;
+  /** What to find the text at a held place by, or null when there is none left. */
+  getTextAnchor(place: number): { quote: string; anchor: TextAnchor } | null;
+  /** The given comment threads, quoting their text as it is now. */
+  anchorThreads(threads: readonly CommentThread[]): CommentThread[];
+  /** Attach floating UI to part of the document. */
+  anchor(find: (state: EditorState) => TextRange | null): FloatingAnchor;
+  applyMention(handle: string, query: TextMentionQuery): void;
   toggleMark(mark: FormatMark): void;
   openLinkEditor(): void;
-  focus(): void;
-}
-
-export interface ReplaceAllOptions {
-  animate?: boolean;
 }
 
 export interface MilkdownEditorProps {
+  /** The text at creation. Later changes come in through the handle. */
   initialContent: string;
+  readOnly?: boolean;
   theme: 'light' | 'dark';
-  onContentChanged: (markdown: string) => void;
-  /** Synchronous document revision notification; does not serialize markdown. */
-  onDocumentChanged?: () => void;
-  onFocus?: () => void;
-  onBlur?: () => void;
+  /** The user changed the text. */
+  onEdit?: () => void;
+  /** The user changed the first block with text, which a title comes from. */
+  onTitleEdit?: (markdown: string) => void;
   decorations?: readonly CanvasDecoration[];
-  presence?: readonly CanvasPresence[];
+  presence?: readonly NamedPresence[];
   commentThreads?: readonly CommentThread[];
   commentAgentStatuses?: readonly CanvasThreadAgentStatus[];
   activeCommentId?: string | null;
   commentTrigger?: CommentTrigger;
+  /** Agents that can be started by mentioning them in the text. */
+  mentionHandles?: readonly string[];
   /** Resolve workspace-relative image srcs into displayable URLs. */
   resolveImageSrc?: ImageSrcResolver;
-  /** Persist a pasted image file, returning its workspace-relative src. */
-  uploadFile?: ImageUploader;
-  /** Fired when the caret enters/leaves a commented range (or a thread is hovered). */
-  onCommentActivate?: (threadId: string | null, rect: Rect | null) => void;
-  /** Fired when the text selection changes (for the selection toolbar). */
-  onSelectionChange?: (info: SelectionInfo | null) => void;
-  /** Fired with the active `@`-mention query (for the suggestion popup), or null. */
-  onMentionQuery?: (info: MentionQuery | null) => void;
-  /** Fired when a link is clicked, with its raw href (for whim:// / external routing). */
+  /** Keys go here first. Return true for the ones that were used. */
+  onKeyDown?: (event: KeyboardEvent) => boolean;
+  /** The pointer is over a comment's text, where the user wants that to open it. */
+  onCommentHover?: (threadId: string) => void;
+  /** The user put the caret in a comment's text, or outside all of them. */
+  onCommentActivate?: (threadId: string | null) => void;
+  /** Threads whose text is no longer in the document. */
+  onUnplacedComments?: (threadIds: string[]) => void;
+  /** Whether any text is selected. */
+  onSelectionChange?: (hasText: boolean) => void;
+  /** The `@`-mention being typed, or null. */
+  onMentionQuery?: (query: TextMentionQuery | null) => void;
+  onMentionStart?: (request: MentionRequest) => void;
+  /** A link was followed, with its raw address. */
   onLinkClick?: (url: string) => void;
   onLinkEditingChange?: (open: boolean) => void;
+  onProblem?: (message: string) => void;
 }
+
+/** Counts what the user does, so it can be told apart from outside changes. */
+const activityKey = new PluginKey<{ edits: number; moves: number }>('whim-activity');
 
 /** Detect an in-progress `@`-mention immediately before a collapsed caret. */
-function detectMention(state: EditorState): { from: number; to: number; query: string } | null {
-  const sel = state.selection;
-  if (!sel.empty) return null;
-  const $from = sel.$from;
-  if (!$from.parent.isTextblock) return null;
+function detectMention(state: EditorState): TextMentionQuery | null {
+  const { empty, $from } = state.selection;
+  if (!empty || !$from.parent.isTextblock || $from.parent.type.spec.code || markActive(state, 'inlineCode')) return null;
   const textBefore = $from.parent.textBetween(0, $from.parentOffset, undefined, '\uFFFC');
   const mention = detectMentionBeforeCaret(textBefore, textBefore.length);
-  if (!mention) return null;
-  const to = $from.pos;
-  const from = to - (mention.to - mention.from);
-  return { from, to, query: mention.query };
+  return mention && { ...mention, from: $from.start() + mention.from, to: $from.pos };
 }
 
-function rectFromRange(view: EditorView, from: number, to: number): Rect | null {
+/** The heading a `#link` within the document means. Tools differ in how they join its words. */
+function findHeading(root: HTMLElement, fragment: string): Element | undefined {
+  const letters = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  const wanted = letters(decodeAddress(fragment));
+  return [...root.querySelectorAll('h1, h2, h3, h4, h5, h6')].find(heading => letters(heading.textContent) === wanted);
+}
+
+/** The block a title comes from: the first one that isn't blank. */
+function titleBlock(doc: ProseNode): ProseNode | undefined {
+  return doc.children.find(node => !node.isTextblock || node.content.size > 0);
+}
+
+/** The box around a range. Unlike the coordinates of its ends, it covers every line in between. */
+function rangeRect(view: EditorView, { from, to }: TextRange): Rect | null {
   try {
-    const a = view.coordsAtPos(from);
-    const b = view.coordsAtPos(to);
-    const left = Math.min(a.left, b.left);
-    const right = Math.max(a.right, b.right);
-    const top = Math.min(a.top, b.top);
-    const bottom = Math.max(a.bottom, b.bottom);
+    const range = document.createRange();
+    const start = view.domAtPos(from);
+    const end = view.domAtPos(to);
+    range.setStart(start.node, start.offset);
+    range.setEnd(end.node, end.offset);
+    const box = range.getBoundingClientRect();
+    if (box.width || box.height) return box;
+    const [a, b] = [view.coordsAtPos(from), view.coordsAtPos(to)];
+    const { left, top } = a;
+    const { right, bottom } = b;
     return { left, top, right, bottom, width: right - left, height: bottom - top };
   } catch {
     return null;
   }
 }
 
-/**
- * Bounding rect of the selection built from a DOM Range at the ProseMirror
- * positions. `getBoundingClientRect` on a multi-line range returns the true
- * union box (ProseMirror endpoint coords don't span lines), and unlike reading
- * `window.getSelection()` it's valid synchronously during a transaction.
- */
-function domRangeRect(view: EditorView, from: number, to: number): Rect | null {
-  try {
-    if (typeof document === 'undefined') return null;
-    const a = view.domAtPos(from);
-    const b = view.domAtPos(to);
-    const range = document.createRange();
-    range.setStart(a.node, a.offset);
-    range.setEnd(b.node, b.offset);
-    const r = range.getBoundingClientRect();
-    if (!r || (r.width === 0 && r.height === 0)) return null;
-    return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
-  } catch {
-    return null;
-  }
-}
-
-/** Best available rect for a selection: true highlight box, else PM endpoints. */
-function selectionRect(view: EditorView, from: number, to: number): Rect | null {
-  return domRangeRect(view, from, to) ?? rectFromRange(view, from, to);
-}
-
-function replaceChangedRange(view: EditorView, nextDoc: ProseNode): void {
+/** Paste text as it is, one paragraph per line, without reading it as Markdown. */
+function pastePlainText(view: EditorView, text: string): void {
   const { state } = view;
-  const start = state.doc.content.findDiffStart(nextDoc.content);
-  if (start === null) return;
-
-  const end = state.doc.content.findDiffEnd(nextDoc.content);
-  if (!end) return;
-
-  view.dispatch(state.tr.replace(start, end.a, nextDoc.slice(start, end.b)));
+  const { $from } = state.selection;
+  const { tr } = state;
+  const lines = text.replace(/\r\n?/g, '\n');
+  if ($from.parent.type.spec.code || markActive(state, 'inlineCode')) {
+    tr.insertText(lines);
+  } else {
+    const marks = state.storedMarks ?? $from.marks();
+    const paragraphs = lines.split(/\n+/).map(line =>
+      state.schema.nodes.paragraph.create(null, line ? state.schema.text(line, marks) : null));
+    tr.replaceSelection(new Slice(Fragment.from(paragraphs), 1, 1));
+  }
+  tr.setMeta('paste', true).setMeta('uiEvent', 'paste');
+  view.dispatch(closeHistory(tr).scrollIntoView());
 }
 
 const MilkdownInner = forwardRef<MilkdownEditorHandle, MilkdownEditorProps>(
-  function MilkdownInner(
-    { initialContent, theme, onContentChanged, onDocumentChanged, onFocus, onBlur, decorations, presence, commentThreads, commentAgentStatuses, activeCommentId, commentTrigger, resolveImageSrc, uploadFile, onCommentActivate, onSelectionChange, onMentionQuery, onLinkClick, onLinkEditingChange },
-    ref,
-  ) {
-    // Latest callbacks via refs so the editor factory (created once) never goes stale.
-    const onChangeRef = useRef(onContentChanged);
-    onChangeRef.current = onContentChanged;
-    const onDocumentChangedRef = useRef(onDocumentChanged);
-    onDocumentChangedRef.current = onDocumentChanged;
-    const replacingRef = useRef(false);
-    const markdownSnapshotRef = useRef<{ doc: ProseNode; markdown: string } | null>(null);
-    const onFocusRef = useRef(onFocus);
-    onFocusRef.current = onFocus;
-    const onBlurRef = useRef(onBlur);
-    onBlurRef.current = onBlur;
-    const onCommentActivateRef = useRef(onCommentActivate);
-    onCommentActivateRef.current = onCommentActivate;
-    const onSelectionChangeRef = useRef(onSelectionChange);
-    onSelectionChangeRef.current = onSelectionChange;
-    const onMentionQueryRef = useRef(onMentionQuery);
-    onMentionQueryRef.current = onMentionQuery;
-    const onLinkClickRef = useRef(onLinkClick);
-    onLinkClickRef.current = onLinkClick;
-    const onLinkEditingChangeRef = useRef(onLinkEditingChange);
-    onLinkEditingChangeRef.current = onLinkEditingChange;
-    const commentTriggerRef = useRef<CommentTrigger>(commentTrigger ?? 'caret');
-    commentTriggerRef.current = commentTrigger ?? 'caret';
-    const resolveImageSrcRef = useRef<ImageSrcResolver | undefined>(resolveImageSrc);
-    resolveImageSrcRef.current = resolveImageSrc;
-    const uploadFileRef = useRef<ImageUploader | undefined>(uploadFile);
-    uploadFileRef.current = uploadFile;
+  function MilkdownInner(props, ref) {
+    const { readOnly = false, theme, decorations, presence, commentThreads, commentAgentStatuses, activeCommentId } = props;
+    // The editor is created once, so what it calls back to is read from here.
+    const host = useRef(props);
+    host.current = props;
 
-    // Milkdown's markdownUpdated is debounced (~200ms), so a synchronous flag
-    // can't gate it. Instead we remember the exact serialized markdown produced
-    // by a programmatic replaceAll and skip the one echo that matches it, so a
-    // host-initiated write isn't re-delivered as a user edit.
-    const pendingEchoRef = useRef<string | null>(null);
+    const [initialContent] = useState(props.initialContent);
+    /** The last text from outside. Until the editor is ready, this is the document. */
+    const contentRef = useRef(initialContent);
+    const focusWhenReadyRef = useRef(false);
+    /** The caret starts at the top. Until the user puts it somewhere, new text goes at the end. */
+    const caretPlacedRef = useRef(false);
+    const plainPasteRef = useRef(false);
+    const linkTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
     const toolbarRef = useRef<HTMLDivElement>(null);
     const [formatting, setFormatting] = useState<FormattingState | null>(null);
     const [linkTarget, setLinkTarget] = useState<LinkTarget | null>(null);
-    const plainPasteRef = useRef(false);
 
     const openLinkAt = useCallback((view: EditorView): boolean => {
       const target = getLinkTarget(view.state);
@@ -232,38 +197,97 @@ const MilkdownInner = forwardRef<MilkdownEditorHandle, MilkdownEditorProps>(
       return true;
     }, []);
 
-    const reportSelection = useCallback((view: EditorView) => {
-      const { state } = view;
-      const { from, to, empty } = state.selection;
-      if (!empty) {
-        onMentionQueryRef.current?.(null);
-        const text = state.doc.textBetween(from, to, '\n', '\uFFFC');
-        const rect = selectionRect(view, from, to);
-        onSelectionChangeRef.current?.(rect && text.trim() ? { text, from, to, rect } : null);
-        return;
-      }
-      onSelectionChangeRef.current?.(null);
-      const range = commentThreadAt(state, from);
-      if (range) {
-        onCommentActivateRef.current?.(range.threadId, rectFromRange(view, range.from, range.to));
-      } else {
-        onCommentActivateRef.current?.(null, null);
-      }
-      const mention = detectMention(state);
-      const rect = mention ? rectFromRange(view, mention.from, mention.from) : null;
-      onMentionQueryRef.current?.(mention && rect ? { ...mention, rect } : null);
-    }, []);
-
     useEffect(() => {
-      onLinkEditingChangeRef.current?.(linkTarget !== null);
-      return () => onLinkEditingChangeRef.current?.(false);
+      host.current.onLinkEditingChange?.(linkTarget !== null);
+      return () => host.current.onLinkEditingChange?.(false);
     }, [linkTarget]);
+    useEffect(() => () => clearTimeout(linkTimerRef.current), []);
 
     const { loading, get } = useEditor((root) => {
+      const reportSelection = ({ state }: EditorView, byUser: boolean) => {
+        const { from, to, empty } = state.selection;
+        host.current.onSelectionChange?.(!empty && !!state.doc.textBetween(from, to, '\n', '\uFFFC').trim());
+        host.current.onMentionQuery?.(detectMention(state));
+        // An outside change must not close a comment the user is writing in.
+        if (byUser && empty) host.current.onCommentActivate?.(commentAt(state, from));
+      };
+
+      const reportUnplaced = ({ state }: EditorView) => {
+        const { threads, ranges } = commentPluginKey.getState(state)!;
+        host.current.onUnplacedComments?.(threads.filter(({ id }) => !ranges.has(id)).map(({ id }) => id));
+      };
+
+      const onKeyDown = (view: EditorView, event: KeyboardEvent): boolean => {
+        if (host.current.onKeyDown?.(event)) return true;
+        const { platform } = navigator;
+        plainPasteRef.current = event.shiftKey && (event.metaKey || event.ctrlKey) && (event.code === 'KeyV' || event.key.toLowerCase() === 'v');
+        // On macOS nothing turns ⇧⌘V into a paste; Electron's menu uses ⌥⇧⌘V.
+        if (!isWebRemote() && /mac/i.test(platform) && eventMatchesAccelerator(event, 'Command+Shift+V', platform)) {
+          plainPasteRef.current = false;
+          navigator.clipboard.readText().then(
+            text => { if (text && !view.isDestroyed) pastePlainText(view, text); },
+            () => host.current.onProblem?.('Couldn’t read the clipboard. Press ⌥⇧⌘V to paste without formatting.'),
+          );
+          return true;
+        }
+        if (event.altKey && event.key === 'F10') {
+          toolbarRef.current?.querySelector<HTMLElement>('select:not(:disabled), button:not(:disabled)')?.focus();
+          return true;
+        }
+        if (eventMatchesAccelerator(event, 'CommandOrControl+K', platform)) {
+          openLinkAt(view);
+          return true;
+        }
+        const shortcuts = [
+          ['CommandOrControl+B', 'strong'],
+          ['CommandOrControl+I', 'emphasis'],
+          ['CommandOrControl+E', 'inlineCode'],
+          ['CommandOrControl+Shift+X', 'strikethrough'],
+          ['CommandOrControl+Alt+8', 'bulletList'],
+          ['CommandOrControl+Alt+7', 'orderedList'],
+          ['CommandOrControl+Alt+9', 'taskList'],
+        ] as const;
+        for (const [shortcut, action] of shortcuts) {
+          if (eventMatchesAccelerator(event, shortcut, platform)) {
+            formatCommand(action)(view.state, view.dispatch, view);
+            return true;
+          }
+        }
+        if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          for (const request of takeReadyMentions(view)) host.current.onMentionStart?.(request);
+          return splitTaskItem(view.state, view.dispatch, view);
+        }
+        return false;
+      };
+
+      const onClick = (view: EditorView, event: MouseEvent): boolean => {
+        const link = (event.target as HTMLElement | null)?.closest?.('a');
+        const href = link?.getAttribute('data-canvas-href') || link?.getAttribute('href');
+        if (!href) return false;
+        event.preventDefault();
+        clearTimeout(linkTimerRef.current);
+        const follow = () => runIsolated('linkClick', () => {
+          const heading = href.startsWith('#') && findHeading(view.dom, href.slice(1));
+          if (heading) heading.scrollIntoView({ block: 'start', behavior: 'smooth' });
+          else host.current.onLinkClick?.(href);
+        });
+        const selecting = () => event.detail > 1 || !view.state.selection.empty || document.getSelection()?.isCollapsed === false;
+        if (event.metaKey || event.ctrlKey) follow();
+        // Selecting text, or double-clicking a word, is how a link is edited.
+        else if (!selecting()) linkTimerRef.current = setTimeout(() => { if (!selecting()) follow(); }, DOUBLE_CLICK_MS);
+        return true;
+      };
+
       return Editor.make()
         .config((ctx) => {
           ctx.set(rootCtx, root);
           ctx.set(defaultValueCtx, initialContent);
+          configureMarkdown(ctx, () => contentRef.current);
+          // Milkdown also gives Delete the job of Backspace at the start of an item,
+          // which joins it to the item above.
+          ctx.update(listItemKeymap.key, keys => ({
+            ...keys, LiftFirstListItem: { ...keys.LiftFirstListItem, shortcuts: 'Backspace' },
+          }));
           // Milkdown excludes app/file schemes from native hrefs. These links
           // still need their supported destination for the host's click router.
           ctx.set(linkAttr.key, mark => {
@@ -272,128 +296,91 @@ const MilkdownInner = forwardRef<MilkdownEditorHandle, MilkdownEditorProps>(
           });
           ctx.update(editorViewOptionsCtx, (prev) => ({
             ...prev,
+            editable: () => !readOnly,
             attributes: {
               class: 'milkdown-prose',
               spellcheck: 'true',
+              'aria-label': 'Canvas text',
             },
             nodeViews: {
               ...prev.nodeViews,
-              image: createImageNodeView(resolveImageSrcRef),
+              image: createImageNodeView(src => host.current.resolveImageSrc?.(src) ?? Promise.resolve(null)),
               list_item: createListItemNodeView,
             },
-            handlePaste: (view, event, slice) => {
+            handlePaste: (view, event) => {
               const plain = plainPasteRef.current;
               plainPasteRef.current = false;
-              if (createImagePasteHandler(uploadFileRef)(view, event)) return true;
               const text = event.clipboardData?.getData('text/plain');
-              const code = view.state.selection.$from.parent.type.spec.code || markActive(view.state, 'inlineCode');
-              if ((plain || code) && text && !event.clipboardData?.files.length) {
-                const tr = code
-                  ? view.state.tr.insertText(text.replace(/\r\n?/g, '\n'))
-                  : view.state.tr.replaceSelection(slice);
-                tr.setMeta('paste', true).setMeta('uiEvent', 'paste');
-                view.dispatch(closeHistory(tr).scrollIntoView());
+              if (text && (plain || view.state.selection.$from.parent.type.spec.code || markActive(view.state, 'inlineCode'))) {
+                pastePlainText(view, text);
                 return true;
               }
               return pasteLink(view, event);
             },
-            handleKeyDown: (view, event) => {
-              plainPasteRef.current = event.shiftKey && (event.metaKey || event.ctrlKey) && (event.code === 'KeyV' || event.key.toLowerCase() === 'v');
-              if (event.altKey && event.key === 'F10') {
-                toolbarRef.current?.querySelector<HTMLElement>('select:not(:disabled), button:not(:disabled)')?.focus();
-                return true;
-              }
-              const platform = navigator.platform;
-              if (eventMatchesAccelerator(event, 'CommandOrControl+K', platform)) {
-                openLinkAt(view);
-                return true;
-              }
-              const shortcuts = [
-                ['CommandOrControl+B', 'strong'],
-                ['CommandOrControl+I', 'emphasis'],
-                ['CommandOrControl+E', 'inlineCode'],
-                ['CommandOrControl+Shift+X', 'strikethrough'],
-                ['CommandOrControl+Alt+8', 'bulletList'],
-                ['CommandOrControl+Alt+7', 'orderedList'],
-                ['CommandOrControl+Alt+9', 'taskList'],
-              ] as const;
-              for (const [shortcut, action] of shortcuts) {
-                if (eventMatchesAccelerator(event, shortcut, platform)) {
-                  formatCommand(action)(view.state, view.dispatch, view);
-                  return true;
-                }
-              }
-              if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
-                return splitTaskItem(view.state, view.dispatch, view);
-              }
-              return false;
-            },
+            handleKeyDown: (view, event) => runIsolated('keydown', () => onKeyDown(view, event)) ?? false,
             handleDOMEvents: {
               ...prev.handleDOMEvents,
-              click: (_view, event) => runIsolated('linkClick', () => {
-                const target = event.target as HTMLElement | null;
-                const a = target?.closest?.('a') as HTMLAnchorElement | null;
-                if (!a) return false;
-                const href = a.getAttribute('data-canvas-href') || a.getAttribute('href');
-                if (!href) return false;
-                event.preventDefault();
-                onLinkClickRef.current?.(href);
-                return true;
-              }) ?? false,
+              keydown: (view, event) => {
+                if (!event.metaKey && !event.ctrlKey) caretPlacedRef.current = true;
+                // ProseMirror marks every Escape as handled, and then it can't close the canvas.
+                return event.key === 'Escape' && !view.composing;
+              },
+              mousedown: () => { caretPlacedRef.current = true; },
+              blur: () => { runIsolated('blur', () => host.current.onMentionQuery?.(null)); },
+              click: onClick,
               mouseover: (view, event) => runIsolated('commentHover', () => {
-                if (commentTriggerRef.current !== 'hover-or-caret') return false;
-                const target = event.target as HTMLElement | null;
-                const el = target?.closest?.('.whim-comment') as HTMLElement | null;
-                if (!el) return false;
+                if (host.current.commentTrigger !== 'hover-or-caret') return false;
+                if (!(event.target as HTMLElement | null)?.closest?.('.whim-comment')) return false;
                 const pos = view.posAtCoords({ left: event.clientX, top: event.clientY });
-                if (!pos) return false;
-                const range = commentThreadAt(view.state, pos.pos);
-                if (range) {
-                  const rect = rectFromRange(view, range.from, range.to);
-                  onCommentActivateRef.current?.(range.threadId, rect);
-                }
+                const threadId = pos && commentAt(view.state, pos.pos);
+                if (threadId) host.current.onCommentHover?.(threadId);
                 return false;
               }) ?? false,
             },
           }));
-          const l = ctx.get(listenerCtx);
-          l.markdownUpdated((_ctx, markdown) => runIsolated('markdownUpdated', () => {
-            if (pendingEchoRef.current !== null) {
-              const expected = pendingEchoRef.current;
-              pendingEchoRef.current = null;
-              if (markdown === expected) return; // swallow the programmatic echo
-            }
-            onChangeRef.current(markdown);
-          }));
-          l.focus(() => runIsolated('focus', () => onFocusRef.current?.()));
-          l.blur(() => runIsolated('blur', () => onBlurRef.current?.()));
         })
         .use(commonmark)
         .use(inclusiveInlineCode)
+        .use(codeBlockWithMeta)
         .use(gfm)
-        .use(listener)
         .use(clipboard)
         .use(history)
         .use(cursor)
         .use(typingEffectsPlugin)
         .use(hostDecorationPlugin)
-        .use(commentPlugin)
-        .use(presencePlugin)
+        .use($prose(() => commentPlugin))
+        .use($prose(() => presencePlugin))
+        .use($prose(() => placesPlugin))
+        .use($prose(() => mentionPlugin(() => host.current.mentionHandles ?? [])))
         .use($prose(() => linkEditingPlugin))
-        .use($prose(() => new Plugin({
+        .use($prose((ctx) => new Plugin({
+          key: activityKey,
+          state: {
+            init: () => ({ edits: 0, moves: 0 }),
+            apply: (tr, { edits, moves }) => ({
+              edits: edits + Number(isUserEdit(tr)),
+              moves: moves + Number(isUserEdit(tr) || (tr.selectionSet && !tr.docChanged)),
+            }),
+          },
           view(view) {
             const update = (view: EditorView, previous?: EditorState) => {
-              if (previous && previous.doc !== view.state.doc && !replacingRef.current) {
-                runIsolated('documentChanged', () => onDocumentChangedRef.current?.());
+              const activity = activityKey.getState(view.state)!;
+              const before = previous && activityKey.getState(previous);
+              if (previous && before && activity.edits !== before.edits) {
+                runIsolated('edit', () => host.current.onEdit?.());
+                const title = titleBlock(view.state.doc);
+                if (title && title !== titleBlock(previous.doc)) runIsolated('titleEdit', () =>
+                  host.current.onTitleEdit?.(ctx.get(serializerCtx)(view.state.schema.topNodeType.create(null, title))));
               }
               runIsolated('formattingUpdated', () => {
                 const next = getFormattingState(view.state);
                 setFormatting(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
               });
-              // Milkdown's selection listener runs during state.apply, before
-              // the view has its new document (or even its initial state).
+              if (previous && commentPluginKey.getState(previous)?.ranges !== commentPluginKey.getState(view.state)?.ranges) {
+                runIsolated('commentsUpdated', () => reportUnplaced(view));
+              }
               if (!previous || previous.doc !== view.state.doc || !previous.selection.eq(view.state.selection)) {
-                runIsolated('selectionUpdated', () => reportSelection(view));
+                runIsolated('selectionUpdated', () => reportSelection(view, !!before && activity.moves !== before.moves));
               }
             };
             update(view);
@@ -402,194 +389,188 @@ const MilkdownInner = forwardRef<MilkdownEditorHandle, MilkdownEditorProps>(
         })));
     }, []);
 
-    const runCommand = useCallback((command: Command) => {
-      get()?.action(ctx => {
-        const view = ctx.get(editorViewCtx);
-        command(view.state, view.dispatch, view);
-        view.focus();
-      });
-    }, [get]);
+    const viewOf = () => get()?.ctx.get(editorViewCtx);
 
-    const openLinkEditor = useCallback(() => {
-      get()?.action(ctx => openLinkAt(ctx.get(editorViewCtx)));
-    }, [get, openLinkAt]);
+    const runCommand = (command: Command) => {
+      const view = viewOf();
+      if (!view) return;
+      command(view.state, view.dispatch, view);
+      view.focus();
+    };
 
-    const cancelLink = useCallback(() => {
-      get()?.action(ctx => {
-        const view = ctx.get(editorViewCtx);
-        view.dispatch(view.state.tr.setMeta(linkEditingKey, null));
-        view.focus();
-      });
+    const openLinkEditor = () => {
+      const view = viewOf();
+      if (view) openLinkAt(view);
+    };
+
+    const cancelLink = () => {
+      const view = viewOf();
+      view?.dispatch(view.state.tr.setMeta(linkEditingKey, null));
+      view?.focus();
       setLinkTarget(null);
-    }, [get]);
+    };
 
-    // Dispatch a plugin meta transaction, tolerating a torn-down view (can happen
-    // under React StrictMode's mount→destroy→remount with async editor create).
-    const dispatchMeta = useCallback((metaKey: unknown, value: unknown) => {
-      try {
-        get()?.action((ctx) => {
-          const view = ctx.get(editorViewCtx);
-          view.dispatch(view.state.tr.setMeta(metaKey as any, value));
-        });
-      } catch {
-        /* view torn down between get() and dispatch */
-      }
-    }, [get]);
+    const showContent = () => {
+      const applied = get()?.action(setMarkdown(contentRef.current, {
+        addToHistory: false,
+        // The document here has ids on its headings, and freshly parsed text doesn't.
+        ignoreAttrs: { heading: ['id'] },
+        deferWhileComposing: false,
+      }));
+      if (applied === false) throw new Error('The text could not be shown');
+    };
 
-    // Sync host-provided regex decorations.
     useEffect(() => {
-      if (!loading) dispatchMeta(decorationPluginKey, (decorations ?? []) as CanvasDecoration[]);
-    }, [loading, dispatchMeta, decorations]);
+      if (loading) return;
+      if (contentRef.current !== initialContent) runIsolated('content', showContent);
+      if (focusWhenReadyRef.current) viewOf()?.focus();
+    }, [loading]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    // Sync comment threads.
+    const dispatchMeta = (key: PluginKey, value: unknown) => {
+      const view = loading ? undefined : viewOf();
+      view?.dispatch(view.state.tr.setMeta(key, value));
+    };
+    /* eslint-disable react-hooks/exhaustive-deps -- `get` is stable, `dispatchMeta` only wraps it. */
+    useEffect(() => dispatchMeta(decorationPluginKey, decorations ?? []), [loading, decorations]);
+    useEffect(() => dispatchMeta(presencePluginKey, presence ?? []), [loading, presence]);
     useEffect(() => {
-      if (!loading) dispatchMeta(SET_THREADS, (commentThreads ?? []) as CommentThread[]);
-    }, [loading, dispatchMeta, commentThreads]);
+      dispatchMeta(commentPluginKey, {
+        threads: commentThreads ?? [], statuses: commentAgentStatuses ?? [], activeId: activeCommentId ?? null,
+      } satisfies CommentUpdate);
+    }, [loading, commentThreads, commentAgentStatuses, activeCommentId]);
+    /* eslint-enable react-hooks/exhaustive-deps */
 
-    // Sync agent presence carets.
-    useEffect(() => {
-      if (!loading) dispatchMeta(SET_PRESENCE, (presence ?? []) as CanvasPresence[]);
-    }, [loading, dispatchMeta, presence]);
+    useImperativeHandle(ref, () => {
+      const isPlaced = ({ state }: EditorView) => caretPlacedRef.current || !state.selection.empty;
 
-    // Sync active comment highlight.
-    useEffect(() => {
-      if (!loading) dispatchMeta(SET_ACTIVE, { id: activeCommentId ?? null });
-    }, [loading, dispatchMeta, activeCommentId]);
+      const insert: MilkdownEditorHandle['insert'] = (markdown, { place, block, label } = {}) => {
+        const view = viewOf();
+        if (!view) return;
+        const content = get()!.ctx.get(parserCtx)(markdown);
+        if (place === undefined) {
+          insertContent(view, content, isPlaced(view) ? view.state.selection : null, { block });
+          view.focus();
+        } else {
+          const held = findPlace(view.state, place);
+          insertContent(view, content, held, { block: block || held?.block, place, label });
+        }
+      };
 
-    // Sync transient thread-linked agent status highlights.
-    useEffect(() => {
-      if (!loading) dispatchMeta(SET_AGENT_THREAD_STATUSES, (commentAgentStatuses ?? []) as CanvasThreadAgentStatus[]);
-    }, [loading, dispatchMeta, commentAgentStatuses]);
-
-    useImperativeHandle(
-      ref,
-      () => ({
-        isReady: () => !!get(),
-        getMarkdown: () => get()?.action(ctx => {
-          const doc = ctx.get(editorViewCtx).state.doc;
-          if (markdownSnapshotRef.current?.doc !== doc) {
-            markdownSnapshotRef.current = { doc, markdown: getMarkdown()(ctx) };
-          }
-          return markdownSnapshotRef.current.markdown;
-        }) ?? '',
-        replaceAll: (markdown: string, options?: ReplaceAllOptions) => {
-          const ed = get();
-          if (!ed) return;
-          ed.action((ctx) => {
-            const view = ctx.get(editorViewCtx);
-            const animate = options?.animate === true;
-            if (!animate) view.dispatch(view.state.tr.setMeta(SUPPRESS_TYPING_EFFECTS, true));
-            replacingRef.current = true;
-            try {
-              if (animate) {
-                const nextDoc = ctx.get(parserCtx)(markdown);
-                if (!nextDoc) return;
-                replaceChangedRange(view, nextDoc);
-              } else {
-                replaceAll(markdown)(ctx);
-              }
-              // Record the editor's own serialization of the new doc — that's the
-              // exact string the debounced markdownUpdated echo will carry.
-              try {
-                pendingEchoRef.current = getMarkdown()(ctx);
-              } catch {
-                pendingEchoRef.current = markdown;
-              }
-            } finally {
-              replacingRef.current = false;
-              if (!animate) view.dispatch(view.state.tr.setMeta(SUPPRESS_TYPING_EFFECTS, false));
-            }
-          });
+      return {
+        getMarkdown: () => get()?.action(getMarkdown()) ?? contentRef.current,
+        setMarkdown: markdown => {
+          contentRef.current = markdown;
+          showContent();
         },
-        insertMarkdown: (markdown: string, inline?: boolean, options?: ReplaceAllOptions) => {
-          get()?.action((ctx) => {
-            const view = ctx.get(editorViewCtx);
-            const animate = options?.animate === true;
-            if (!animate) view.dispatch(view.state.tr.setMeta(SUPPRESS_TYPING_EFFECTS, true));
-            try {
-              insert(markdown, inline)(ctx);
-            } finally {
-              if (!animate) view.dispatch(view.state.tr.setMeta(SUPPRESS_TYPING_EFFECTS, false));
-            }
-          });
-        },
+        isComposing: () => viewOf()?.composing ?? false,
         getSelectedText: () => {
-          const ed = get();
-          if (!ed) return '';
-          return ed.action((ctx) => {
-            const view = ctx.get(editorViewCtx);
-            const { from, to, empty } = view.state.selection;
-            if (empty) return '';
-            return view.state.doc.textBetween(from, to, '\n', '\n');
-          });
+          const { doc, selection } = viewOf()?.state ?? {};
+          return doc && selection ? doc.textBetween(selection.from, selection.to, '\n', '\n') : '';
         },
-        getSelectionAnchor: () => {
-          const ed = get();
-          if (!ed) return null;
-          return ed.action((ctx) => {
-            const view = ctx.get(editorViewCtx);
-            const { from, to, empty } = view.state.selection;
-            if (empty) return null;
-            return computeAnchor(view.state.doc, from, to);
-          });
+        getSelectedMarkdown: () => {
+          const view = viewOf();
+          return view && !view.state.selection.empty ? rangeMarkdown(get()!.ctx, view.state.selection) : '';
         },
-        applyMention: (handle: string, from: number, to: number) => {
-          const ed = get();
-          if (!ed) return null;
-          return ed.action((ctx) => {
-            const view = ctx.get(editorViewCtx);
-            const docSize = view.state.doc.content.size;
-            if (from < 0 || to > docSize || from > to) return null;
-            // Guard against a stale range: the span must still be the @-query.
-            const existing = view.state.doc.textBetween(from, to, '\n', '\uFFFC');
-            if (!existing.startsWith('@')) return null;
-            const tr = view.state.tr.insertText(`@${handle} `, from, to);
-            view.dispatch(tr);
+        getTextAnchor: place => {
+          const state = viewOf()?.state;
+          const range = state && findPlace(state, place);
+          const found = range && range.from < range.to ? computeAnchor(flattenDoc(state.doc), range) : null;
+          return found?.quote.trim() ? found : null;
+        },
+        anchorThreads: threads => {
+          const view = viewOf();
+          return view ? anchorThreads(view.state, threads) : [...threads];
+        },
+        anchor: find => {
+          const view = viewOf();
+          return {
+            rect: () => {
+              const range = view && find(view.state);
+              return range ? rangeRect(view, range) : null;
+            },
+            scroller: view?.dom.closest<HTMLElement>('[data-milkdown-root]'),
+            content: view?.dom,
+          };
+        },
+        hold: (label, point) => {
+          const place = nextPlace();
+          const view = viewOf();
+          if (!view) return place;
+          const { doc, selection } = view.state;
+          const at = point && view.posAtCoords({ left: point.x, top: point.y });
+          if (at) {
+            const { to } = Selection.near(doc.resolve(at.pos));
+            holdPlace(view, { id: place, from: to, to, label });
+          } else if (!point && isPlaced(view)) {
+            holdPlace(view, { id: place, from: selection.from, to: selection.to, label });
+          } else {
+            const { to } = Selection.atEnd(doc);
+            holdPlace(view, { id: place, from: to, to, label, block: true });
+          }
+          return place;
+        },
+        release: place => {
+          const view = viewOf();
+          if (view) releasePlace(view, place);
+        },
+        insert,
+        insertLink: (label, address) => {
+          const view = viewOf();
+          if (!view) return;
+          if (linkSelection(view, address)) {
             view.focus();
-            const $pos = view.state.selection.$from;
-            const lineMarkdown = $pos.parent.textContent;
-            const lineNumber = $pos.before();
-            return { lineMarkdown, lineNumber };
+            return;
+          }
+          // Something that can't be a link, such as an image, stays next to it.
+          if (!view.state.selection.empty) runCommand((state, dispatch) => {
+            dispatch?.(state.tr.setSelection(TextSelection.near(state.selection.$to)));
+            return true;
           });
+          insert(markdownLink(label, address));
         },
-        toggleMark: (mark: FormatMark) => {
-          runCommand(formatCommand(mark));
+        applyMention: (handle, { from, to }) => {
+          const view = viewOf();
+          // The text can have changed since the list was shown.
+          if (!view || to > view.state.doc.content.size || !view.state.doc.textBetween(from, to).startsWith('@')) return;
+          view.dispatch(view.state.tr.insertText(`@${handle} `, from, to));
+          view.focus();
         },
+        toggleMark: mark => runCommand(formatCommand(mark)),
         openLinkEditor,
         focus: () => {
-          get()?.action((ctx) => {
-            const view = ctx.get(editorViewCtx);
-            view.focus();
-          });
+          const view = viewOf();
+          if (view) view.focus();
+          else focusWhenReadyRef.current = true;
         },
-      }),
-      [get, openLinkEditor, runCommand],
-    );
+      };
+    });
 
     return (
       <div className="md-editor">
-        <EditorToolbar
-          ref={toolbarRef}
-          state={formatting}
-          onAction={action => runCommand(formatCommand(action))}
-          onTextStyle={style => runCommand(setTextStyle(style))}
-          onLink={openLinkEditor}
-          onReturnToEditor={() => get()?.action(ctx => ctx.get(editorViewCtx).focus())}
-        />
+        {!readOnly && (
+          <EditorToolbar
+            ref={toolbarRef}
+            state={formatting}
+            onAction={action => runCommand(formatCommand(action))}
+            onTextStyle={style => runCommand(setTextStyle(style))}
+            onLink={openLinkEditor}
+            onReturnToEditor={() => viewOf()?.focus()}
+          />
+        )}
         <Milkdown />
         {linkTarget && (
           <LinkEditor
             target={linkTarget}
             theme={theme}
             onApply={(href, text) => {
-              const editor = get();
-              if (!editor) return 'The editor is not ready. Try again.';
-              const error = editor.action(ctx => applyLink(ctx.get(editorViewCtx), href, text));
+              const view = viewOf();
+              if (!view) return 'The editor is not ready. Try again.';
+              const error = applyLink(view, href, text);
               if (!error) setLinkTarget(null);
               return error;
             }}
             onCancel={cancelLink}
-            onOpen={onLinkClick}
+            onOpen={props.onLinkClick}
           />
         )}
       </div>
@@ -598,8 +579,8 @@ const MilkdownInner = forwardRef<MilkdownEditorHandle, MilkdownEditorProps>(
 );
 
 /**
- * Milkdown-based WYSIWYG markdown editor. Wraps the editor in its provider so a
- * single instance can be driven imperatively by the canvas wrapper.
+ * Milkdown-based WYSIWYG markdown editor. It is created once from
+ * `initialContent`; after that the canvas drives it through its handle.
  */
 export const MilkdownEditor = forwardRef<MilkdownEditorHandle, MilkdownEditorProps>(
   function MilkdownEditor(props, ref) {

@@ -20,7 +20,7 @@ let root: Root;
 
 function render(props: Partial<React.ComponentProps<typeof SelectionToolbar>>) {
   const merged = {
-    rect: RECT,
+    anchor: { rect: () => RECT },
     onFormat: vi.fn(),
     onComment: vi.fn(),
     ...props,
@@ -141,5 +141,23 @@ describe('SelectionToolbar', () => {
       expect(button.getAttribute('aria-label')).toBeTruthy();
       expect(button.getAttribute('title')).toMatch(/\(⌘/);
     }
+  });
+
+  it('follows its text when the canvas scrolls, and hides once that is out of view', () => {
+    let top = 200;
+    const scroller = document.createElement('div');
+    scroller.getBoundingClientRect = () => ({ top: 100, bottom: 500 }) as DOMRect;
+    render({ anchor: { rect: () => ({ ...RECT, top, bottom: top + 16 }), scroller } });
+    const toolbar = document.querySelector<HTMLElement>('.md-selection-toolbar')!;
+    const before = toolbar.style.top;
+
+    top = 160;
+    act(() => { scroller.dispatchEvent(new Event('scroll')); window.dispatchEvent(new Event('scroll')); });
+    expect(parseInt(before) - parseInt(toolbar.style.top)).toBe(40);
+    expect(toolbar.style.visibility).toBe('visible');
+
+    top = 40;
+    act(() => { window.dispatchEvent(new Event('scroll')); });
+    expect(toolbar.style.visibility).toBe('hidden');
   });
 });

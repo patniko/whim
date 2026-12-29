@@ -5,7 +5,7 @@
 // happened — so the routes are pinned here.
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { openWhimResource } from './MarkdownCanvas';
+import { followLink, openWhimResource } from './open-link';
 
 const calls: any[] = [];
 
@@ -23,6 +23,22 @@ beforeEach(() => {
 
 afterEach(() => {
   delete (globalThis as any).whimAPI;
+});
+
+describe('followLink', () => {
+  it('says so when a link leads nowhere or cannot be opened', async () => {
+    const notified: string[] = [];
+    (globalThis as any).whimAPI.openLink = async (_id: string, url: string) =>
+      url === 'missing.md' ? { action: 'none' } : Promise.reject(new Error('EACCES'));
+
+    await followLink('space', 'missing.md', m => notified.push(m));
+    await followLink('space', 'locked.md', m => notified.push(m));
+    await followLink('space', 'whim://page/%', m => notified.push(m));
+
+    expect(notified).toEqual([
+      'That link doesn’t lead to anything whim can open.', 'Couldn’t open that link.', 'Couldn’t open that link.',
+    ]);
+  });
 });
 
 describe('openWhimResource', () => {
