@@ -11,7 +11,7 @@ describe('prompts', () => {
       approvals: [approval],
       userInputs: [{ agentId: 'a1', requestId: 'r2', question: 'Which branch?' }],
       elicitations: [{ agentId: 'a2', requestId: 'r3', message: 'Sign in', mode: 'url', url: 'https://example.com' }],
-      sandboxBlocks: [{ agentId: 'a2', requestId: 'r4', source: 'permission', kind: 'write', target: '/etc/hosts' }],
+      sandboxBlocks: [{ agentId: 'a2', requestId: 'r4', kind: 'write', target: '/etc/hosts' }],
     });
     expect(prompts.map((prompt) => [prompt.type, promptTitle(prompt), promptDetail(prompt)])).toEqual([
       ['approval', 'Allow a worker to run a command?', 'rm -rf build && npm run build'],

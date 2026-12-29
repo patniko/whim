@@ -9,6 +9,7 @@ import {
   type PermissionRequestResult,
   type SessionEvent,
 } from '@microsoft/copilot-sdk';
+import type { SandboxBlock, SandboxDecision } from '../../shared/chat-types';
 import type { AgentPendingInteractions } from '../../shared/ipc-contract';
 import type { PendingCanvasInteraction } from '../../shared/types';
 import { permissionDetail, permissionPath, wasApproved } from '../permission-detail';
@@ -33,7 +34,7 @@ interface Answers {
   approvals: { approved: boolean };
   userInputs: { answer: string; wasFreeform: boolean };
   elicitations: Pick<ElicitationHandlerResult, 'action' | 'content'>;
-  sandboxBlocks: { decision: 'allow-once' | 'allow-for-session' | 'disable' | 'deny' };
+  sandboxBlocks: { decision: SandboxDecision };
 }
 
 /** How a prompt ends when nobody answers it. */
@@ -175,12 +176,10 @@ export class InteractionBroker {
     return prompt?.list === 'approvals' && !prompt.userOnly;
   }
 
-  private async askSandbox(
-    record: AgentRecord, request: PermissionRequest, block: NonNullable<ReturnType<typeof sandboxBlock>>,
-  ): Promise<Decision> {
+  private async askSandbox(record: AgentRecord, request: PermissionRequest, block: SandboxBlock): Promise<Decision> {
     const requestId = await this.requestId(record, 'permission.requested', request.toolCallId);
     const { answer, by } = await this.ask(record, 'sandboxBlocks', {
-      requestId, source: 'permission', ...block,
+      requestId, ...block,
       ...(record.personaHandle ? { personaHandle: record.personaHandle } : {}),
     });
     if (answer.decision === 'allow-for-session') {
@@ -281,7 +280,7 @@ export class InteractionBroker {
     this.answer('elicitations', agentId, requestId, { action, content: content as ElicitationHandlerResult['content'] });
   }
 
-  resolveSandboxBlock(agentId: string, requestId: string, decision: 'allow-once' | 'allow-for-session' | 'deny'): void {
+  resolveSandboxBlock(agentId: string, requestId: string, decision: Exclude<SandboxDecision, 'disable'>): void {
     this.answer('sandboxBlocks', agentId, requestId, { decision });
   }
 

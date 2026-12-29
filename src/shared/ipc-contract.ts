@@ -6,7 +6,7 @@
  */
 
 import type { Space, CreateSpaceInput, AgentAnchor, RecurrenceResult, RecallMatch, Skill, SkillInvocationInput, SkillInvocationResult, SkillScheduleFrequency, CanvasTarget, SpaceCanvasArtifact, UpdateState, ExportFormat, ExportDestination, ActivityStats } from './types';
-import type { ChatEvent, ElicitationSchema, ElicitationFieldValue } from './chat-types';
+import type { ChatEvent, ElicitationSchema, ElicitationFieldValue, SandboxBlock, SandboxDecision } from './chat-types';
 import type { SubagentInfo } from './subagent-types';
 import type { ScheduleOptions } from './skill-schedule';
 import type { SpacePageRequest, PageRequest, SpacePage, ChatHistoryPage, AgentPageRequest, AgentPage } from './paging';
@@ -139,7 +139,7 @@ export interface AgentPersona {
   canvas?: boolean | string;
 }
 
-/** Sandbox policy applied to a sandboxed agent.  See docs/mxc-sandbox-schema.md. */
+/** What a sandboxed agent may reach. See docs/sandbox.md. */
 export interface SandboxPolicy {
   scopeToSpaceFolder: boolean;
   extraReadwritePaths: string[];
@@ -150,15 +150,13 @@ export interface SandboxPolicy {
   allowOutbound: boolean;
   allowLocalNetwork: boolean;
   /**
-   * Which enforcement layers run for sandboxed agents.
+   * Whether the user is asked about what stays inside the sandbox. Whatever
+   * goes beyond it is always put to them.
    *
-   * - `'both'` (default): host-side guards (read-only shell classifier, path-policy
-   *   hook, path-aware permission handler) run before MXC. Most denials are caught
-   *   host-side and never reach MXC.
-   * - `'mxc-only'`: host-side guards are skipped — MXC's AppContainer + network
-   *   firewall is the sole enforcer for the shell tool. Path-bearing SDK tools
-   *   (view/edit/create/glob/grep) become unrestricted because MXC does not see
-   *   them. Use only when verifying MXC's own enforcement; less safe than `both`.
+   * - `'both'` (default): commands and connected tools still need approval, and
+   *   the agent is told what its limits are.
+   * - `'mxc-only'`: the sandbox alone decides, so nothing inside it asks. The
+   *   agent isn't told about its limits, to show what happens when it meets them.
    */
   enforcementMode: 'both' | 'mxc-only';
 }
@@ -175,29 +173,6 @@ export const DEFAULT_SANDBOX_POLICY: SandboxPolicy = {
   allowLocalNetwork: false,
   enforcementMode: 'both',
 };
-
-/**
- * Identifier of the enforcement layer that produced a sandbox denial. Surfaced
- * in `SandboxBlockRequest.layer` so the renderer's bubble-up banner can show
- * which guard fired and so logs can be filtered by layer.
- *
- * - `host:readonly-classifier` — read-only shell classifier (host-side, pre-tool)
- * - `host:path-policy` — path-policy hook for view/edit/create/glob/grep (host-side, pre-tool)
- * - `host:web-fetch` — web_fetch host-side denial (pre-tool)
- * - `host:permission` — path-aware permission handler (host-side, runtime read/write request)
- * - `mxc-only:auto-approve` — auto-approval breadcrumb in `mxc-only` mode (no host-side gate; logged for traceability)
- * - `mxc:shell-denial-suspected` — heuristic detection of MXC AppContainer denial in shell output (post-tool)
- */
-export type SandboxLayer =
-  | 'host:readonly-classifier'
-  | 'host:path-policy'
-  | 'host:web-fetch'
-  | 'host:permission'
-  | 'mxc-only:auto-approve'
-  | 'mxc:shell-denial-suspected'   // legacy alias — kept for in-flight messages
-  | 'mxc:shell-denial-high'
-  | 'mxc:shell-denial-medium'
-  | 'mxc:shell-denial-network';
 
 /** Where the Copilot runtime found the GitHub credential it is using. */
 export type CopilotAuthSource =
@@ -548,7 +523,7 @@ export interface IpcCommands {
   'agent:abort': { args: [agentId: string]; result: void };
   'agent:open-cli': { args: [agentId: string]; result: { error?: string } };
   'agent:resolve-sandbox': {
-    args: [agentId: string, requestId: string, decision: 'allow-once' | 'allow-for-session' | 'disable' | 'deny'];
+    args: [agentId: string, requestId: string, decision: SandboxDecision];
     result: { ok: true } | { error: string };
   };
   'agent:quick-launch': {
@@ -708,32 +683,11 @@ export interface IpcEvents {
   'agent:user-input-resolved': { agentId: string; requestId: string; answer: string; wasFreeform: boolean; spaceId?: string; threadId?: string | null };
   'agent:elicitation-requested': { agentId: string; requestId: string; message: string; requestedSchema?: ElicitationSchema; mode?: 'form' | 'url'; url?: string; elicitationSource?: string; spaceId?: string; threadId?: string | null };
   'agent:elicitation-resolved': { agentId: string; requestId: string; action: 'accept' | 'decline' | 'cancel'; content?: Record<string, ElicitationFieldValue>; spaceId?: string; threadId?: string | null };
-  'agent:sandbox-blocked': {
-    agentId: string;
-    requestId: string;
-    source: 'permission' | 'pre-tool' | 'post-tool-shell';
-    kind: 'read' | 'write' | 'shell' | 'mcp' | 'url' | 'web-fetch';
-    toolName?: string;
-    target: string;
-    intention?: string;
-    allowedDecisions?: Array<'allow-once' | 'allow-for-session' | 'disable'>;
-    layer?: SandboxLayer;
-    /** Handle of the persona that launched this agent. Used by the renderer
-     *  to open the persona editor on "Edit sandbox config". */
-    personaHandle?: string;
-    spaceId?: string;
-    threadId?: string | null;
-  };
+  'agent:sandbox-blocked': { agentId: string; requestId: string; spaceId?: string; threadId?: string | null } & SandboxBlock;
   /** Companion to `agent:sandbox-blocked`. Broadcast to ALL renderer windows
    *  on resolution so any window that rendered the block panel can dismiss it
    *  when the user resolved it from another window (e.g. canvas → main app). */
-  'agent:sandbox-resolved': {
-    agentId: string;
-    requestId: string;
-    decision: 'allow-once' | 'allow-for-session' | 'disable' | 'deny';
-    spaceId?: string;
-    threadId?: string | null;
-  };
+  'agent:sandbox-resolved': { agentId: string; requestId: string; decision: SandboxDecision; spaceId?: string; threadId?: string | null };
   'agent:completed': { agentId: string; summary: string };
   'agent:yolo-changed': { agentId: string; enabled: boolean };
   /** `error` says why sharing a new worker was refused, when nobody was waiting for the answer. */

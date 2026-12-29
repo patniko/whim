@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Lock, Settings } from 'lucide-react';
 import type { AgentListItem, AgentPendingInteractions } from '../../shared/ipc-contract';
 import type { WhimAPI } from '../../shared/whim-api';
 import { describePermission } from '../chat/tiles/ApprovalTile';
-import { sandboxDecisions } from '../chat/tiles/SandboxBlockTile';
-import { aggregateSandboxBlocks, planIncidentResolve, type SandboxResolveDecision } from '../lib/sandbox-incidents';
+import { sandboxChoices } from '../chat/tiles/SandboxBlockTile';
 import { isWebRemote } from '../transport-mode';
 import { humanizeToolName } from '../views/list-utils';
 
@@ -112,19 +112,14 @@ export function WorkerTiles({ spaceId, selectedAgentId, onSelectAgent }: WorkerT
   }, [activeIds]);
 
   /** Hides an answered prompt right away. If the answer didn't arrive, loading the prompts again brings it back. */
-  const answer = useCallback((requestIds: string[], reply: () => Promise<unknown>) => {
-    const open = <T extends { requestId: string }>(list: T[]) => list.filter(prompt => !requestIds.includes(prompt.requestId));
+  const answer = useCallback((requestId: string, reply: () => Promise<unknown>) => {
+    const open = <T extends { requestId: string }>(list: T[]) => list.filter(prompt => prompt.requestId !== requestId);
     setPrompts(current => ({ ...current, approvals: open(current.approvals), sandboxBlocks: open(current.sandboxBlocks) }));
     reply().catch(error => {
       console.error('[canvas] Answering a worker failed:', error);
       reload.current.prompts();
     });
   }, []);
-
-  // One decision answers all identical attempts, but only the first may turn the sandbox off: doing it twice retries twice.
-  const resolveIncident = (agentId: string, requestIds: string[], decision: SandboxResolveDecision) =>
-    answer(requestIds, () => Promise.all(planIncidentResolve({ requestIds }, decision)
-      .map(step => whimAPI.resolveSandboxBlock(agentId, step.requestId, step.decision))));
 
   const remove = async (agentId: string) => {
     if (selectedAgentId === agentId) onSelectAgent(agentId);
@@ -178,7 +173,7 @@ export function WorkerTiles({ spaceId, selectedAgentId, onSelectAgent }: WorkerT
                     <div className="worker-tile-actions">
                       {[true, false].map(approved => (
                         <button key={String(approved)} type="button" className={`tile-approve-btn ${approved ? 'approve' : 'deny'}`}
-                          onClick={() => answer([approval.requestId], () => whimAPI.approveAgent(agent.agentId, approval.requestId, approved))}>
+                          onClick={() => answer(approval.requestId, () => whimAPI.approveAgent(agent.agentId, approval.requestId, approved))}>
                           {approved ? 'Approve' : 'Deny'}
                         </button>
                       ))}
@@ -192,47 +187,29 @@ export function WorkerTiles({ spaceId, selectedAgentId, onSelectAgent }: WorkerT
               </button>
             </div>
             {/* Beside the worker rather than inside it, so a few blocked commands don't make its tile huge. */}
-            {aggregateSandboxBlocks(mine(prompts.sandboxBlocks)).map(incident => {
-              const block = incident.sample;
-              const afterTheFact = block.source === 'post-tool-shell';
-              const labels: Record<SandboxResolveDecision, string> = {
-                'allow-once': 'Allow once',
-                'allow-for-session': 'Allow for this worker',
-                'disable': afterTheFact ? 'Turn off sandbox and retry' : 'Turn off sandbox',
-              };
-              return (
-                <div key={incident.key} className="worker-tile-sandbox-incident" role="listitem"
-                  title={[block.intention, block.personaHandle && `Agent: @${block.personaHandle}`, block.layer && `Enforced by: ${block.layer}`].filter(Boolean).join('\n') || undefined}>
-                  <div className="sandbox-incident-cmd-row">
-                    <span className="sandbox-incident-lock" aria-hidden="true">🔒</span>
-                    <pre className="worker-tile-detail">{block.toolName ? `${block.toolName}: ` : ''}{block.target}</pre>
-                    {incident.count > 1 && (
-                      <span className="sandbox-incident-count" title={`Tried ${incident.count} times`}>×{incident.count}</span>
-                    )}
-                  </div>
-                  <div className="sandbox-incident-actions" role="group" aria-label="Sandbox request">
-                    {sandboxDecisions(block.allowedDecisions).map(decision => (
-                      <button key={decision} type="button" className="sandbox-incident-btn"
-                        onClick={() => resolveIncident(agent.agentId, incident.requestIds, decision)}>
-                        {labels[decision]}
-                      </button>
-                    ))}
-                    {afterTheFact && (
-                      <button type="button" className="sandbox-incident-btn"
-                        onClick={() => resolveIncident(agent.agentId, incident.requestIds, 'allow-once')}>
-                        Ignore
-                      </button>
-                    )}
-                    {block.personaHandle && !isWebRemote() && (
-                      <button type="button" className="sandbox-incident-btn" title="Edit sandbox settings" aria-label="Edit sandbox settings"
-                        onClick={() => whimAPI.openPersonaSandboxEditor(block.personaHandle!)}>
-                        ⚙
-                      </button>
-                    )}
-                  </div>
+            {mine(prompts.sandboxBlocks).map(block => (
+              <div key={block.requestId} className="worker-tile-sandbox-incident" role="listitem"
+                title={[block.intention, block.personaHandle && `Agent: @${block.personaHandle}`].filter(Boolean).join('\n') || undefined}>
+                <div className="sandbox-incident-cmd-row">
+                  <Lock className="sandbox-incident-lock" size={12} aria-hidden />
+                  <pre className="worker-tile-detail">{block.target}</pre>
                 </div>
-              );
-            })}
+                <div className="sandbox-incident-actions" role="group" aria-label="Sandbox request">
+                  {sandboxChoices(block).map(({ decision, label }) => (
+                    <button key={decision} type="button" className="sandbox-incident-btn"
+                      onClick={() => answer(block.requestId, () => whimAPI.resolveSandboxBlock(agent.agentId, block.requestId, decision))}>
+                      {label}
+                    </button>
+                  ))}
+                  {block.personaHandle && !isWebRemote() && (
+                    <button type="button" className="sandbox-incident-btn" title="Edit sandbox settings" aria-label="Edit sandbox settings"
+                      onClick={() => whimAPI.openPersonaSandboxEditor(block.personaHandle!)}>
+                      <Settings size={12} aria-hidden />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
           </React.Fragment>
         );
       })}

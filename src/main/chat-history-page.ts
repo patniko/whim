@@ -201,7 +201,6 @@ export function projectChatHistory(db: Database.Database, agentId: string): numb
           type: "sandbox_block",
           requestId: identity,
           agentId,
-          source: "permission",
           kind: request.kind,
           target: permissionDetail(request),
           intention: request.requestSandboxBypassReason ?? request.intention,

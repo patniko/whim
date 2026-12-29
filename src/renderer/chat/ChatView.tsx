@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ChevronDown, Cpu, FileText, Flame, Folder, LoaderCircle, Lock, Smartphone, SquareTerminal, X } from 'lucide-react';
-import type { ChatAttachment, ChatEvent, ChatMessage, ElicitationFieldValue, SessionEventMessage } from '../../shared/chat-types';
+import type {
+  ChatAttachment, ChatEvent, ChatMessage, ElicitationFieldValue, SandboxDecision, SessionEventMessage,
+} from '../../shared/chat-types';
 import type { AgentListAllItem } from '../../shared/ipc-contract';
 import type { WhimAPI } from '../../shared/whim-api';
 import { acknowledgeUserMessage, mergeHistoryWithLocal } from '../../shared/chat-identity';
@@ -365,7 +367,7 @@ function ChatSession({
     requestId: string, action: 'accept' | 'decline' | 'cancel', content?: Record<string, ElicitationFieldValue>,
   ) => answer(requestId, { action, content }, () => whimAPI.respondToElicitation(agentId!, requestId, action, content)),
   [agentId, answer]);
-  const resolveSandbox = useCallback((owner: string, requestId: string, decision: 'allow-once' | 'allow-for-session' | 'disable') =>
+  const resolveSandbox = useCallback((owner: string, requestId: string, decision: SandboxDecision) =>
     answer(requestId, { decision }, () => whimAPI.resolveSandboxBlock(owner, requestId, decision)), [answer]);
   const editSandbox = useCallback((handle: string) => whimAPI.openPersonaSandboxEditor(handle), []);
 
@@ -416,9 +418,7 @@ function ChatSession({
 
   // ── Layout ─────────────────────────────────────────────────
   const inBrowser = isWebRemote();
-  // A failed command that only offers a retry doesn't hold the worker up.
-  const needsAnswer = useMemo(() => messages.some(row => hasPendingInteraction(row) &&
-    !(row.type === 'sandbox_block' && row.source === 'post-tool-shell')), [messages]);
+  const needsAnswer = useMemo(() => messages.some(hasPendingInteraction), [messages]);
   const busy = status === 'starting' || status === 'running' || status === 'waiting-approval' || needsAnswer;
   const activity = useMemo(() => currentActivity(messages), [messages]);
   const folderName = folder.path.split(/[\\/]/).filter(Boolean).pop() ?? folder.path;

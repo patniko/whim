@@ -48,12 +48,12 @@ function sandboxRules(initial: SandboxPolicy): { element: HTMLElement; read(): S
   const internet = check('Let shell commands use the internet', initial.allowOutbound, 'Needed for commands such as git fetch.');
   const local = check('Let shell commands use the local network', initial.allowLocalNetwork, 'This computer (localhost) and other devices on your network.');
   const enforcement = select([
-    { value: 'both', label: 'whim and the system sandbox (recommended)' },
-    { value: 'mxc-only', label: 'System sandbox only (for testing)' },
+    { value: 'both', label: 'Ask me before it runs commands (recommended)' },
+    { value: 'mxc-only', label: "Don't ask" },
   ], initial.enforcementMode);
   const warning = el('div', {
     className: 'persona-form-hint sandbox-warning', role: 'status',
-    textContent: 'For testing only. The system sandbox covers shell commands. Tools that read and change files directly are not restricted at all.',
+    textContent: 'Everything the sandbox allows happens without asking you, including what it does with MCP servers. Going beyond the sandbox still needs your approval.',
   });
   const showWarning = () => warning.classList.toggle('hidden', enforcement.value !== 'mxc-only');
   enforcement.addEventListener('change', showWarning);
@@ -64,7 +64,7 @@ function sandboxRules(initial: SandboxPolicy): { element: HTMLElement; read(): S
       title('Files'), space.row, readwrite.row, readonly.row, denied.row,
       title('Tools'), mcp.row, web.row,
       title('Network'), internet.row, local.row,
-      title('Enforcement'), field('Enforced by', enforcement), warning),
+      title('Approval'), field('Inside the sandbox', enforcement), warning),
     read: () => ({
       scopeToSpaceFolder: space.input.checked,
       extraReadwritePaths: readwrite.read(),

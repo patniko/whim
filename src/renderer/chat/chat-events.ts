@@ -74,8 +74,7 @@ export function applyChatEvent(messages: ChatMessage[], event: ChatEvent, id: st
         elicitationSource: event.elicitationSource, responded: false, timestamp });
     case 'sandbox.blocked':
       return addPrompt({ id, type: 'sandbox_block', requestId: event.requestId, agentId: event.agentId,
-        source: event.source, kind: event.kind, toolName: event.toolName, target: event.target,
-        intention: event.intention, allowedDecisions: event.allowedDecisions, layer: event.layer,
+        kind: event.kind, target: event.target, intention: event.intention, allowedDecisions: event.allowedDecisions,
         personaHandle: event.personaHandle, responded: false, timestamp });
 
     case 'approval.resolved':

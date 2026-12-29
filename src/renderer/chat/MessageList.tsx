@@ -1,6 +1,6 @@
 import React, { memo, useMemo } from 'react';
 import { Check, Info, MessageCircle, Square, TriangleAlert } from 'lucide-react';
-import type { ChatMessage, ElicitationFieldValue, ToolCallMessage } from '../../shared/chat-types';
+import type { ChatMessage, ElicitationFieldValue, SandboxDecision, ToolCallMessage } from '../../shared/chat-types';
 import { SUBAGENT_ROW } from './chat-events';
 import { UserBubble } from './tiles/UserBubble';
 import { AssistantMessage } from './tiles/AssistantMessage';
@@ -21,11 +21,7 @@ interface MessageListProps {
   onApprovalRespond: (requestId: string, approved: boolean) => void;
   onUserInputRespond: (requestId: string, answer: string, wasFreeform: boolean) => void;
   onElicitationRespond: (requestId: string, action: 'accept' | 'decline' | 'cancel', content?: Record<string, ElicitationFieldValue>) => void;
-  onSandboxResolve: (
-    agentId: string,
-    requestId: string,
-    decision: 'allow-once' | 'allow-for-session' | 'disable',
-  ) => void;
+  onSandboxResolve: (agentId: string, requestId: string, decision: SandboxDecision) => void;
   onEditSandboxConfig?: (personaHandle: string) => void;
   parentAgentId?: string;
   onOpenSubagentDetail?: (agentId: string) => void;

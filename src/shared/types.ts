@@ -1,3 +1,4 @@
+import type { SandboxBlock } from './chat-types';
 import type { SkillSchedule, ScheduledInvocation, ScheduledRun } from './skill-schedule';
 
 // ── Auto-update ────────────────────────────────────────────────────────────
@@ -122,19 +123,7 @@ export type PendingCanvasInteraction =
       url?: string;
       elicitationSource?: string;
     }
-  | {
-      kind: 'sandbox_block';
-      agentId: string;
-      requestId: string;
-      source: 'permission' | 'pre-tool' | 'post-tool-shell';
-      blockKind: 'read' | 'write' | 'shell' | 'mcp' | 'url' | 'web-fetch';
-      toolName?: string;
-      target: string;
-      intention?: string;
-      allowedDecisions?: Array<'allow-once' | 'allow-for-session' | 'disable'>;
-      layer?: string;
-      personaHandle?: string;
-    };
+  | { kind: 'sandbox_block'; agentId: string; requestId: string; blockKind: SandboxBlock['kind'] } & Omit<SandboxBlock, 'kind'>;
 
 /**
  * Snapshot of a single comment-thread agent's live state for a canvas, returned

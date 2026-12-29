@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Bold, Italic, Strikethrough, Code, Link, MessageSquarePlus, MessageSquareOff, GitFork, FileOutput, Check, RotateCcw, Trash2, CornerDownLeft } from 'lucide-react';
+import type { SandboxDecision } from '../../../shared/chat-types';
 import type { CanvasAgentInteraction, CanvasThreadAgentStatus, CommentThread } from '../types';
 import type { Rect, FormatMark } from './geometry';
 import { useAnchoredPosition, type FloatingAnchor } from './floating';
@@ -492,11 +493,7 @@ export function CommentPopover({
   onApprovalRespond?: (requestId: string, approved: boolean) => void;
   onUserInputRespond?: (requestId: string, answer: string, wasFreeform: boolean) => void;
   onElicitationRespond?: (requestId: string, action: 'accept' | 'decline' | 'cancel', content?: Record<string, unknown>) => void;
-  onSandboxResolve?: (
-    agentId: string,
-    requestId: string,
-    decision: 'allow-once' | 'allow-for-session' | 'disable',
-  ) => void;
+  onSandboxResolve?: (agentId: string, requestId: string, decision: SandboxDecision) => void;
   onReply: (body: string) => void;
   onResolve: () => void;
   onDelete: () => void;
@@ -597,13 +594,10 @@ export function CommentPopover({
                   key={`${interaction.kind}:${interaction.requestId}`}
                   requestId={interaction.requestId}
                   agentId={interaction.agentId}
-                  source={interaction.source}
                   kind={interaction.blockKind}
-                  toolName={interaction.toolName}
                   target={interaction.target}
                   intention={interaction.intention}
                   allowedDecisions={interaction.allowedDecisions}
-                  layer={interaction.layer}
                   personaHandle={interaction.personaHandle}
                   responded={!!interaction.responded}
                   decision={interaction.decision}

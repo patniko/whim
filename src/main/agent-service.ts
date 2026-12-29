@@ -1,4 +1,5 @@
 import type { AgentAnchor, AgentSession, CanvasAgentStateSnapshot } from '../shared/types';
+import type { ChatMessage, SandboxDecision } from '../shared/chat-types';
 import type { AgentListAllItem, AgentPendingInteractions, IpcCommandResult } from '../shared/ipc-contract';
 import { SubagentTracker } from './subagent-service';
 import { getCopilotClient, onCopilotStarted } from './ai';
@@ -177,7 +178,7 @@ export function respondToElicitation(agentId: string, requestId: string, action:
 export async function resolveSandboxBlock(
   agentId: string,
   requestId: string,
-  decision: 'allow-once' | 'allow-for-session' | 'disable' | 'deny',
+  decision: SandboxDecision,
 ): Promise<{ ok: true } | { error: string }> {
   if (decision === 'disable') return disableSandboxForSession(agentId);
   broker.resolveSandboxBlock(agentId, requestId, decision);
@@ -440,7 +441,7 @@ function savedHistoryCursor(agentId: string, cursor: string | null): string | nu
 }
 
 function savedHistoryWithNotice(agentId: string, page: ChatHistoryPage, replaced = false): ChatHistoryPage {
-  const notice: import('../shared/chat-types').ChatMessage = {
+  const notice: ChatMessage = {
     id: `history-recovery:${agentId}`,
     type: 'session_event',
     eventType: 'info',

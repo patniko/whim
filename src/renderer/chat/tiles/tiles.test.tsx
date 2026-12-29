@@ -114,14 +114,16 @@ it('does not send an answer while an input method is composing', () => {
 });
 
 it('offers to turn the sandbox off on the desktop, but not in a browser, where that is refused', () => {
-  const tile = <SandboxBlockTile requestId="r" agentId="a" source="post-tool-shell" kind="shell" target="make"
-    allowedDecisions={['disable']} responded={false} onResolve={() => {}} />;
+  const onResolve = vi.fn();
+  const tile = <SandboxBlockTile requestId="r" agentId="a" kind="shell" target="make"
+    allowedDecisions={['allow-once', 'disable', 'deny']} responded={false} onResolve={onResolve} />;
   render(tile);
   expect(button('Turn off sandbox')).toBeDefined();
   vi.stubGlobal('__whimTransport', 'web');
   render(React.cloneElement(tile, { requestId: 'r2' }));
   expect(button('Turn off sandbox')).toBeUndefined();
-  expect(button('Ignore')).toBeDefined();
+  act(() => button("Don't allow")!.click());
+  expect(onResolve).toHaveBeenCalledExactlyOnceWith('a', 'r2', 'deny');
 });
 
 it('follows streamed thoughts only while the reader is at their end', () => {

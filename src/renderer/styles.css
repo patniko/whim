@@ -8531,13 +8531,8 @@ body.dark .agent-card-sandbox-block {
   flex: 1;
 }
 
-.agent-card-sandbox-block .sandbox-block-persona,
-.agent-card-sandbox-block .sandbox-block-layer {
+.agent-card-sandbox-block .sandbox-block-persona {
   font-size: var(--fs-caption);
-}
-
-.agent-card-sandbox-block .sandbox-block-layer {
-  font-family: monospace;
 }
 
 .agent-card-sandbox-block .sandbox-block-body {
@@ -8588,8 +8583,7 @@ body.dark .agent-card-sandbox-block .sandbox-block-btn:hover {
 }
 
 /* ── Something the sandbox stopped, beside its worker's tile ─────
- * The command over its buttons, so it never gets wider than a tile.
- * Identical failed commands share one, with a ×N badge. */
+ * The command over its buttons, so it never gets wider than a tile. */
 .worker-tile-sandbox-incident {
   display: flex;
   flex-direction: column;
@@ -8617,37 +8611,14 @@ body.dark .worker-tile-sandbox-incident {
 
 .worker-tile-sandbox-incident .sandbox-incident-cmd-row {
   display: flex;
-  align-items: baseline;
+  align-items: flex-start;
   gap: 4px;
   min-width: 0;
 }
 
 .worker-tile-sandbox-incident .sandbox-incident-lock {
-  font-size: var(--fs-caption);
-  line-height: 1;
+  margin-top: 2px;
   flex-shrink: 0;
-}
-
-.sandbox-incident-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 5px;
-  margin-left: 6px;
-  height: 14px;
-  border-radius: 7px;
-  background: #8a5200;
-  color: #fff;
-  font-size: var(--fs-meta);
-  font-weight: 600;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  flex-shrink: 0;
-  letter-spacing: 0.02em;
-}
-
-body.dark .sandbox-incident-count {
-  background: rgba(243, 200, 122, 0.9);
-  color: #2a1f08;
 }
 
 .worker-tile-sandbox-incident .sandbox-incident-actions {
@@ -8657,6 +8628,8 @@ body.dark .sandbox-incident-count {
 }
 
 .worker-tile-sandbox-incident .sandbox-incident-btn {
+  display: inline-flex;
+  align-items: center;
   background: rgba(0, 0, 0, 0.05);
   border: 1px solid rgba(0, 0, 0, 0.12);
   border-radius: 10px;
@@ -8679,15 +8652,6 @@ body.dark .worker-tile-sandbox-incident .sandbox-incident-btn {
 
 body.dark .worker-tile-sandbox-incident .sandbox-incident-btn:hover {
   background: rgba(255, 255, 255, 0.12);
-}
-
-/* Count badge inside the larger agent-card sandbox-block panel */
-.agent-card-sandbox-block .sandbox-block-title .sandbox-incident-count {
-  height: 16px;
-  font-size: var(--fs-caption);
-  padding: 0 6px;
-  border-radius: 8px;
-  vertical-align: middle;
 }
 
 /* ── Canvas Chat Side Pane ───────────────────────────────── */

@@ -49,7 +49,6 @@ const ACTIONS: Record<string, string> = {
   write: 'change a file',
   read: 'read a file',
   url: 'open a web page',
-  'web-fetch': 'open a web page',
   mcp: 'use a connected tool',
 };
 

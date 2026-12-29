@@ -111,30 +111,29 @@ export interface ElicitationMessage {
   timestamp: string;
 }
 
-/**
- * Sandbox enforcement block surfaced inline in the chat thread.  Mirrors the
- * Workers-tab AgentsList panel so the user can see and resolve a block
- * (allow-once / allow-for-session / disable) without leaving the chat view.
- *
- * The fields match the `agent:sandbox-blocked` event. When a
- * `'sandbox.resolved'` event with the matching `requestId` arrives, the tile
- * flips to its resolved state showing the user's decision.
- */
-export interface SandboxBlockMessage {
+/** What the user can decide about something the sandbox stopped. */
+export type SandboxDecision = 'allow-once' | 'allow-for-session' | 'disable' | 'deny';
+
+/** Something a worker wants to do that its sandbox does not allow. It waits for the user to decide. */
+export interface SandboxBlock {
+  kind: 'read' | 'write' | 'shell' | 'mcp' | 'url';
+  /** Exactly what it is: the file, the full command, the address, or the tool and its arguments. */
+  target: string;
+  intention?: string;
+  /** The answers to choose from. Saved requests that nobody can answer any more have none. */
+  allowedDecisions?: SandboxDecision[];
+  /** The agent whose sandbox this is, to open its settings. */
+  personaHandle?: string;
+}
+
+export interface SandboxBlockMessage extends SandboxBlock {
   id: string;
   type: 'sandbox_block';
   requestId: string;
   agentId: string;
-  source: 'permission' | 'pre-tool' | 'post-tool-shell';
-  kind: 'read' | 'write' | 'shell' | 'mcp' | 'url' | 'web-fetch';
-  toolName?: string;
-  target: string;
-  intention?: string;
-  allowedDecisions?: Array<'allow-once' | 'allow-for-session' | 'disable'>;
-  layer?: string;
-  personaHandle?: string;
   responded: boolean;
-  decision?: 'allow-once' | 'allow-for-session' | 'disable' | 'deny';
+  /** Missing when the request ended without an answer. */
+  decision?: SandboxDecision;
   timestamp: string;
 }
 
@@ -174,24 +173,8 @@ type ChatEventPayload =
   | { type: 'subagent.started'; toolCallId: string; name: string; displayName: string; description: string; agentId?: string }
   | { type: 'subagent.completed'; toolCallId: string; name: string; agentId?: string; cancelled?: boolean; durationMs?: number; model?: string; totalTokens?: number; totalToolCalls?: number }
   | { type: 'subagent.failed'; toolCallId: string; name: string; error: string; agentId?: string }
-  | {
-      type: 'sandbox.blocked';
-      requestId: string;
-      agentId: string;
-      source: 'permission' | 'pre-tool' | 'post-tool-shell';
-      kind: 'read' | 'write' | 'shell' | 'mcp' | 'url' | 'web-fetch';
-      toolName?: string;
-      target: string;
-      intention?: string;
-      allowedDecisions?: Array<'allow-once' | 'allow-for-session' | 'disable'>;
-      layer?: string;
-      personaHandle?: string;
-    }
-  | {
-      type: 'sandbox.resolved';
-      requestId: string;
-      decision: 'allow-once' | 'allow-for-session' | 'disable' | 'deny';
-    }
+  | { type: 'sandbox.blocked'; requestId: string; agentId: string } & SandboxBlock
+  | { type: 'sandbox.resolved'; requestId: string; decision: SandboxDecision }
   | {
       type: 'sandbox.disabled';
       message?: string;

@@ -171,7 +171,7 @@ describe('the sandbox', () => {
       const decision = broker.requestPermission(record, outside('/etc/hosts', { requestSandboxBypassReason: 'It is not in the workspace' }));
       await settle();
       const [block] = broker.listPendingInteractions().sandboxBlocks;
-      expect(block).toMatchObject({ kind: 'write', target: '/etc/hosts', intention: 'It is not in the workspace', allowedDecisions: ['allow-once', 'disable'] });
+      expect(block).toMatchObject({ kind: 'write', target: '/etc/hosts', intention: 'It is not in the workspace', allowedDecisions: ['allow-once', 'disable', 'deny'] });
 
       broker.resolveSandboxBlock(record.agentId, block.requestId, 'deny');
       // With a reason the agent carries on. Without one its turn would end here.

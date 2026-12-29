@@ -229,7 +229,7 @@ describe('ipc-bridge', () => {
   // -- prompts ----------------------------------------------------------------
 
   it('knows what every worker waits for, whether it asked before or after whim opened', async () => {
-    const blocked = { agentId: 'a1', requestId: 'block', source: 'permission' as const, kind: 'write' as const, target: '/etc' };
+    const blocked = { agentId: 'a1', requestId: 'block', kind: 'write' as const, target: '/etc' };
     const m = makeMock({ pending: { sandboxBlocks: [blocked] } });
     installIpcBridge(m.api);
     await refreshVisibleCollections();

@@ -8,6 +8,7 @@ import { useWhim } from './whim';
 const SANDBOX_DECISIONS = [
   ['allow-once', 'Allow once'],
   ['allow-for-session', 'Allow for this worker'],
+  ['deny', "Don't allow"],
 ] as const;
 
 /** Something a worker is waiting for, with every way to answer it. */
@@ -54,13 +55,9 @@ export function PromptCard({ prompt, workerTitle }: { prompt: Prompt; workerTitl
       )}
       {prompt.type === 'sandbox' && (
         <div className="actions">
-          {SANDBOX_DECISIONS.filter(([decision]) => prompt.allowedDecisions?.includes(decision) ?? true).map(([decision, label]) => (
+          {SANDBOX_DECISIONS.filter(([decision]) => prompt.allowedDecisions?.includes(decision)).map(([decision, label]) => (
             <button key={decision} disabled={busy} onClick={answer(() => client.invoke('agent:resolve-sandbox', agentId, requestId, decision))}>{label}</button>
           ))}
-          {/* The command has already failed, so this only tells whim to carry on. */}
-          {prompt.source === 'post-tool-shell' && (
-            <button disabled={busy} onClick={answer(() => client.invoke('agent:resolve-sandbox', agentId, requestId, 'allow-once'))}>Ignore</button>
-          )}
         </div>
       )}
       {error && <p className="error" role="alert">{error}</p>}

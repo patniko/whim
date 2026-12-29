@@ -3216,13 +3216,10 @@ whimAPI.onAgentSandboxBlocked((data) => {
       kind: 'sandbox_block',
       agentId: data.agentId,
       requestId: data.requestId,
-      source: data.source,
       blockKind: data.kind,
-      toolName: data.toolName,
       target: data.target,
       intention: data.intention,
       allowedDecisions: data.allowedDecisions,
-      layer: data.layer,
       personaHandle: data.personaHandle,
     }, data.threadId);
   }

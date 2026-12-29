@@ -205,12 +205,10 @@ describe('prompts', () => {
     await click('Workers');
     server.commands['agent:resolve-sandbox'] = () => ({ ok: true });
     const block = { agentId: 'worker-1', kind: 'shell', target: 'curl example.com' };
-    await announce('agent:sandbox-blocked', { ...block, requestId: 'r1', source: 'permission', allowedDecisions: ['allow-once', 'disable'] });
-    expect(all('.prompt button').map((node) => node.textContent)).toEqual(['Buy milk ›', 'Allow once']);
-    await announce('agent:sandbox-resolved', { requestId: 'r1' });
-    await announce('agent:sandbox-blocked', { ...block, requestId: 'r2', source: 'post-tool-shell', allowedDecisions: [] });
-    await click('Ignore');
-    expect(calls('agent:resolve-sandbox')).toEqual([['worker-1', 'r2', 'allow-once']]);
+    await announce('agent:sandbox-blocked', { ...block, requestId: 'r1', allowedDecisions: ['allow-once', 'disable', 'deny'] });
+    expect(all('.prompt button').map((node) => node.textContent)).toEqual(['Buy milk ›', 'Allow once', "Don't allow"]);
+    await click("Don't allow");
+    expect(calls('agent:resolve-sandbox')).toEqual([['worker-1', 'r1', 'deny']]);
   });
 
   it('take a filled-in form, without what was left empty', async () => {

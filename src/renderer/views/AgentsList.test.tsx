@@ -62,18 +62,19 @@ describe('AgentsList', () => {
     expect(actions.onOpen).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: 'a' }));
   });
 
-  it('settles repeats of one sandbox failure together', () => {
+  it('lets the user decide about each thing the sandbox stopped', () => {
     show(worker());
     act(() => {
       for (const requestId of ['one', 'two']) {
         agentStore.addPrompt({ kind: 'blocked', request: {
-          agentId: 'a', requestId, source: 'post-tool-shell', kind: 'shell', target: 'npm test', allowedDecisions: ['disable'],
+          agentId: 'a', requestId, kind: 'shell', target: 'npm test', allowedDecisions: ['allow-once', 'disable', 'deny'],
         } });
       }
     });
-    expect(host.querySelectorAll('.agent-card-sandbox-block')).toHaveLength(1);
-    act(() => button('Turn off sandbox and retry').click());
-    expect(vi.mocked(actions.onResolveSandboxBlock).mock.calls).toEqual([['a', 'one', 'disable'], ['a', 'two', 'allow-once']]);
+    const [, second] = host.querySelectorAll('.agent-card-sandbox-block');
+    expect([...second.querySelectorAll('button')].map(({ textContent }) => textContent)).toEqual(['Allow once', 'Turn off sandbox', "Don't allow"]);
+    act(() => [...second.querySelectorAll('button')].at(-1)!.click());
+    expect(actions.onResolveSandboxBlock).toHaveBeenCalledExactlyOnceWith('a', 'two', 'deny');
   });
 
   it('runs a card button without opening the chat, and opens it from the title', () => {

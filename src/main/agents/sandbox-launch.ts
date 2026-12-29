@@ -3,13 +3,9 @@ import * as path from 'path';
 import type { CopilotClient, PermissionRequest, SandboxConfig } from '@microsoft/copilot-sdk';
 import { resolveSandboxPolicy, type AgentPersona } from '../config';
 import { permissionDetail } from '../permission-detail';
-import type { IpcEvents, SandboxPolicy } from '../../shared/ipc-contract';
+import type { SandboxBlock } from '../../shared/chat-types';
+import type { SandboxPolicy } from '../../shared/ipc-contract';
 import type { AgentSandbox } from './agent-registry';
-
-type SandboxBlock = Pick<
-  IpcEvents['agent:sandbox-blocked'],
-  'kind' | 'target' | 'intention' | 'allowedDecisions'
->;
 
 /** The sandbox an agent definition asks for. An agent at GitHub needs none: its machine is the sandbox. */
 export function createSandbox(persona: AgentPersona | undefined, runLocation: 'local' | 'cloud'): AgentSandbox | undefined {
@@ -84,13 +80,13 @@ export function sandboxBlock(sandbox: AgentSandbox | undefined, request: Permiss
       intention: request.requestSandboxBypassReason ?? request.intention,
       // Only a path can be added to the sandbox for the rest of the session.
       allowedDecisions: 'sandboxPathGrant' in request && request.sandboxPathGrant
-        ? ['allow-once', 'allow-for-session', 'disable']
-        : ['allow-once', 'disable'],
+        ? ['allow-once', 'allow-for-session', 'disable', 'deny']
+        : ['allow-once', 'disable', 'deny'],
     };
   }
   if (sandbox?.state !== 'on') return null;
   if (request.kind === 'mcp' && !sandbox.policy.allowMcpServers && !sandbox.allowedServers.has(request.serverName)) {
-    return { kind: 'mcp', target, intention: request.toolTitle, allowedDecisions: ['allow-once', 'allow-for-session', 'disable'] };
+    return { kind: 'mcp', target, intention: request.toolTitle, allowedDecisions: ['allow-once', 'allow-for-session', 'disable', 'deny'] };
   }
   return null;
 }

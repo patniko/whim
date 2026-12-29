@@ -1,8 +1,9 @@
 import React from 'react';
 import { Cloud, FileText, Flame, Hourglass, Lock, MessageCircleQuestionMark, Smartphone, Trash2, TriangleAlert } from 'lucide-react';
+import type { SandboxDecision } from '../../shared/chat-types';
 import type { AgentListAllItem } from '../../shared/ipc-contract';
+import { describeSandboxBlock, sandboxChoices } from '../chat/tiles/SandboxBlockTile';
 import { getAPI } from '../ipc-client';
-import { aggregateSandboxBlocks, planIncidentResolve, type SandboxResolveDecision } from '../lib/sandbox-incidents';
 import { documentTarget, owningSpaceId } from '../document-session';
 import { agentStore, type AgentPrompt, type AgentRemoteInfo, type AgentStep } from '../state/agent-store';
 import { loadAgentsSnapshot } from '../state/ipc-bridge';
@@ -17,7 +18,6 @@ import { useStore } from './useStore';
 import { VirtualRows } from './VirtualRows';
 
 type PromptOf<K extends AgentPrompt['kind']> = Extract<AgentPrompt, { kind: K }>['request'];
-type SandboxBlock = PromptOf<'blocked'>;
 
 export interface AgentsListActions {
   onOpen: (agent: AgentListAllItem) => void;
@@ -28,7 +28,7 @@ export interface AgentsListActions {
   onToggleYolo: (agentId: string, enabled: boolean) => void;
   onDisableSandbox: (agentId: string) => void;
   onToggleRemote: (agent: AgentListAllItem, remote: AgentRemoteInfo | undefined) => void;
-  onResolveSandboxBlock: (agentId: string, requestId: string, decision: SandboxResolveDecision) => void;
+  onResolveSandboxBlock: (agentId: string, requestId: string, decision: SandboxDecision) => void;
   /** Open the agent's settings at its sandbox section. */
   onEditSandbox: (personaHandle: string) => void;
 }
@@ -55,7 +55,6 @@ const WorkerCard = React.memo(function WorkerCard({ agent, place, steps, prompts
   const cloud = agent.source === 'cca';
   const hasCanvas = agent.source !== 'cli' && agent.spaceTitle !== null && documentTarget(agent.spaceId) !== null;
   const title = agent.selectedText || agent.summary || 'Worker';
-  const blocks = prompts.flatMap(prompt => prompt.kind === 'blocked' ? prompt.request : []);
 
   return (
     <div
@@ -115,12 +114,9 @@ const WorkerCard = React.memo(function WorkerCard({ agent, place, steps, prompts
           case 'approval': return <ApprovalPanel key={prompt.request.requestId} request={prompt.request} actions={actions} />;
           case 'question': return <QuestionPanel key={prompt.request.requestId} text={prompt.request.question} answer={() => actions.onOpen(agent)} />;
           case 'form': return <QuestionPanel key={prompt.request.requestId} text={prompt.request.message} answer={() => actions.onOpen(agent)} />;
-          default: return null;
+          case 'blocked': return <SandboxBlockPanel key={prompt.request.requestId} block={prompt.request} actions={actions} />;
         }
       })}
-      {aggregateSandboxBlocks(blocks).map(({ key, sample, requestIds }) => (
-        <SandboxBlockPanel key={key} block={sample} requestIds={requestIds} actions={actions} />
-      ))}
     </div>
   );
 });
@@ -165,45 +161,13 @@ function ApprovalPanel({ request, actions }: { request: PromptOf<'approval'>; ac
   );
 }
 
-const BLOCKED_TITLES: Record<SandboxBlock['kind'], string> = {
-  read: 'The sandbox blocked reading a file',
-  write: 'The sandbox blocked changing a file',
-  shell: 'The sandbox blocked a command',
-  mcp: 'The sandbox blocked a tool',
-  url: 'The sandbox blocked a web address',
-  'web-fetch': 'The sandbox blocked a web address',
-};
-
-function SandboxBlockPanel({ block, requestIds, actions }: {
-  block: SandboxBlock;
-  /** Identical attempts share one panel. */
-  requestIds: string[];
-  actions: AgentsListActions;
-}): React.ReactElement {
-  // The command has already run and failed, so there is nothing to allow: the
-  // choices are to run it again without the sandbox, or to leave it.
-  const afterwards = block.source === 'post-tool-shell';
-  const labels = {
-    'allow-once': 'Allow once',
-    'allow-for-session': 'Allow for this worker',
-    disable: afterwards ? 'Turn off sandbox and retry' : 'Turn off sandbox',
-  };
-  const resolve = (decision: SandboxResolveDecision): void => {
-    for (const step of planIncidentResolve({ requestIds }, decision)) {
-      actions.onResolveSandboxBlock(block.agentId, step.requestId, step.decision);
-    }
-  };
+function SandboxBlockPanel({ block, actions }: { block: PromptOf<'blocked'>; actions: AgentsListActions }): React.ReactElement {
   return (
     <div className="agent-card-sandbox-block" onClick={event => event.stopPropagation()}>
       <div className="sandbox-block-header">
         <Lock className="sandbox-block-icon" size={16} aria-hidden />
         <div className="sandbox-block-info">
-          <span className="sandbox-block-title">
-            {afterwards ? 'The sandbox may have blocked this command' : BLOCKED_TITLES[block.kind]}
-            {requestIds.length > 1 ? (
-              <span className="sandbox-incident-count" title={`Tried ${requestIds.length} times`}>×{requestIds.length}</span>
-            ) : null}
-          </span>
+          <span className="sandbox-block-title">{describeSandboxBlock(block)}</span>
           {block.personaHandle ? <span className="sandbox-block-persona">@{block.personaHandle}</span> : null}
         </div>
       </div>
@@ -212,10 +176,10 @@ function SandboxBlockPanel({ block, requestIds, actions }: {
         <div className="sandbox-block-target">{block.target}</div>
       </div>
       <div className="sandbox-block-actions">
-        {(block.allowedDecisions ?? ['allow-once', 'allow-for-session', 'disable']).map(decision => (
-          <button key={decision} type="button" className="sandbox-block-btn" onClick={() => resolve(decision)}>{labels[decision]}</button>
+        {sandboxChoices(block).map(({ decision, label }) => (
+          <button key={decision} type="button" className="sandbox-block-btn"
+            onClick={() => actions.onResolveSandboxBlock(block.agentId, block.requestId, decision)}>{label}</button>
         ))}
-        {afterwards ? <button type="button" className="sandbox-block-btn" onClick={() => resolve('allow-once')}>Ignore</button> : null}
         {block.personaHandle ? (
           <button type="button" className="sandbox-block-btn sandbox-block-btn-edit"
             title={`Change what @${block.personaHandle} may do. This applies to workers you start from now on.`}

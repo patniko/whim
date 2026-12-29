@@ -4,6 +4,7 @@
 // editor implementation underneath (now Milkdown / ProseMirror).
 
 import type { Comment, CommentThread, TextAnchor } from '../../shared/canvas-document';
+import type { SandboxBlock, SandboxDecision } from '../../shared/chat-types';
 
 export type { Comment, CommentThread, TextAnchor };
 
@@ -83,17 +84,10 @@ export type CanvasAgentInteraction =
       kind: 'sandbox_block';
       agentId: string;
       requestId: string;
-      source: 'permission' | 'pre-tool' | 'post-tool-shell';
-      blockKind: 'read' | 'write' | 'shell' | 'mcp' | 'url' | 'web-fetch';
-      toolName?: string;
-      target: string;
-      intention?: string;
-      allowedDecisions?: Array<'allow-once' | 'allow-for-session' | 'disable'>;
-      layer?: string;
-      personaHandle?: string;
+      blockKind: SandboxBlock['kind'];
       responded?: boolean;
-      decision?: 'allow-once' | 'allow-for-session' | 'disable' | 'deny';
-    };
+      decision?: SandboxDecision;
+    } & Omit<SandboxBlock, 'kind'>;
 
 /** Host-provided regex highlight. Not serialized back to markdown. */
 export type CanvasDecoration = {

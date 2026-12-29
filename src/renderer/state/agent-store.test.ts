@@ -38,7 +38,7 @@ describe('agentStore', () => {
       approvals: [{ agentId: 'a', requestId: 'approve', permissionKind: 'shell', detail: 'rm -r build' }],
       userInputs: [{ agentId: 'a', requestId: 'ask', question: 'Which branch?' }],
       elicitations: [{ agentId: 'b', requestId: 'form', message: 'Sign in' }],
-      sandboxBlocks: [{ agentId: 'c', requestId: 'block', source: 'permission', kind: 'write', target: '/etc' }],
+      sandboxBlocks: [{ agentId: 'c', requestId: 'block', kind: 'write', target: '/etc' }],
     };
     agentStore.setPrompts(pending);
     expect(waiting()).toEqual({ a: ['approve', 'ask'], b: ['form'], c: ['block'] });

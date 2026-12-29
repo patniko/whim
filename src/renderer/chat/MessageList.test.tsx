@@ -137,7 +137,7 @@ describe('windowed chat components', () => {
     items[4] = { id: '4', type: 'approval', requestId: 'approve', agentId: 'a',
       permissionKind: 'read', responded: false, timestamp: '' };
     items[5] = { id: '5', type: 'sandbox_block', requestId: 'sandbox', agentId: 'a',
-      source: 'permission', kind: 'read', target: '/synthetic', responded: false, timestamp: '' };
+      kind: 'read', target: '/synthetic', responded: false, timestamp: '' };
     render(items);
     const input = row('3').querySelector('input')!;
     act(() => {
