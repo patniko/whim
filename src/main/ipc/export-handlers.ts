@@ -45,8 +45,8 @@ export function registerExportHandlers(): void {
     'canvas:export-to-destination',
     async (_event, spaceId: string, destinationId: string, format?: ExportFormat) => {
       const dest = getExportDestinationById(destinationId);
-      if (!dest) return { error: 'destination_not_found' };
-      if (!fs.existsSync(dest.path)) return { error: 'destination_missing' };
+      if (!dest) return { error: 'this destination is no longer in Settings.' };
+      if (!fs.existsSync(dest.path)) return { error: `there is no folder at ${dest.path} any more.` };
 
       const result = await buildExport(spaceId, format || dest.defaultFormat, dest.path);
       if ('error' in result) return result;
@@ -64,7 +64,7 @@ export function registerExportHandlers(): void {
     try {
       return { ok: true as const, destinations: setExportDestinations(destinations) };
     } catch (err: any) {
-      return { error: err?.message || 'save_failed' };
+      return { error: err.message };
     }
   });
 
