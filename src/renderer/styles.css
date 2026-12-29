@@ -2456,42 +2456,7 @@ body.platform-darwin .settings-sidebar {
   font-weight: 600;
 }
 
-/* ── Activity list: one card per day, rows inside ───────
-   Each day is a single surface rather than a stack of floating cards, so a
-   busy day reads as one block instead of a dozen competing tiles. */
-.activity-day {
-  background: var(--card-bg);
-  border: var(--card-border);
-  border-radius: var(--card-radius);
-  backdrop-filter: var(--card-backdrop);
-  box-shadow: var(--card-shadow);
-  overflow: hidden;
-  /* The list is a flex column, and `overflow: hidden` switches off the
-     automatic minimum size that would otherwise stop a flex item shrinking
-     past its content — without this the day cards collapse into each other. */
-  flex-shrink: 0;
-}
-
-.activity-day-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 12px;
-  font-size: var(--fs-caption);
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: var(--text-faint);
-  background: rgba(0, 0, 0, 0.02);
-  border-bottom: 1px solid rgba(0, 0, 0, 0.05);
-}
-
-.activity-day-count {
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0;
-  color: var(--text-faint);
-}
+/* ── Activity list ───────────────────────────────────── */
 
 /* Columns: status · title (flexes) · tags · time · restore.
    Fixed trailing columns are what make the rows scan as a table. */
@@ -2507,19 +2472,6 @@ body.platform-darwin .settings-sidebar {
 
 .activity-row + .activity-row {
   border-top: 1px solid rgba(0, 0, 0, 0.04);
-}
-
-.activity-row[role="button"] {
-  cursor: pointer;
-}
-
-.activity-row[role="button"]:hover {
-  background: var(--card-hover-bg);
-}
-
-.activity-row:focus-visible {
-  outline: 2px solid rgba(124, 102, 220, 0.55);
-  outline-offset: -2px;
 }
 
 .activity-row--completed { border-left-color: #34c759; }
@@ -2645,20 +2597,6 @@ body.platform-darwin .settings-sidebar {
   display: none;
 }
 
-#description-input.recording {
-  border-color: rgba(239, 68, 68, 0.5);
-  background: rgba(239, 68, 68, 0.03);
-  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.08);
-  animation: recordingPulse 1.5s ease infinite;
-}
-
-#description-input.transcribing {
-  border-color: rgba(124, 102, 220, 0.4);
-  background: rgba(124, 102, 220, 0.03);
-  box-shadow: 0 0 0 3px rgba(124, 102, 220, 0.08);
-  animation: recordingPulse 1s ease infinite;
-}
-
 #description-input.search-mode {
   border-color: rgba(245, 158, 11, 0.5);
   background: rgba(245, 158, 11, 0.04);
@@ -2728,25 +2666,6 @@ body.dark .waveform-canvas {
   border-color: rgba(239, 68, 68, 0.5);
 }
 
-.status-bar {
-  font-size: var(--fs-caption);
-  padding: 6px 10px;
-  border-radius: 2px;
-  background: rgba(124, 102, 220, 0.08);
-  color: var(--color-accent-text);
-  text-align: center;
-  transition: opacity 0.2s ease;
-}
-
-.status-bar.error {
-  background: rgba(239, 68, 68, 0.06);
-  color: var(--color-danger-text);
-}
-
-.status-bar.hidden {
-  display: none;
-}
-
 /* ── Git sync bar (bottom indicator) ──────────────────── */
 
 .git-sync-bar {
@@ -2788,10 +2707,6 @@ body.dark .waveform-canvas {
 
 .update-banner-root:not(.hidden) + .git-sync-content {
   flex: 0 1 auto;
-}
-
-.git-sync-bar--git-unavailable .git-sync-content {
-  display: none;
 }
 
 .git-sync-branch {
@@ -3134,10 +3049,6 @@ body.dark .workers-badge {
   animation: slideIn 0.2s ease;
 }
 
-.focus-banner.hidden {
-  display: none;
-}
-
 .focus-label {
   font-size: var(--fs-meta);
   font-weight: 700;
@@ -3209,12 +3120,6 @@ body.dark .workers-badge {
   opacity: 1;
 }
 
-/* Highlight focused space in list */
-.space-item.focused {
-  border-color: rgba(66, 133, 244, 0.2);
-  background: rgba(66, 133, 244, 0.04);
-}
-
 #space-list.hidden {
   display: none;
 }
@@ -3254,11 +3159,6 @@ body.dark .workers-badge {
 .space-item:hover {
   background: var(--card-hover-bg);
   box-shadow: var(--card-hover-shadow);
-}
-
-.space-item.kb-selected {
-  background: rgba(225, 235, 250, 0.9);
-  box-shadow: 0 0 0 2px rgba(66, 133, 244, 0.3);
 }
 
 .space-item.done .space-desc {
@@ -4194,35 +4094,6 @@ body.platform-darwin .kbd-mod::after { content: '⌘'; }
   animation: metaAppear 0.3s ease;
 }
 
-.recall-hint.hidden {
-  display: none;
-}
-
-/* ── Recurrence status bar ────────────────────────────── */
-
-.status-bar.recurrence {
-  background: rgba(124, 102, 220, 0.08);
-  color: var(--color-accent-text);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-}
-
-.dismiss-recurrence {
-  background: none;
-  border: none;
-  color: var(--text-faint);
-  cursor: pointer;
-  font-size: var(--fs-label);
-  padding: 0 2px;
-  transition: color 0.15s ease;
-}
-
-.dismiss-recurrence:hover {
-  color: var(--color-danger-text);
-}
-
 /* ── Overdue space item tint ─────────────────────────── */
 
 .space-item:has(.due-badge.overdue):not(.done) {
@@ -4268,14 +4139,6 @@ body.platform-darwin .kbd-mod::after { content: '⌘'; }
   padding: 2px 4px;
   margin: -2px -4px;
   border: 1px solid transparent;
-}
-
-.canvas-view header h1.editing {
-  cursor: text;
-  background: transparent;
-  border-color: rgba(124, 102, 220, 0.4);
-  outline: none;
-  text-overflow: clip;
 }
 
 .canvas-view header h1.hidden {
@@ -4328,30 +4191,6 @@ body.platform-darwin .kbd-mod::after { content: '⌘'; }
 body.dark .canvas-title-folder:hover {
   color: rgba(255, 255, 255, 0.85);
   background: rgba(255, 255, 255, 0.08);
-}
-
-.canvas-title-ai {
-  flex-shrink: 0;
-  background: none;
-  border: none;
-  padding: 2px 4px;
-  font-size: var(--fs-body);
-  cursor: pointer;
-  opacity: 0.7;
-  transition: opacity 0.15s ease;
-}
-
-.canvas-title-ai:hover {
-  opacity: 1;
-}
-
-.canvas-title-ai:disabled {
-  opacity: 0.3;
-  cursor: default;
-}
-
-.canvas-title-ai.hidden {
-  display: none;
 }
 
 .canvas-schedule-indicator {
@@ -5846,7 +5685,6 @@ body.dark .canvas-voice-waveform-bar:hover {
   z-index: 9;
 }
 
-
 /* ── Canvas History Panel ────────────────────────────── */
 
 .canvas-history-panel {
@@ -6159,11 +5997,6 @@ body.dark .canvas-voice-waveform-bar:hover {
 .agent-card:hover {
   background: var(--card-hover-bg);
   box-shadow: var(--card-hover-shadow);
-}
-
-.agent-card.kb-selected {
-  background: rgba(225, 235, 250, 0.9);
-  box-shadow: 0 0 0 2px rgba(66, 133, 244, 0.3);
 }
 
 .agent-card-header {
@@ -6644,9 +6477,6 @@ body.dark #main-view > header { border-top-color: rgba(255, 255, 255, 0.06); }
 body.dark header h1 { color: #ffffff; }
 body.dark .header-icon-btn:hover { color: rgba(255, 255, 255, 0.9); background: rgba(255, 255, 255, 0.06); }
 
-body.dark .status-bar { background: rgba(124, 102, 220, 0.1); }
-body.dark .status-bar.error { background: rgba(239, 68, 68, 0.1); }
-
 body.dark .git-sync-bar { border-top-color: rgba(255, 255, 255, 0.06); }
 body.dark .git-sync-btn { background: rgba(124, 102, 220, 0.15); }
 body.dark .git-sync-btn:hover { background: rgba(124, 102, 220, 0.25); }
@@ -6658,10 +6488,8 @@ body.dark .git-sync-bar.blink { animation-name: git-sync-blink-dark; }
 
 body.dark .space-item { background: var(--card-bg); border-color: rgba(255, 255, 255, 0.06); box-shadow: var(--card-shadow); }
 body.dark .space-item:hover { background: var(--card-hover-bg); box-shadow: var(--card-hover-shadow); }
-body.dark .space-item.kb-selected { background: rgba(66, 133, 244, 0.1); box-shadow: 0 0 0 2px rgba(66, 133, 244, 0.3); }
 body.dark .agent-card { background: var(--card-bg); border-color: rgba(255, 255, 255, 0.06); box-shadow: var(--card-shadow); }
 body.dark .agent-card:hover { background: var(--card-hover-bg); box-shadow: var(--card-hover-shadow); }
-body.dark .agent-card.kb-selected { background: rgba(66, 133, 244, 0.1); box-shadow: 0 0 0 2px rgba(66, 133, 244, 0.3); }
 body.dark .agent-card-name { color: rgba(255, 255, 255, 0.65); }
 body.dark .agent-card-title { color: #e0e0e0; }
 body.dark .agent-card-snippet { color: var(--text-faint); }
@@ -6695,7 +6523,6 @@ body.dark .remote-overlay-disable:hover { background: rgba(239, 68, 68, 0.1); }
 
 body.dark .empty-state { color: var(--text-muted); }
 body.dark .recall-hint { color: rgba(255, 255, 255, 0.6); background: rgba(124, 102, 220, 0.08); }
-body.dark .status-bar.recurrence { background: rgba(124, 102, 220, 0.15); }
 
 body.dark #space-list { scrollbar-color: rgba(255, 255, 255, 0.1) transparent; }
 
@@ -6704,10 +6531,8 @@ body.dark .agent-summary { background: var(--card-inner-bg); }
 body.dark .agent-summary-body { color: #e0e0e0; }
 
 /* Dark past cards */
-body.dark .activity-day { background: var(--card-bg); border-color: rgba(255, 255, 255, 0.06); box-shadow: var(--card-shadow); }
-body.dark .activity-day-header { background: rgba(255, 255, 255, 0.03); border-bottom-color: rgba(255, 255, 255, 0.06); }
+
 body.dark .activity-row + .activity-row { border-top-color: rgba(255, 255, 255, 0.05); }
-body.dark .activity-row[role="button"]:hover { background: var(--card-hover-bg); }
 body.dark .activity-row--completed { border-left-color: #30d158; }
 body.dark .activity-row--session { border-left-color: #a594e8; }
 body.dark .activity-row--recurring { border-left-color: #ff9f0a; }
@@ -6740,7 +6565,6 @@ body.dark .focus-desc { color: #e0e0e0; }
 body.dark .focus-meta { color: var(--text-faint); }
 body.dark .focus-action:hover { background: rgba(255, 255, 255, 0.06); color: rgba(255, 255, 255, 0.9); }
 body.dark .space-focus:hover { background: rgba(124, 102, 220, 0.12); }
-body.dark .space-item.focused { border-color: rgba(66, 133, 244, 0.25); background: rgba(66, 133, 244, 0.06); }
 
 /* Dark textarea */
 body.dark #description-input {
@@ -6764,7 +6588,7 @@ body.dark .mention-item { color: #e0e0e0; }
 body.dark .mention-item:hover, body.dark .mention-item.selected { background: rgba(124, 102, 220, 0.18); }
 
 /* Dark canvas */
-body.dark .canvas-view header h1.editing { border-color: rgba(165, 148, 232, 0.4); }
+
 body.dark .canvas-save-btn { background: rgba(124, 102, 220, 0.2); }
 body.dark .canvas-save-btn:hover { background: rgba(124, 102, 220, 0.3); }
 body.dark .markdown-canvas-container.drag-over { box-shadow: inset 0 0 0 2px rgba(124, 102, 220, 0.4); }
