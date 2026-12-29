@@ -90,6 +90,8 @@ export interface MilkdownEditorProps {
   mentionHandles?: readonly string[];
   /** Resolve workspace-relative image srcs into displayable URLs. */
   resolveImageSrc?: ImageSrcResolver;
+  /** Files were dropped on the text. */
+  onDropFiles?: (files: File[], point: { x: number; y: number }) => void;
   /** Keys go here first. Return true for the ones that were used. */
   onKeyDown?: (event: KeyboardEvent) => boolean;
   /** The pointer is over a comment's text, where the user wants that to open it. */
@@ -316,6 +318,12 @@ const MilkdownInner = forwardRef<MilkdownEditorHandle, MilkdownEditorProps>(
                 return true;
               }
               return pasteLink(view, event);
+            },
+            handleDrop: (view, event) => {
+              // Dragging a picture to another place in the text can bring its file along.
+              const files = view.dragging ? [] : Array.from(event.dataTransfer?.files ?? []);
+              if (files.length) host.current.onDropFiles?.(files, { x: event.clientX, y: event.clientY });
+              return files.length > 0;
             },
             handleKeyDown: (view, event) => runIsolated('keydown', () => onKeyDown(view, event)) ?? false,
             handleDOMEvents: {

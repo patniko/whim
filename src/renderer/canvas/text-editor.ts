@@ -42,7 +42,7 @@ export function linkTarget(address: string): string {
 }
 
 export function markdownLink(label: string, address: string): string {
-  return `[${escapeMarkdown(label.replace(/\s+/g, ' '))}]${linkTarget(address)}`;
+  return `[${escapeMarkdown(label.replace(/[\r\n]+/g, ' '))}]${linkTarget(address)}`;
 }
 
 /** Undo percent-encoding, where an address has any. */

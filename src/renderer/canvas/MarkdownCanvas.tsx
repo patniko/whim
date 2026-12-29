@@ -285,7 +285,7 @@ export const MarkdownCanvas = forwardRef<MarkdownCanvasHandle, MarkdownCanvasPro
       };
       const onDrop = (event: DragEvent) => {
         setIsDragging(false);
-        // The editor has already taken a picture that was dragged from a web page.
+        // The editor takes what is dropped on its text.
         if (event.defaultPrevented || !hasFiles(event)) return;
         event.preventDefault();
         const files = Array.from(event.dataTransfer!.files);
@@ -584,6 +584,7 @@ export const MarkdownCanvas = forwardRef<MarkdownCanvasHandle, MarkdownCanvasPro
                 commentTrigger={commentTrigger}
                 mentionHandles={mentionHandles}
                 resolveImageSrc={resolveImageSrc}
+                onDropFiles={(files, point) => track(addFiles(files, point))}
                 onKeyDown={handleEditorKey}
                 onCommentHover={showComment}
                 onCommentActivate={id => { if (!id || id !== dismissedCommentRef.current) showComment(id); }}
