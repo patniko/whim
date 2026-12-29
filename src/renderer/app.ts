@@ -5100,6 +5100,7 @@ whimAPI.onAgentApprovalNeeded((data: any) => {
       permissionKind: data.permissionKind || 'permission',
       intention: data.intention,
       path: data.path,
+      detail: data.detail,
     }, data.threadId);
   }
 

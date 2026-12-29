@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { splitComments, joinComments, extractMentions } from './comments';
+import { joinComments, splitComments } from '../../../shared/canvas-document';
+import { extractMentions } from './comments';
 import type { CommentThread } from '../types';
 
 const thread: CommentThread = {

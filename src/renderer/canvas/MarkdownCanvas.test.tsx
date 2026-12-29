@@ -285,6 +285,22 @@ describe('comments', () => {
   });
 });
 
+describe('an agent working on a comment', () => {
+  it('is approved in the comment, which shows exactly what it will do', async () => {
+    const approveAgent = vi.fn(async () => {});
+    const command = 'rm -rf build && npm run build -- --mode production';
+    await open(joinComments('The quick fox', [{ id: 'a', quote: 'quick', anchor: {}, comments: [{ body: '@coder', updatedAt: '' }] }]), {
+      api: { approveAgent },
+      agentThreadStatuses: [{ threadId: 'a', agentId: 'agent-1', status: 'waiting', label: 'Agent waiting for you' }],
+      agentInteractions: [{ kind: 'approval', agentId: 'agent-1', requestId: 'r1', permissionKind: 'shell', intention: 'Build', detail: command }],
+    });
+    await caretAfter('qui');
+    expect(find('.md-comment-popover').textContent).toContain(command);
+    await click(button('Approve'));
+    expect(approveAgent).toHaveBeenCalledExactlyOnceWith('agent-1', 'r1', true);
+  });
+});
+
 describe('mentions in the text', () => {
   it('start an agent once, on Enter at the end of the line, with the request', async () => {
     const onInlineMention = vi.fn();

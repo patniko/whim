@@ -1,5 +1,3 @@
-export { joinComments, splitComments } from '../../../shared/canvas-document';
-
 /** Extract @handles from a comment body that match the known mention roster. */
 export function extractMentions(body: string, knownHandles: readonly string[]): string[] {
   if (!body) return [];

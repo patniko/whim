@@ -51,6 +51,8 @@ export type CanvasAgentInteraction =
       permissionKind: string;
       intention?: string;
       path?: string;
+      /** Exactly what will happen, such as the full command. */
+      detail?: string;
       responded?: boolean;
       approved?: boolean;
     }

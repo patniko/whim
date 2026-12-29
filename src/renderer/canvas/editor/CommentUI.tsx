@@ -555,6 +555,7 @@ export function CommentPopover({
                     permissionKind={interaction.permissionKind}
                     intention={interaction.intention}
                     path={interaction.path}
+                    detail={interaction.detail}
                     responded={!!interaction.responded}
                     approved={interaction.approved}
                     onRespond={(requestId, approved) => onApprovalRespond?.(requestId, approved)}
