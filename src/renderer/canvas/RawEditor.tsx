@@ -1,19 +1,9 @@
 import React, { forwardRef, useImperativeHandle, useRef } from 'react';
+import { followPosition } from '../../shared/text-position';
 import { linkTarget, markdownLink, nextPlace, type TextEditorHandle } from './text-editor';
 
 // A textarea only knows `\n`, so the line endings of the file are put back on reading.
 const toLines = (text: string) => text.replace(/\r\n?/g, '\n');
-
-/** Where `offset` in `before` is in `after`, going by the text around the part that changed. */
-function follow(before: string, after: string, offset: number): number {
-  const shorter = Math.min(before.length, after.length);
-  let start = 0;
-  while (start < shorter && before[start] === after[start]) start++;
-  if (offset <= start) return offset;
-  let kept = 0;
-  while (kept < shorter - start && before[before.length - 1 - kept] === after[after.length - 1 - kept]) kept++;
-  return Math.max(offset, before.length - kept) - before.length + after.length;
-}
 
 /** The whole file as text, properties and comments included. */
 export const RawEditor = forwardRef<TextEditorHandle, {
@@ -32,7 +22,7 @@ export const RawEditor = forwardRef<TextEditorHandle, {
   const caretPlacedRef = useRef(false);
 
   const noteText = (text: string) => {
-    for (const place of placesRef.current.values()) place.offset = follow(textRef.current, text, place.offset);
+    for (const place of placesRef.current.values()) place.offset = followPosition(textRef.current, text, place.offset);
     textRef.current = text;
   };
   const edited = () => {
@@ -69,7 +59,7 @@ export const RawEditor = forwardRef<TextEditorHandle, {
       if (place === undefined) return;
       if (held) held.offset = start + text.trimEnd().length;
       const { value: result } = area();
-      area().setSelectionRange(follow(value, result, selectionStart), follow(value, result, selectionEnd));
+      area().setSelectionRange(followPosition(value, result, selectionStart), followPosition(value, result, selectionEnd));
       if (focused instanceof HTMLElement && focused !== area()) focused.focus();
     };
 
@@ -80,7 +70,7 @@ export const RawEditor = forwardRef<TextEditorHandle, {
         lineEndRef.current = markdown.includes('\r\n') ? '\r\n' : '\n';
         const { selectionStart, selectionEnd, scrollTop, value } = area();
         area().value = text;
-        area().setSelectionRange(follow(value, text, selectionStart), follow(value, text, selectionEnd));
+        area().setSelectionRange(followPosition(value, text, selectionStart), followPosition(value, text, selectionEnd));
         area().scrollTop = scrollTop;
         noteText(text);
       },

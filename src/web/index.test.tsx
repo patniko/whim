@@ -317,14 +317,14 @@ describe('canvas', () => {
     let stored = '# Milk';
     server.commands['canvas:read'] = () => ({ content: stored });
     server.commands['canvas:write'] = (_id, content) => { stored = content; return { success: true }; };
-    server.commands['canvas:history'] = () => ({ commits: [{ sha: 'abc', message: 'First draft', date: '2026-01-01T00:00:00Z' }] });
+    server.commands['canvas:history'] = () => ({ commits: [{ sha: 'abc', message: 'First draft', date: '2026-01-01T12:00:00Z' }] });
     server.commands['canvas:preview-version'] = () => ({ content: 'The first draft' });
     server.commands['canvas:restore'] = () => { stored = 'The first draft'; return { success: true }; };
     await openCanvas();
     await click('Edit');
     await type('.canvas textarea', '# Milk, latest');
     await click('Version history');
-    await click('First draft');
+    await click('Jan 1');
     await settle();
     await click('Restore');
     await settle();
@@ -333,6 +333,17 @@ describe('canvas', () => {
     expect(text().value).toBe('The first draft');
     await click('Done');
     expect(stored).toBe('The first draft');
+  });
+
+  it('leaves the caret where someone is typing while others edit around it', async () => {
+    server.commands['canvas:read'] = () => ({ content: 'Eggs\n\nMilk\n\nBread' });
+    await openCanvas();
+    await click('Edit');
+    text().focus();
+    text().setSelectionRange(8, 8);
+    await announce('canvas:content-updated', { spaceId: 'space-1', content: 'Eggs, six\n\nMilk\n\nBread, rye' });
+    await settle();
+    expect(text().value.slice(0, text().selectionStart)).toBe('Eggs, six\n\nMi');
   });
 
   it('starts a worker on the selected text, after saving', async () => {

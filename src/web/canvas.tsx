@@ -1,7 +1,9 @@
-import React, { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import type { CanvasCommit } from '../shared/ipc-contract';
 import type { AgentPage } from '../shared/paging';
 import { splitCanvasDocument } from '../shared/canvas-document';
+import { followPosition } from '../shared/text-position';
+import { versionDate, versionNote } from '../shared/version-label';
 import { useBackButton } from './lib/back';
 import { pageId, parseDocumentId } from './lib/document-id';
 import { explain, explainResult } from './lib/explain';
@@ -122,6 +124,17 @@ export function CanvasScreen({ documentId, title, onClose }: { documentId: strin
   const textBox = useRef<HTMLTextAreaElement>(null);
   const stay = useBackButton(() => void leave());
 
+  // A change from elsewhere replaces the text, which puts the caret at the end of it.
+  const box = textBox.current;
+  const typing = box && doc && box === document.activeElement && box.value !== doc.body
+    ? { before: box.value, start: box.selectionStart, end: box.selectionEnd, scrollTop: box.scrollTop } : null;
+  useLayoutEffect(() => {
+    if (!typing || !box) return;
+    const { before, start, end, scrollTop } = typing;
+    box.setSelectionRange(followPosition(before, box.value, start), followPosition(before, box.value, end));
+    box.scrollTop = scrollTop;
+  });
+
   useEffect(() => {
     if (!spaceId) return;
     client.invoke('space:get', spaceId).then((space) => setSpaceTitle(space?.description ?? ''))
@@ -168,7 +181,7 @@ export function CanvasScreen({ documentId, title, onClose }: { documentId: strin
     setLocked(true);
     // whim keeps the current text as a version of its own, so it needs all of it.
     if (!(await save())) notify('Your changes have to be saved before you can restore a version.');
-    else if (await attempt('Could not restore this version.', () => client.invoke('canvas:restore', spaceId!, version!.sha))) {
+    else if (await attempt('Could not restore this version.', () => client.invoke('canvas:restore', documentId, version!.sha))) {
       await retry();
       setVersion(null);
     }
@@ -206,19 +219,19 @@ export function CanvasScreen({ documentId, title, onClose }: { documentId: strin
           <nav className="tabs" aria-label="About this canvas">
             {tab('workers', 'Workers', waiting)}
             {tab('pages', 'Pages')}
-            {!page && tab('versions', 'Version history')}
+            {tab('versions', 'Version history')}
           </nav>
           {panel && (
             <div className="scroll">
               {panel === 'workers' && <CanvasWorkers spaceId={spaceId} documentId={documentId} start={startWorker} />}
               {panel === 'pages' && <CanvasPages spaceId={spaceId} page={page} />}
-              {panel === 'versions' && <CanvasVersions spaceId={spaceId} onOpen={setVersion} />}
+              {panel === 'versions' && <CanvasVersions documentId={documentId} onOpen={setVersion} />}
             </div>
           )}
         </div>
       )}
 
-      {version && spaceId && <VersionScreen spaceId={spaceId} version={version} busy={locked} onClose={() => setVersion(null)} onRestore={restore} />}
+      {version && <VersionScreen documentId={documentId} version={version} busy={locked} onClose={() => setVersion(null)} onRestore={restore} />}
       {leaving && (
         <dialog className="card stack" ref={showModal} onCancel={keepEditing}>
           <p>{saving || !problem ? 'Saving your changes…' : problem}</p>
@@ -311,34 +324,39 @@ function CanvasPages({ spaceId, page: current }: { spaceId: string; page?: strin
   );
 }
 
-function CanvasVersions({ spaceId, onOpen }: { spaceId: string; onOpen: (version: CanvasCommit) => void }) {
+function CanvasVersions({ documentId, onOpen }: { documentId: string; onOpen: (version: CanvasCommit) => void }) {
   const { client, resyncs } = useWhim();
   const [versions, setVersions] = useState<CanvasCommit[]>();
+  const [unavailable, setUnavailable] = useState(false);
   const [failed, setFailed] = useState(false);
 
   const load = useCallback(async () => {
     setFailed(false);
     try {
-      const result = await client.invoke('canvas:history', spaceId);
+      const result = await client.invoke('canvas:history', documentId);
       if (result.error) throw new Error(result.error);
       setVersions(result.commits);
+      setUnavailable(!!result.unavailable);
     } catch (error) {
       console.warn('[web] Version history could not be loaded:', error);
       setFailed(true);
     }
-  }, [client, spaceId]);
+  }, [client, documentId]);
   useEffect(() => { void load(); }, [load, resyncs]);
   useWhimEvents(({ channel }) => { if (channel === 'workspace:committed') void load(); });
 
   if (failed) return <LoadError message="Could not load the version history." retry={() => void load()} />;
   if (!versions) return <p className="empty">Loading…</p>;
-  if (versions.length === 0) return <Empty title="No versions yet" detail="whim keeps one each time this canvas changes." />;
+  if (versions.length === 0) {
+    return unavailable ? <Empty title="No version history" detail="You can turn it on in the whim app: open a canvas there and choose Version history from its menu." />
+      : <Empty title="No versions yet" detail="whim keeps one each time you finish editing." />;
+  }
   return (
     <div className="stack">
       {versions.map((version) => (
         <button key={version.sha} className="card plain" onClick={() => onOpen(version)}>
-          <span className="title">{version.message}</span>
-          <span className="meta"><span>{timeAgo(version.date)}</span></span>
+          <span className="title">{versionDate(version)}</span>
+          <span className="meta"><span>{timeAgo(version.date)}</span> {versionNote(version) && <span>{versionNote(version)}</span>}</span>
         </button>
       ))}
     </div>
@@ -346,8 +364,8 @@ function CanvasVersions({ spaceId, onOpen }: { spaceId: string; onOpen: (version
 }
 
 /** An earlier version, for reading only. */
-function VersionScreen({ spaceId, version, busy, onClose, onRestore }: {
-  spaceId: string;
+function VersionScreen({ documentId, version, busy, onClose, onRestore }: {
+  documentId: string;
   version: CanvasCommit;
   busy: boolean;
   onClose: () => void;
@@ -361,24 +379,24 @@ function VersionScreen({ spaceId, version, busy, onClose, onRestore }: {
   const load = useCallback(async () => {
     setProblem('');
     try {
-      const result = await client.invoke('canvas:preview-version', spaceId, version.sha);
+      const result = await client.invoke('canvas:preview-version', documentId, version.sha);
       if (result.error) setProblem(explainResult(result.error, 'Could not load this version.'));
       else setContent(splitCanvasDocument(result.content).body);
     } catch (error) {
       setProblem(explain(error, 'Could not load this version.'));
     }
-  }, [client, spaceId, version]);
+  }, [client, documentId, version]);
   useEffect(() => { void load(); }, [load]);
 
   return (
     <div className="screen">
-      <ScreenHeader title={version.message} subtitle={timeAgo(version.date)} onBack={onClose}>
+      <ScreenHeader title={versionDate(version)} subtitle={versionNote(version) || timeAgo(version.date)} onBack={onClose}>
         {content !== undefined && <button className="primary" disabled={busy} onClick={() => void onRestore()}>Restore</button>}
       </ScreenHeader>
       <div className="scroll canvas">
         {problem ? <LoadError message={problem} retry={() => void load()} />
           : content === undefined ? <p className="empty">Loading…</p>
-            : content.trim() ? <RichText text={content} documentId={spaceId} /> : <Empty title="This version is empty" />}
+            : content.trim() ? <RichText text={content} documentId={documentId} /> : <Empty title="This version is empty" />}
       </div>
     </div>
   );

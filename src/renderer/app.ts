@@ -18,6 +18,7 @@ import type {
 import type {
   CanvasAgentStateSnapshot, CanvasTarget, ExportFormat, Skill, SkillInvocationInput,
 } from '../shared/types';
+import { versionDate, versionNote } from '../shared/version-label';
 import type { WhimAPI } from '../shared/whim-api';
 import { createSchedulePicker, formatScheduleDate, formatScheduleLabel } from './scheduled-skills';
 import { mountGitHubAccount } from './github-account';
@@ -2406,17 +2407,6 @@ function closeHistoryPanel(): void {
   if (canvasHistoryPanel.contains(document.activeElement)) element('canvas-menu-btn').focus();
   canvasHistoryPanel.classList.add('hidden');
   leavePreview();
-}
-
-function versionDate({ date }: CanvasCommit): string {
-  return new Date(date).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-}
-
-/** What there is to say about a version besides its time. whim's own commit messages are for Git. */
-function versionNote({ message }: CanvasCommit): string {
-  if (message.startsWith('space: restore')) return 'restored from an earlier version';
-  if (message.startsWith('space: merge')) return 'combined with another computer';
-  return message.startsWith('space: ') ? '' : message;
 }
 
 function createHistoryItem(commit: CanvasCommit): HTMLElement {
