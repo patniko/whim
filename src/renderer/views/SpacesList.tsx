@@ -277,7 +277,7 @@ export function SpacesList({ actions }: { actions: SpacesListActions }): React.R
         <EmptyState
           icon="🎯"
           title="No spaces yet"
-          text="Type or say your first idea above. whim tidies it up for you."
+          text="Type or say your first idea above. whim notes when it’s due and gives it a page of its own."
           cta={{ label: 'Capture a space', onClick: focusCaptureInput }}
         />
       )}

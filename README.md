@@ -14,8 +14,8 @@
 
 </div>
 
-Press a shortcut, type or say what needs to get done, and go back to what you were doing. whim tidies it up, gives it a
-page of its own, and can put a GitHub Copilot agent to work on it.
+Press a shortcut, type or say what needs to get done, and go back to what you were doing. whim notes when it's due, gives
+it a page of its own, and can put a GitHub Copilot agent to work on it.
 
 ## What it does
 
