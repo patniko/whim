@@ -15,6 +15,25 @@ import type {
 } from "../shared/paging";
 import type { ActivityRow } from "../shared/activity-types";
 
+/**
+ * Every time a space was completed, as `space_id` and `at`.
+ *
+ * Counting completed spaces isn't enough: a recurring one is open again a moment
+ * later. A completion only doesn't count when the next thing that happened to
+ * the space was that the user reopened it. Spaces from before completions were
+ * recorded count once.
+ */
+export const COMPLETIONS = `
+  SELECT e.space_id, COALESCE(e.completed_at, e.created_at) AS at FROM space_events e
+  WHERE e.event_type = 'completed' AND COALESCE((
+    SELECT next.event_type FROM space_events next
+    WHERE next.space_id = e.space_id AND next.event_type IN ('completed', 'recycled', 'unarchived')
+      AND (next.created_at > e.created_at OR (next.created_at = e.created_at AND next.rowid > e.rowid))
+    ORDER BY next.created_at, next.rowid LIMIT 1), '') != 'unarchived'
+  UNION ALL
+  SELECT s.id, COALESCE(s.completed_at, s.updated_at) FROM spaces s
+  WHERE s.status = 'done' AND NOT EXISTS (SELECT 1 FROM space_events e WHERE e.space_id = s.id AND e.event_type = 'completed')`;
+
 type Key = string | number;
 type Order = readonly [expression: string, direction: "ASC" | "DESC"];
 
@@ -397,9 +416,9 @@ export function queryActivityPage(
     request.dayStart !== undefined && request.weekStart !== undefined
       ? (db
           .prepare(`SELECT count(*) AS total,
-        count(*) FILTER (WHERE unixepoch(COALESCE(completed_at,updated_at)) >= unixepoch(?)) AS today,
-        count(*) FILTER (WHERE unixepoch(COALESCE(completed_at,updated_at)) >= unixepoch(?)) AS week
-        FROM spaces WHERE status='done'`)
+        count(*) FILTER (WHERE unixepoch(at) >= unixepoch(?)) AS today,
+        count(*) FILTER (WHERE unixepoch(at) >= unixepoch(?)) AS week
+        FROM (${COMPLETIONS})`)
           .get(request.dayStart, request.weekStart) as NonNullable<ActivityPage["closedCounts"]>)
       : undefined;
   return {

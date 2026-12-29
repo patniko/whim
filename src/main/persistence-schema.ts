@@ -65,6 +65,7 @@ export function createPersistenceSchema(database: Database.Database): void {
       created_at TEXT NOT NULL,
       FOREIGN KEY (space_id) REFERENCES spaces(id) ON DELETE CASCADE
     );
+    CREATE INDEX idx_space_events_space ON space_events(space_id, created_at);
     CREATE TABLE subagent_records (
       id TEXT PRIMARY KEY, parent_agent_id TEXT NOT NULL,
       tool_call_id TEXT, agent_name TEXT NOT NULL,

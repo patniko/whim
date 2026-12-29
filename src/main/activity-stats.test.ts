@@ -1,5 +1,14 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+vi.mock('electron', () => ({}));
+
+import { closeDatabase, createSpace, getDatabase, initDatabase, logSpaceEvent, updateSpace } from './database';
+import { removeFolder } from './fixtures/real-workers.mjs';
 import {
+  getActivityStats,
   localDayKey,
   tokensFromUsagePayload,
   peakConcurrency,
@@ -107,6 +116,17 @@ describe('longestStreak', () => {
   it('is zero with no activity', () => {
     expect(longestStreak(new Set())).toBe(0);
   });
+
+  it.each(['2026-03', '2026-11'])('is not broken by the clocks changing in %s', month => {
+    const zone = process.env.TZ;
+    process.env.TZ = 'America/New_York';
+    try {
+      expect(longestStreak(new Set(Array.from({ length: 14 }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`)))).toBe(14);
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
+  });
 });
 
 describe('buildDaySeries', () => {
@@ -130,5 +150,34 @@ describe('buildDaySeries', () => {
     expect(days.find(d => d.date === '2026-05-19')).toEqual({
       date: '2026-05-19', spaces: 2, agents: 4, tokens: 900,
     });
+  });
+});
+
+describe('getActivityStats', () => {
+  let workspace: string;
+  afterEach(() => {
+    closeDatabase();
+    removeFolder(workspace);
+  });
+
+  it('counts every completion that was not taken back', () => {
+    workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'whim-activity-'));
+    fs.mkdirSync(path.join(workspace, '.whim'));
+    initDatabase(path.join(workspace, '.whim', 'spaces.db'), path.join(workspace, '.whim', 'events'));
+    const make = (body: string, ...history: string[]) => {
+      const { id } = createSpace({ body });
+      for (const event of history) logSpaceEvent(id, event, event === 'completed' ? { completed_at: new Date().toISOString() } : {});
+      return id;
+    };
+    make('Recurring, and open again', 'completed', 'recycled', 'completed', 'recycled');
+    make('Reopened by the user', 'completed', 'unarchived');
+    make('Reopened, then finished', 'completed', 'unarchived', 'completed');
+    updateSpace(make('From before completions were recorded'), { status: 'done', completed_at: new Date().toISOString() });
+    make('Never finished');
+
+    const { days, totals } = getActivityStats();
+    expect(totals.spaces).toBe(4);
+    expect(days.at(-1)!.spaces).toBe(4);
+    expect(getDatabase().prepare("SELECT COUNT(*) AS n FROM spaces WHERE status = 'done'").get()).toEqual({ n: 1 });
   });
 });

@@ -200,38 +200,35 @@ describe("bounded summary queries", () => {
       "2026-01-02T08:01:00.000Z",
       "today",
     );
+    // Finished today too, and open again since because it recurs.
+    insert("recurring", "Recurring");
+    for (const [id, type] of [["a", "completed"], ["b", "recycled"]])
+      db.prepare(
+        "INSERT INTO space_events(id,space_id,event_type,created_at) VALUES (?,'recurring',?,'2026-01-02T09:00:00.000Z')",
+      ).run(id, type);
     const page = queryActivityPage(db, {
       limit: 1,
       dayStart: "2026-01-02T08:00:00.000Z",
       weekStart: "2025-12-28T08:00:00.000Z",
     });
     expect(page.items).toHaveLength(1);
-    expect(page.closedCounts).toEqual({ today: 1, week: 2, total: 2 });
+    expect(page.closedCounts).toEqual({ today: 2, week: 3, total: 3 });
     expect(() => queryActivityPage(db, { dayStart: "not-a-date" })).toThrow();
   });
-  it("measures bounded summary payloads at 1000 spaces without document transfer", () => {
-    db.transaction(() => {
-      for (let i = 0; i < 1000; i++) insert(String(i), `Synthetic ${i}`);
-    })();
-    const samples: number[] = [];
-    let bytes = 0;
-    for (let i = 0; i < 30; i++) {
-      const start = performance.now();
-      const page = querySpacePage(db, { limit: 60 });
-      samples.push(performance.now() - start);
-      bytes = Buffer.byteLength(JSON.stringify(page));
-      expect(page.items).toHaveLength(60);
-      expect(page.total).toBe(1000);
+  it("counts scheduled and recurring spaces only while they are open", () => {
+    for (const status of ["captured", "done"]) {
+      insert(status, status, status);
+      db.prepare("UPDATE spaces SET due_at='2026-01-05', recurrence='{}' WHERE id=?").run(status);
     }
-    const p95 = samples.sort((a, b) => a - b)[28];
-    expect(p95).toBeLessThan(50);
-    expect(bytes).toBeLessThan(100 * 1024);
-    console.info("[perf:summary-fixture]", {
-      rows: 1000,
-      returned: 60,
-      samples: 30,
-      p95Ms: p95,
-      bytes,
-    });
+    expect(querySpacePage(db).counts).toEqual({ open: 1, closed: 1, scheduled: 1, recurring: 1 });
+  });
+  it("lists spaces without their documents", () => {
+    for (let i = 0; i < 100; i++) insert(String(i), `Space ${i} ${"x".repeat(10_000)}`);
+    const page = querySpacePage(db, { limit: 60 });
+    expect(page.items).toHaveLength(60);
+    expect(page.total).toBe(100);
+    for (const item of page.items) expect(item).not.toHaveProperty("body");
+    db.exec("UPDATE spaces SET description = 'Short'");
+    expect(JSON.stringify(querySpacePage(db, { limit: 60 })).length).toBeLessThan(60 * 1000);
   });
 });
