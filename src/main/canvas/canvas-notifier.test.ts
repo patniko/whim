@@ -2,16 +2,12 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('electron', () => ({
   BrowserWindow: { getAllWindows: () => windows },
-  Notification: class {
-    static isSupported = () => notificationsSupported;
-    static shown: Array<{ title: string; body: string }> = [];
-    private handlers = new Map<string, () => void>();
-    constructor(public options: { title: string; body: string }) {}
-    on(event: string, handler: () => void): void { this.handlers.set(event, handler); }
-    show(): void {
-      shown.push({ title: this.options.title, body: this.options.body });
-      lastClick = this.handlers.get('click') ?? null;
-    }
+}));
+
+vi.mock('../agents/agent-notifier', () => ({
+  showNotification: (options: { title: string; body: string }, onClick: () => void) => {
+    shown.push({ title: options.title, body: options.body });
+    lastClick = onClick;
   },
 }));
 
@@ -20,7 +16,6 @@ vi.mock('./artifact-window', () => ({
 }));
 
 let windows: Array<{ isDestroyed: () => boolean; isFocused: () => boolean }> = [];
-let notificationsSupported = true;
 const shown: Array<{ title: string; body: string }> = [];
 const opened: unknown[] = [];
 let lastClick: (() => void) | null = null;
@@ -53,7 +48,7 @@ function result(overrides: Partial<CanvasRunResult> = {}): CanvasRunResult {
     outcome: 'published',
     spaceId: 'space-1',
     scheduled: true,
-    published: [{ artifactId: 'questions', title: 'Open questions', status: '3 open questions' }],
+    published: [{ artifactId: 'questions', title: 'Open questions', status: '3 open questions', changed: true }],
     ...overrides,
   };
 }
@@ -61,7 +56,6 @@ function result(overrides: Partial<CanvasRunResult> = {}): CanvasRunResult {
 beforeEach(() => {
   resetCanvasRuns();
   windows = [];
-  notificationsSupported = true;
   shown.length = 0;
   opened.length = 0;
   lastClick = null;
@@ -70,7 +64,7 @@ beforeEach(() => {
 describe('canvas run outcome', () => {
   it('reports what a run published', () => {
     beginCanvasRun({ agentId: 'a1', spaceId: 'space-1', skillId: 'skill-1', runId: 'run-1', scheduled: true });
-    recordCanvasPublication('a1', artifact('questions', { status: '3 open questions' }));
+    recordCanvasPublication('a1', artifact('questions', { status: '3 open questions' }), true);
 
     expect(reportCanvasRun('a1')).toEqual({
       outcome: 'published',
@@ -78,7 +72,7 @@ describe('canvas run outcome', () => {
       skillId: 'skill-1',
       runId: 'run-1',
       scheduled: true,
-      published: [{ artifactId: 'questions', title: 'questions', status: '3 open questions' }],
+      published: [{ artifactId: 'questions', title: 'questions', status: '3 open questions', changed: true }],
     });
   });
 
@@ -90,16 +84,16 @@ describe('canvas run outcome', () => {
 
   it('counts a republished artifact once, because the user cares that it exists', () => {
     beginCanvasRun({ agentId: 'a1', spaceId: 'space-1' });
-    recordCanvasPublication('a1', artifact('questions', { status: 'first' }));
-    recordCanvasPublication('a1', artifact('questions', { status: 'second' }));
+    recordCanvasPublication('a1', artifact('questions', { status: 'first' }), true);
+    recordCanvasPublication('a1', artifact('questions', { status: 'second' }), false);
 
     const reported = reportCanvasRun('a1');
-    expect(reported?.published).toEqual([{ artifactId: 'questions', title: 'questions', status: 'second' }]);
+    expect(reported?.published).toEqual([{ artifactId: 'questions', title: 'questions', status: 'second', changed: true }]);
   });
 
   it('reports only once, so a repeated idle cannot notify twice', () => {
     beginCanvasRun({ agentId: 'a1', spaceId: 'space-1' });
-    recordCanvasPublication('a1', artifact('questions'));
+    recordCanvasPublication('a1', artifact('questions'), true);
 
     expect(reportCanvasRun('a1')).not.toBeNull();
     expect(reportCanvasRun('a1')).toBeNull();
@@ -111,14 +105,14 @@ describe('canvas run outcome', () => {
 
   it('treats a restart as a fresh attempt judged on its own output', () => {
     beginCanvasRun({ agentId: 'a1', spaceId: 'space-1' });
-    recordCanvasPublication('a1', artifact('questions'));
+    recordCanvasPublication('a1', artifact('questions'), true);
     beginCanvasRun({ agentId: 'a1', spaceId: 'space-1' });
 
     expect(reportCanvasRun('a1')).toMatchObject({ outcome: 'no-output' });
   });
 
   it('ignores publications from an agent that is not tracked', () => {
-    recordCanvasPublication('ghost', artifact('questions'));
+    recordCanvasPublication('ghost', artifact('questions'), true);
 
     expect(reportCanvasRun('ghost')).toBeNull();
   });
@@ -161,8 +155,9 @@ describe('buildCanvasNotification', () => {
   it('mentions the extra reports when a run published more than one', () => {
     const notification = buildCanvasNotification(result({
       published: [
-        { artifactId: 'a', title: 'A' },
-        { artifactId: 'b', title: 'B', status: 'Second' },
+        { artifactId: 'a', title: 'A', changed: true },
+        { artifactId: 'b', title: 'B', status: 'Second', changed: true },
+        { artifactId: 'c', title: 'C', changed: false },
       ],
     }), { anyWindowFocused: false });
 
@@ -172,7 +167,7 @@ describe('buildCanvasNotification', () => {
 
   it('falls back to the artifact title when the space has no label', () => {
     const notification = buildCanvasNotification(result({
-      published: [{ artifactId: 'questions', title: 'Open questions' }],
+      published: [{ artifactId: 'questions', title: 'Open questions', changed: true }],
     }), { anyWindowFocused: false });
 
     expect(notification?.title).toBe('Open questions');
@@ -191,13 +186,6 @@ describe('notifyCanvasRun', () => {
   it('shows nothing for a run with no output', () => {
     notifyCanvasRun(result({ outcome: 'no-output', published: [] }));
 
-    expect(shown).toEqual([]);
-  });
-
-  it('does nothing where the platform has no notifications', () => {
-    notificationsSupported = false;
-
-    expect(() => notifyCanvasRun(result())).not.toThrow();
     expect(shown).toEqual([]);
   });
 });

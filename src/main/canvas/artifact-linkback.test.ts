@@ -8,7 +8,7 @@ vi.mock('../notify', () => ({
   notifyAllWindows: (channel: string, payload: any) => { notified.push({ channel, payload }); },
 }));
 
-const titleUpdates: any[] = [];
+const writes: string[] = [];
 vi.mock('../storage', async () => ({
   ...(await import('../workspace')),
   ...(await import('../services/skill-schedule-store')),
@@ -16,25 +16,15 @@ vi.mock('../storage', async () => ({
   documentMatches: (await import('../storage-documents')).documentMatches,
   readDocument: (await import('../storage-documents')).readDocument,
   writeDocument: async (input: import('../storage-documents').DocumentWrite) => {
-    (await import('../storage-documents')).writeDocument({ ...input, spaceId: undefined });
-    titleUpdates.push({ spaceId: input.spaceId, content: input.content });
-    return { titleChanged: false, title: '' };
+    (await import('../storage-documents')).writeDocument(input);
+    writes.push(input.content);
   },
   getStorageGeneration: () => 0,
   withWorkspaceContext: (run: () => unknown) => run(),
   withStorageGeneration: (_generation: number, run: () => unknown) => run(),
-
-  updateCanvasContent: (spaceId: string, content: string) => {
-    titleUpdates.push({ spaceId, content });
-    return { titleChanged: false, title: '' };
-  },
 }));
 
-vi.mock('../canvas-watcher', () => ({
-  markSelfWrite: vi.fn(),
-  clearSelfWrite: vi.fn(),
-}));
-
+import { joinCanvasDocument, splitCanvasDocument } from '../../shared/canvas-document';
 import {
   REPORTS_HEADING,
   buildArtifactLinkUrl,
@@ -80,6 +70,20 @@ describe('upsertArtifactLink', () => {
     expect(upsertArtifactLink(first, link)).toBe(first);
   });
 
+  it('tells reports with similar ids apart', () => {
+    const doc = upsertArtifactLink('# Notes\n', { ...link, artifactId: 'comment-71', title: 'Other' });
+    const result = upsertArtifactLink(doc, link);
+    expect(result).toContain('- [Other](whim://artifact/space-1/comment-71)');
+    expect(result).toContain('- [Q3 churn](whim://artifact/space-1/comment-7)');
+  });
+
+  it('keeps the bullet the editor uses, and a sentence the user moved the link into', () => {
+    const url = buildArtifactLinkUrl('space-1', 'comment-7');
+    expect(upsertArtifactLink(`* [Old](${url}) — 1 driver\n`, link)).toBe(`* [Q3 churn](${url}) — 3 drivers\n`);
+    const sentence = `Dana, see [the churn report](${url}) before Friday.\n`;
+    expect(upsertArtifactLink(sentence, link)).toBe(sentence);
+  });
+
   it('leaves the user\'s own prose under the heading alone', () => {
     const doc = `# Notes\n\n${REPORTS_HEADING}\n\nI keep the good ones here.\n`;
     const result = upsertArtifactLink(doc, link);
@@ -112,7 +116,7 @@ describe('linkArtifactIntoDocument', () => {
 
   beforeEach(() => {
     notified.length = 0;
-    titleUpdates.length = 0;
+    writes.length = 0;
     workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'whim-linkback-'));
   });
 
@@ -120,9 +124,6 @@ describe('linkArtifactIntoDocument', () => {
     fs.rmSync(workspaceRoot, { recursive: true, force: true });
   });
 
-  // Each test uses its own space id: the editor merge cache is keyed by space
-  // id and outlives a test, which in production is right (one id, one document)
-  // but here would make two tmp workspaces look like one edited document.
   function makeSpace(folder: string, content = '# Notes\n'): string {
     const dir = path.join(workspaceRoot, folder);
     fs.mkdirSync(dir, { recursive: true });
@@ -130,22 +131,35 @@ describe('linkArtifactIntoDocument', () => {
     return dir;
   }
 
-  it('writes the link into the space document', async () => {
+  it('writes the link into the space document and tells every open editor', async () => {
     const dir = makeSpace('space-w');
 
-    const wrote = (await linkArtifactIntoDocument({ workspaceRoot, spaceId: 'space-w', folder: 'space-w', link }));
+    await linkArtifactIntoDocument({ workspaceRoot, spaceId: 'space-w', folder: 'space-w', link });
 
-    expect(wrote).toBe(true);
-    expect(fs.readFileSync(path.join(dir, 'canvas.md'), 'utf-8')).toContain('whim://artifact/space-1/comment-7');
+    const content = fs.readFileSync(path.join(dir, 'canvas.md'), 'utf-8');
+    expect(content).toContain('whim://artifact/space-1/comment-7');
+    expect(notified).toEqual([{ channel: 'canvas:content-updated', payload: { spaceId: 'space-w', content } }]);
   });
 
   it('does not rewrite the document when the link is already there', async () => {
     makeSpace('space-x');
-    (await linkArtifactIntoDocument({ workspaceRoot, spaceId: 'space-x', folder: 'space-x', link }));
-    titleUpdates.length = 0;
+    await linkArtifactIntoDocument({ workspaceRoot, spaceId: 'space-x', folder: 'space-x', link });
+    await linkArtifactIntoDocument({ workspaceRoot, spaceId: 'space-x', folder: 'space-x', link });
 
-    expect((await linkArtifactIntoDocument({ workspaceRoot, spaceId: 'space-x', folder: 'space-x', link }))).toBe(false);
-    expect(titleUpdates).toHaveLength(0);
+    expect(writes).toHaveLength(1);
+  });
+
+  it('links in the text even when a reply in the comments already does, and leaves the comments alone', async () => {
+    const before = {
+      properties: '---\n# mine\ntitle: Notes\n---\n', body: '# Notes',
+      threads: [{ id: 't1', quote: 'Notes', anchor: {}, comments: [{ body: buildArtifactLinkLine(link), updatedAt: '2026-01-01T00:00:00.000Z' }] }],
+    };
+    const dir = makeSpace('space-c', joinCanvasDocument(before));
+
+    await linkArtifactIntoDocument({ workspaceRoot, spaceId: 'space-c', folder: 'space-c', link });
+
+    expect(splitCanvasDocument(fs.readFileSync(path.join(dir, 'canvas.md'), 'utf-8')))
+      .toEqual({ ...before, body: `# Notes\n\n${REPORTS_HEADING}\n\n${buildArtifactLinkLine(link)}` });
   });
 
   it('keeps writing the user did while the agent was working', async () => {
@@ -169,19 +183,11 @@ describe('linkArtifactIntoDocument', () => {
     const dir = makeSpace('space-z');
     fs.writeFileSync(path.join(dir, 'research.md'), '# Research\n');
 
-    const wrote = (await linkArtifactIntoDocument({
-      workspaceRoot,
-      spaceId: 'space-z',
-      folder: 'space-z',
-      pageName: 'research',
-      link,
-    }));
+    await linkArtifactIntoDocument({ workspaceRoot, spaceId: 'space-z', folder: 'space-z', pageName: 'research', link });
 
-    expect(wrote).toBe(true);
-    expect(fs.readFileSync(path.join(dir, 'research.md'), 'utf-8')).toContain('comment-7');
-    // Child pages have no watcher, so without this an open page editor would
-    // never show the link.
-    expect(notified.some(n => n.channel === 'canvas:content-updated')).toBe(true);
+    const content = fs.readFileSync(path.join(dir, 'research.md'), 'utf-8');
+    expect(content).toContain('comment-7');
+    expect(notified).toEqual([{ channel: 'canvas:content-updated', payload: { spaceId: '__page__space-z/research', content } }]);
   });
 
   it('rejects publication when the originating page cannot be linked', async () => {

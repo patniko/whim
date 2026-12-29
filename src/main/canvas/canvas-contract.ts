@@ -51,7 +51,7 @@ export function buildCanvasContract(canvasId: string = WHIM_REPORT_CANVAS_ID): s
     '',
     '## Report artifact (required)',
     '',
-    `This run must leave behind exactly one report. Whim provides a canvas called \`${WHIM_REPORT_CANVAS_ID}\``,
+    `This run must leave behind exactly one report. whim provides a canvas called \`${WHIM_REPORT_CANVAS_ID}\``,
     `from the \`${WHIM_CANVAS_PROVIDER_ID}\` provider for this.`,
     '',
     '1. Write your report as a single self-contained HTML file inside this space folder,',

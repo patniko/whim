@@ -18,6 +18,7 @@
  * an Electron shell, which is the part worth being sure about.
  */
 import * as path from 'path';
+import { fileURLToPath } from 'url';
 
 export type LinkTarget =
   /** A URL for the host to open — http(s) or mailto. */
@@ -38,9 +39,18 @@ export interface LinkResolutionContext {
 
 const EXTERNAL_PREFIXES = ['http://', 'https://', 'mailto:'];
 
+/** A path typed by hand can hold a plain `%`, which is not an escape. */
+function decodePath(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
 /** Decide what a link in a canvas refers to, without opening anything. */
 export function resolveLinkTarget(url: string, ctx: LinkResolutionContext): LinkTarget {
-  // Strip fragment (#heading) and query string before filesystem checks
+  // A fragment (#heading) isn't part of the file's name.
   const hashIdx = url.indexOf('#');
   const cleanUrl = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
 
@@ -54,24 +64,24 @@ export function resolveLinkTarget(url: string, ctx: LinkResolutionContext): Link
     return { kind: 'external', url };
   }
 
+  // A heading in this same document is not a file to open.
+  if (!cleanUrl) return { kind: 'none', reason: 'unresolved' };
+
   let filePath: string | null = null;
 
   if (cleanUrl.startsWith('file://')) {
     try {
-      filePath = decodeURIComponent(new URL(cleanUrl).pathname);
+      filePath = fileURLToPath(cleanUrl);
     } catch {
       return { kind: 'none', reason: 'invalid_url' };
     }
-  } else if (cleanUrl.startsWith('/')) {
-    filePath = cleanUrl;
   } else if (!cleanUrl.includes('://')) {
-    // Relative path — resolve against the current canvas context.
-    if (ctx.baseDir) filePath = path.resolve(ctx.baseDir, decodeURIComponent(cleanUrl));
+    const named = decodePath(cleanUrl);
+    if (path.isAbsolute(named)) filePath = named;
+    else if (ctx.baseDir) filePath = path.resolve(ctx.baseDir, named);
   }
 
   if (!filePath) return { kind: 'none', reason: 'unresolved' };
-
-  filePath = decodeURIComponent(filePath);
 
   return ctx.isWorkspaceMdFile(filePath)
     ? { kind: 'canvas', filePath }

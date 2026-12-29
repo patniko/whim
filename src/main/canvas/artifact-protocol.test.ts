@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { Window } from 'happy-dom';
 vi.mock('../storage', async () => await import('./artifact-store'));
 
 vi.mock('electron', () => ({
@@ -16,8 +17,8 @@ import {
   ARTIFACT_SCHEME,
   buildArtifactUrl,
   parseArtifactUrl,
+  makeInert,
   resolveArtifactRequest,
-  stripMetaRefresh,
   type SpaceResolver,
 } from './artifact-protocol';
 
@@ -205,31 +206,33 @@ describe('resolveArtifactRequest', () => {
   });
 });
 
-describe('stripMetaRefresh', () => {
-  it('removes a meta refresh, the one way an inert page can navigate itself', () => {
-    const html = '<head><meta http-equiv="refresh" content="0;url=https://evil.example"></head><p>hi</p>';
+describe('makeInert', () => {
+  // Checked on the parsed page, because that is what a browser acts on.
+  const parse = (html: string) => new new Window().DOMParser().parseFromString(makeInert(html), 'text/html');
 
-    const cleaned = stripMetaRefresh(html);
-
-    expect(cleaned).not.toMatch(/http-equiv/i);
-    expect(cleaned).toContain('<p>hi</p>');
+  it.each([
+    '<meta http-equiv="refresh" content="0;url=https://evil.example">',
+    '<META content="a > b" HTTP-EQUIV = refresh>',
+    '<meta http-equiv="&#114;efresh" content="0;url=https://evil.example">',
+    '<meta\nhttp-equiv\n=\n\'Refresh\' content=1>',
+    '<meta/http-equiv=refresh content=1>',
+  ])('stops a page from moving on by itself: %s', html => {
+    expect(parse(html).querySelector('meta')!.getAttribute('http-equiv')).not.toMatch(/^\s*refresh\s*$/i);
   });
 
-  it('removes it however the author spelled it', () => {
-    const variants = [
-      "<meta HTTP-EQUIV='REFRESH' content='0'>",
-      '<meta content="0;url=/x" http-equiv=refresh>',
-      '<meta http-equiv = "refresh" content="1">',
-    ];
-
-    for (const html of variants) {
-      expect(stripMetaRefresh(html)).not.toMatch(/refresh/i);
-    }
+  it('stops a page from contacting a host, but keeps its own styles', () => {
+    const [hint, styles] = parse(
+      '<link rel="dns-prefetch" href="//secret.evil.example"><link rel="stylesheet" href="assets/style.css">',
+    ).querySelectorAll('link');
+    expect(hint.getAttribute('rel')).toBe('stylesheet');
+    expect(styles.getAttribute('rel')).toBe('stylesheet');
+    expect(styles.getAttribute('href')).toBe('assets/style.css');
   });
 
-  it('leaves other meta tags alone', () => {
-    const html = '<meta charset="utf-8"><meta name="viewport" content="width=device-width">';
-
-    expect(stripMetaRefresh(html)).toBe(html);
+  it('leaves everything else as the author wrote it', () => {
+    const page = parse('<meta name="viewport" content="width=device-width"><p title="<meta name=x>">Total</p><metadata>1</metadata>');
+    expect(page.querySelector('meta')!.getAttribute('content')).toBe('width=device-width');
+    expect(page.querySelector('p')!.textContent).toBe('Total');
+    expect(page.querySelector('metadata')!.attributes).toHaveLength(0);
   });
 });

@@ -217,6 +217,18 @@ describe('skill template canvas', () => {
     expect(listArtifacts(workspace, FOLDER)).toHaveLength(1);
   });
 
+  it('renders into the report its own canvas was opened for', async () => {
+    const canvas = createSkillTemplateCanvas(run(), writeTemplate());
+    await open(canvas, { artifactId: 'design' }, 'first');
+    await open(canvas, { artifactId: 'sales' }, 'second');
+    writeData('sales.json', { title: 'Sales', items: [] });
+    await invokeAction(canvas, 'render', { dataPath: 'sales.json', title: 'Sales questions' }, 'second');
+
+    expect(listArtifacts(workspace, FOLDER)).toHaveLength(2);
+    expect(getArtifact(workspace, FOLDER, 'sales')).toMatchObject({ published: true, title: 'Sales questions' });
+    expect(getArtifact(workspace, FOLDER, 'design')?.published).toBe(false);
+  });
+
   it('refreshes the same report when a later run reuses the id', async () => {
     const canvas = createSkillTemplateCanvas(run(), writeTemplate());
     writeData('report.json', { title: 'First', items: [] });

@@ -20,6 +20,8 @@ vi.mock('./artifact-window', () => ({
 
 import { resolveCanvasPolicy, personaCanvasPolicy, DISABLED_CANVAS_POLICY } from './canvas-policy';
 import { resolveRunCanvasConfig } from './canvas-launch';
+import { buildCanvasNotification } from './canvas-notifier';
+import { reportCanvasRun } from './canvas-outcome';
 import { WHIM_REPORT_CANVAS_ID, WHIM_CANVAS_PROVIDER_ID } from './sdk-canvas-provider';
 import { listArtifacts } from './artifact-store';
 
@@ -118,7 +120,7 @@ describe('resolveRunCanvasConfig', () => {
     // Without canvases.requestRenderer the runtime never advertises canvas tools,
     // so the agent could not open a canvas we registered.
     expect(config!.session.canvases.requestRenderer).toBe(true);
-    expect(config!.session.canvases.provider).toEqual({ id: WHIM_CANVAS_PROVIDER_ID, name: 'Whim' });
+    expect(config!.session.canvases.provider).toEqual({ id: WHIM_CANVAS_PROVIDER_ID, name: 'whim' });
   });
 
   it('returns null for the shared workspace session, which no skill owns', () => {
@@ -239,19 +241,26 @@ describe('resolveRunCanvasConfig', () => {
     expect(config.session.canvases.definitions[0]!.declaration.id).toBe(WHIM_REPORT_CANVAS_ID);
   });
 
-  it('does not reopen a window when a republish changes nothing', async () => {
+  it('shows a report that came out the same once per run, and counts it as published', async () => {
     const workingDir = makeSpace('space-k', 'canvas_artifacts: true');
-    const config = resolveRunCanvasConfig({ workspaceRoot, workingDir, spaceId: 'space-k' })!;
-    const canvas: any = config.session.canvases.definitions[0];
-    const publish = (canvas as any).actionHandlers.get('publish');
-
-    await canvas.open({ sessionId: 's', extensionId: 'whim', canvasId: WHIM_REPORT_CANVAS_ID, instanceId: 'i1' });
     fs.writeFileSync(path.join(workingDir, 'out.html'), '<p>same</p>');
-    await publish({ instanceId: 'i1', actionName: 'publish', input: { path: 'out.html', title: 'Findings' } });
+    const start = async (agentId: string) => {
+      const config = resolveRunCanvasConfig({ workspaceRoot, workingDir, spaceId: 'space-k', agentId })!;
+      const canvas: any = config.session.canvases.definitions[0];
+      await canvas.open({ sessionId: 's', extensionId: 'whim', canvasId: WHIM_REPORT_CANVAS_ID, instanceId: 'i1' });
+      return () => canvas.actionHandlers.get('publish')({ instanceId: 'i1', actionName: 'publish', input: { path: 'out.html', title: 'Findings' } });
+    };
+    await (await start('first'))();
     windowCalls.length = 0;
-    await publish({ instanceId: 'i1', actionName: 'publish', input: { path: 'out.html', title: 'Findings' } });
 
-    expect(windowCalls.some(c => c.kind === 'open')).toBe(false);
+    const publish = await start('second');
+    expect(await publish()).toMatchObject({ ok: true, changed: false });
+    await publish();
+    expect(windowCalls.filter(c => c.kind === 'open')).toHaveLength(1);
+    expect(windowCalls.some(c => c.kind === 'reload')).toBe(false);
+    const result = reportCanvasRun('second')!;
+    expect(result.outcome).toBe('published');
+    expect(buildCanvasNotification(result, { anyWindowFocused: false })).toBeNull();
   });
 
   it('waits for linkback delivery before opening a report and retries it on identical publication', async () => {
@@ -276,8 +285,8 @@ describe('resolveRunCanvasConfig', () => {
     expect(windowCalls.filter(c => c.kind === 'open')).toHaveLength(1);
     expect(await publish()).toMatchObject({ ok: true, changed: false });
     expect(windowCalls.filter(c => c.kind === 'open')).toHaveLength(1);
-    expect(onArtifactPublished).toHaveBeenCalledTimes(2);
   });
+
   it('lets a caller-supplied policy stand in for frontmatter, for comment runs', () => {
     const workingDir = makeSpace('space-p1', 'title: Notes');
 

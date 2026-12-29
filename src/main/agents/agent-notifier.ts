@@ -70,6 +70,30 @@ export function buildToastXml(
 </toast>`;
 }
 
+const shown = new Set<Notification>();
+const MAX_SHOWN = 50;
+
+/**
+ * Show a notification and hold on to it. One that is garbage-collected stops
+ * responding to clicks, even while it is still on screen.
+ */
+export function showNotification(options: Electron.NotificationConstructorOptions, onClick?: () => void): void {
+  try {
+    if (!Notification.isSupported()) return;
+    const notification = new Notification(options);
+    const release = () => { shown.delete(notification); };
+    notification.on('click', () => { release(); onClick?.(); });
+    notification.on('close', release);
+    notification.on('failed', (_event, error) => { release(); console.warn('[notification] Could not be shown:', error); });
+    shown.add(notification);
+    // Not every system reports that a notification went away.
+    if (shown.size > MAX_SHOWN) shown.delete([...shown][0]);
+    notification.show();
+  } catch (error) {
+    console.warn('[notification] Could not be shown:', error);
+  }
+}
+
 export class AgentNotifier {
   /** Send an event to all renderer windows */
   notifyRenderer(channel: string, ...args: any[]): void {

@@ -11,7 +11,7 @@
  * URL shape:
  *   whim-artifact://space/<spaceId>/<artifactId>/<file>
  *
- * The core is pure and synchronous so it can be unit tested without Electron.
+ * Everything above the wiring at the end can be unit tested without Electron.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -212,18 +212,31 @@ export function getArtifactSession(): Electron.Session {
 let handlerRegistered = false;
 
 /**
- * Remove `<meta http-equiv="refresh">` from an artifact before serving it.
+ * Stop an artifact from doing anything until it is clicked.
  *
- * The CSP already stops scripts, which leaves meta refresh as the one way an
- * agent-authored page can navigate itself with no user involved — and the
- * window's navigation handler turns an outbound navigation into "open this in
- * the user's browser". Reports are meant to be inert until clicked.
+ * The CSP already stops scripts. That leaves `<meta http-equiv="refresh">`,
+ * which could send the window to any address, and `<link>` hints such as
+ * `dns-prefetch`, which contact a host early. When a tag has the same attribute
+ * twice, HTML uses the first, so a harmless one in front switches off what the
+ * author wrote, however it is spelled. It has no quotes because the tag may
+ * itself sit inside a quoted attribute.
  */
-export function stripMetaRefresh(html: string): string {
-  return html.replace(
-    /<meta\b[^>]*http-equiv\s*=\s*(?:"\s*refresh\s*"|'\s*refresh\s*'|refresh)[^>]*>/gi,
-    '<!-- inert -->',
-  );
+export function makeInert(html: string): string {
+  return html
+    .replace(/<meta(?=[\s/>])/gi, '$& http-equiv=none')
+    .replace(/<link(?=[\s/>])/gi, '$& rel=stylesheet');
+}
+
+const UNAVAILABLE_PAGE = '<!doctype html><title>Report</title>'
+  + '<body style="font: 15px system-ui; color-scheme: light dark; max-width: 26em; margin: 15vh auto; text-align: center">'
+  + '<h1 style="font-size: 1.3em">This report isn\'t available</h1>'
+  + '<p>It may have been deleted with its space, or belong to another profile. Close this window and open the report again from its space.</p>';
+
+function unavailable(status: number): Response {
+  return new Response(UNAVAILABLE_PAGE, {
+    status,
+    headers: { 'Content-Type': MIME_TYPES['.html'], 'Content-Security-Policy': ARTIFACT_CSP },
+  });
 }
 
 /**
@@ -239,25 +252,18 @@ export function registerArtifactProtocol(resolveSpace: (id: string) => SpaceLoca
     const location = parsed ? await resolveSpace(parsed.spaceId) : null;
     const result = (await resolveArtifactRequest(request.url, () => location));
     if (!result.ok) {
-      return new Response(result.reason, {
-        status: result.status,
-        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-      });
+      console.warn(`[canvas] refused ${request.url}: ${result.reason}`);
+      return unavailable(result.status);
     }
 
     try {
       const body = await fs.promises.readFile(result.filePath);
       const served = result.mimeType.startsWith('text/html')
-        ? stripMetaRefresh(body.toString('utf-8'))
+        ? makeInert(body.toString('utf-8'))
         : body;
       return new Response(served, { status: 200, headers: result.headers });
     } catch {
-      return new Response('not_found', { status: 404 });
+      return unavailable(404);
     }
   });
-}
-
-/** Test seam: forget that the handler was installed. */
-export function resetArtifactProtocolForTests(): void {
-  handlerRegistered = false;
 }

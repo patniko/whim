@@ -225,8 +225,8 @@ function lookup(scope: Record<string, unknown>, token: string): unknown {
   return current;
 }
 
-const SECTION_RE = /\{\{#([a-zA-Z0-9_.]+)\}\}([\s\S]*?)\{\{\/\1\}\}/g;
-const TOKEN_RE = /\{\{([a-zA-Z0-9_.]+|\.)\}\}/g;
+/** A section or a value. One pattern for both, so text that was filled in is never read as template. */
+const TEMPLATE_RE = /\{\{#([a-zA-Z0-9_.]+)\}\}([\s\S]*?)\{\{\/\1\}\}|\{\{([a-zA-Z0-9_.]+)\}\}/g;
 
 /**
  * Render a template against a data object.
@@ -242,31 +242,29 @@ const TOKEN_RE = /\{\{([a-zA-Z0-9_.]+|\.)\}\}/g;
  */
 export function renderTemplate(template: string, data: Record<string, unknown>): string {
   const renderScope = (body: string, scope: Record<string, unknown>): string =>
-    body
-      .replace(SECTION_RE, (_match, token: string, inner: string) => {
-        const value = lookup(scope, token);
+    body.replace(TEMPLATE_RE, (_match, section: string | undefined, inner: string, token: string) => {
+      if (section === undefined) {
+        return escapeHtml(stringify(token === '.' ? scope['.'] : lookup(scope, token)));
+      }
+      const value = lookup(scope, section);
 
-        if (Array.isArray(value)) {
-          return value
-            .map(item => renderScope(
-              inner,
-              item !== null && typeof item === 'object'
-                ? { ...scope, ...item as Record<string, unknown>, '.': item }
-                : { ...scope, '.': item },
-            ))
-            .join('');
-        }
+      if (Array.isArray(value)) {
+        return value
+          .map(item => renderScope(
+            inner,
+            item !== null && typeof item === 'object'
+              ? { ...scope, ...item as Record<string, unknown>, '.': item }
+              : { ...scope, '.': item },
+          ))
+          .join('');
+      }
 
-        // A non-array truthy value makes the section a conditional, which is
-        // what an author writing {{#hasFindings}} expects.
-        if (value === null || value === undefined || value === false || value === '') return '';
-        if (typeof value === 'object') return renderScope(inner, { ...scope, ...value as Record<string, unknown> });
-        return renderScope(inner, scope);
-      })
-      .replace(TOKEN_RE, (_match, token: string) => {
-        const raw = token === '.' ? scope['.'] : lookup(scope, token);
-        return escapeHtml(stringify(raw));
-      });
+      // A non-array truthy value makes the section a conditional, which is
+      // what an author writing {{#hasFindings}} expects.
+      if (value === null || value === undefined || value === false || value === '') return '';
+      if (typeof value === 'object') return renderScope(inner, { ...scope, ...value as Record<string, unknown> });
+      return renderScope(inner, scope);
+    });
 
   return renderScope(template, data);
 }

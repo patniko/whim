@@ -11,10 +11,10 @@
  * forgets to link has produced output nobody sees, and that failure is
  * invisible from the outside. Doing it host-side makes it unconditional.
  */
-import { notifyAllWindows } from '../notify';
-import { resolvePagePath } from '../workspace';
-import { readCanvas, readDocument, writeDocument } from '../storage';
-import { writeEditorFileWithMergeAsync, writeMainCanvasWithMergeAsync } from '../services/canvas-editor-state';
+import * as path from 'path';
+import { joinCanvasDocument, splitCanvasDocument } from '../../shared/canvas-document';
+import { resolvePagePath, resolveSpaceFolder } from '../workspace';
+import { editDocument } from '../services/canvas-editor-state';
 
 /** Heading of the section links are collected under. */
 export const REPORTS_HEADING = '## Reports';
@@ -52,13 +52,15 @@ export function buildArtifactLinkLine(link: ArtifactLink): string {
  */
 export function upsertArtifactLink(document: string, link: ArtifactLink): string {
   const line = buildArtifactLinkLine(link);
-  const url = buildArtifactLinkUrl(link.spaceId, link.artifactId);
+  const target = `](${buildArtifactLinkUrl(link.spaceId, link.artifactId)})`;
   const lines = document.split('\n');
 
-  const existing = lines.findIndex(l => l.includes(url));
+  const existing = lines.findIndex(l => l.includes(target));
   if (existing !== -1) {
-    if (lines[existing] === line) return document;
-    lines[existing] = line;
+    // The editor picks the bullet. A link the user moved into their own words
+    // still opens the latest report, so those words stay as they are.
+    const bullet = lines[existing].match(/^\s*[-*+] (?=\[)/)?.[0];
+    if (bullet) lines[existing] = line.replace('- ', bullet);
     return lines.join('\n');
   }
 
@@ -94,44 +96,24 @@ export interface LinkArtifactParams {
 }
 
 /**
- * Write a report's link into the document the run was launched from.
- *
- * Both paths go through the editor merge helpers rather than writing the file
- * directly. The user is very likely still typing in this document — the run was
- * started from a comment on it — and a blind write would silently discard
- * whatever they added while the agent was working.
+ * Write a report's link into the document the run was launched from. The user
+ * is very likely still typing in it, so this changes the document on disk and
+ * lets every open copy take the change in.
  */
-export async function linkArtifactIntoDocument(params: LinkArtifactParams): Promise<boolean> {
+export async function linkArtifactIntoDocument(params: LinkArtifactParams): Promise<void> {
   const { workspaceRoot, spaceId, folder, link, pageName } = params;
-
-    if (pageName) {
-      const resolved = resolvePagePath(workspaceRoot, folder, pageName);
-      if ('error' in resolved) throw new Error(resolved.error);
-
-      const current = await readDocument(resolved.path, workspaceRoot);
-      const updated = upsertArtifactLink(current, link);
-      if (updated === current) return false;
-
-      const editorId = `__page__${spaceId}/${encodeURIComponent(pageName)}`;
-      const result = await writeEditorFileWithMergeAsync(editorId, resolved.path, updated, async (contentToWrite, expected) => {
-        await writeDocument({ filePath: resolved.path, root: workspaceRoot, content: contentToWrite, expected });
-      }, current);
-      if (!result.success) throw new Error(result.error || 'Report link could not be saved');
-
-      // Child pages have no file watcher, so an open editor only learns about
-      // this if we tell it.
-      notifyAllWindows('canvas:content-updated', {
-        spaceId: editorId,
-        content: result.content ?? updated,
-      });
-      return true;
-    }
-
-    const current = await readCanvas(workspaceRoot, folder);
-    const updated = upsertArtifactLink(current, link);
-    if (updated === current) return false;
-
-    const result = await writeMainCanvasWithMergeAsync(workspaceRoot, spaceId, folder, updated, current);
-    if (!result.success) throw new Error(result.error || 'Report link could not be saved');
-    return true;
+  let documentId = spaceId;
+  let filePath = path.join(resolveSpaceFolder(workspaceRoot, folder), 'canvas.md');
+  if (pageName) {
+    const page = resolvePagePath(workspaceRoot, folder, pageName);
+    if ('error' in page) throw new Error(page.error);
+    documentId = `__page__${spaceId}/${encodeURIComponent(pageName)}`;
+    filePath = page.path;
+  }
+  await editDocument({ documentId, filePath, workspace: workspaceRoot }, content => {
+    // Only the text. The thread that asked for the report links to it as well.
+    const document = splitCanvasDocument(content);
+    const body = upsertArtifactLink(document.body, link);
+    return body === document.body ? content : joinCanvasDocument({ ...document, body });
+  });
 }

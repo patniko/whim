@@ -254,6 +254,25 @@ describe('publish', () => {
   });
 });
 
+describe('several open reports', () => {
+  it('applies an action to the report its own canvas was opened for', async () => {
+    const canvas = createArtifactCanvas(run());
+    await open(canvas, { title: 'Risks' }, 'first');
+    await open(canvas, { title: 'Costs' }, 'second');
+    writeReport('risks.html', '<h1>Risks</h1>');
+    writeReport('costs.html', '<h1>Costs</h1>');
+
+    await invokeAction(canvas, 'publish', { path: 'costs.html' }, 'second');
+    await invokeAction(canvas, 'publish', { path: 'risks.html', title: 'Risks this week' }, 'first');
+    await invokeAction(canvas, 'set_status', { status: '2 risks' }, 'first');
+
+    expect(listArtifacts(workspace, FOLDER)).toHaveLength(2);
+    expect(getArtifact(workspace, FOLDER, 'risks')).toMatchObject({ published: true, title: 'Risks this week', status: '2 risks' });
+    expect(getArtifact(workspace, FOLDER, 'costs')).toMatchObject({ published: true, title: 'Costs' });
+    expect(getArtifact(workspace, FOLDER, 'costs')?.status).toBeUndefined();
+  });
+});
+
 describe('set_status and close', () => {
   it('updates status without touching content', async () => {
     const onStatusChanged = vi.fn();
