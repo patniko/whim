@@ -1,59 +1,25 @@
 /*
  * The browser half of whim's API surface.
  *
- * `src/shared/whim-api.ts` defines what the renderer can call; this satisfies
- * that contract over HTTP and a WebSocket instead of Electron IPC. Because
- * both bridges are built from the same definition, the browser automatically
- * gains any capability the desktop gains — the drift that motivated this work
- * is now structurally impossible.
+ * `src/shared/whim-api.ts` defines what the interface can call. This answers
+ * it over HTTP and a WebSocket instead of Electron IPC. Both bridges are built
+ * from that one definition, so the browser gains whatever the desktop gains.
  */
-import type { IpcTransport } from '../../shared/whim-api';
-import { webAccessFor } from '../../shared/web-access';
 import type { WebRemoteEvent } from '../../main/web/event-hub';
-import { workspaceRequestScope } from '../lib/workspace-epoch';
+import type { IpcCommandArgs, IpcCommandChannel } from '../../shared/ipc-contract';
+import { canWriteSetting } from '../../shared/settings-access';
+import type { CanvasTarget } from '../../shared/types';
+import { UPLOAD_CHANNELS, webAccessFor } from '../../shared/web-access';
+import type { IpcTransport } from '../../shared/whim-api';
+import type { WebRemoteClient } from '../lib/client';
 
 type Listener = (event: unknown, ...args: any[]) => void;
 
-/** Raised when a command is withheld from the remote on purpose. */
-export class DeniedError extends Error {
-  constructor(channel: string) {
-    super(`"${channel}" is not available over the web remote.`);
-    this.name = 'DeniedError';
-  }
-}
-
-/** Raised when a command only means something on the desktop. */
-export class DesktopOnlyError extends Error {
-  constructor(channel: string) {
-    super(`"${channel}" only works in the desktop app.`);
-    this.name = 'DesktopOnlyError';
-  }
-}
-
-export interface WebTransportOptions {
-  /** Called when the server stops accepting our session cookie. */
-  onUnauthorized?: () => void;
-}
-
-/** The envelope every `/api/invoke` reply is wrapped in. */
-interface InvokeEnvelope {
-  ok?: boolean;
-  result?: unknown;
-  error?: { code?: string; message?: string };
-}
-
-interface Attempt {
-  res: Response;
-  status: number;
-  body: InvokeEnvelope | null;
-}
-
 /**
- * Fan events out to the renderer's listeners.
+ * Fan events out to the interface's listeners.
  *
- * Electron delivers `(event, ...args)`; the first parameter is an IpcRenderer
- * event object that no whim code reads. Passing a plain object keeps the
- * shared surface honest without pretending to reimplement Electron.
+ * Electron delivers `(event, ...args)`. No whim code reads that first
+ * parameter, so an empty object stands in for it.
  */
 class EventRouter {
   private listeners = new Map<string, Set<Listener>>();
@@ -89,93 +55,42 @@ class EventRouter {
   }
 }
 
+/** Requests for a canvas window. A page has no other windows, so it shows the canvas itself. */
+const CANVAS_WINDOW_CHANNELS = ['canvas-window:open', 'canvas-window:open-new', 'canvas-window:open-page'];
+
 export interface WebTransport {
   transport: IpcTransport;
-  /** Feed a server event in; it reaches whichever renderer listeners want it. */
+  /** Feed a server event in; it reaches whichever listeners want it. */
   dispatch: (event: WebRemoteEvent) => void;
 }
 
-export function createWebTransport(options: WebTransportOptions = {}): WebTransport {
+export function createWebTransport(client: Pick<WebRemoteClient, 'invoke' | 'upload'>): WebTransport {
   const router = new EventRouter();
-
-  async function remoteInvoke(channel: string, args: unknown[]): Promise<any> {
-    // One retry, and only for a rate limit. A 429 is the server saying "ask
-    // again shortly", which is a different thing from a failure — surfacing it
-    // raw made a transient budget dip look like a broken app. Retrying more
-    // than once would turn the client into the very pile-on the limit exists
-    // to stop, so a single deferred attempt is the whole allowance.
-    //
-    // Safe to repeat a non-idempotent channel (`agent:launch`, `space:create`)
-    // only because the server checks the rate limit *before* dispatching to
-    // the handler, so a 429 means the command did not run. If that ordering
-    // ever changes, this retry has to go with it.
-    //
-    // Gated on the error *code*, not the status: the authenticator answers 429
-    // for a lockout after repeated bad tokens, and retrying that would extend
-    // the lockout while telling the user nothing.
-    const first = await attempt(channel, args);
-    if (first.body?.error?.code !== 'rate_limited') return finish(channel, first);
-
-    const wait = retryDelayMs(first.res.headers?.get('Retry-After') ?? null);
-    if (wait === null) return finish(channel, first);
-    await sleep(wait);
-    return finish(channel, await attempt(channel, args));
-  }
-
-  /**
-   * Send the request and read its body once.
-   *
-   * The body has to be consumed to tell a rate limit from a lockout, and a
-   * `Response` body can only be read once — so it is read here and carried
-   * alongside rather than re-read by whoever decides what to do with it.
-   */
-  async function attempt(channel: string, args: unknown[]) {
-    const res = await fetch('/api/invoke', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ channel, args, ...workspaceRequestScope() }),
-    });
-    const body = res.status === 401
-      ? null
-      : await res.json().catch(() => null) as InvokeEnvelope | null;
-    return { res, status: res.status, body };
-  }
-
-  function finish(channel: string, { res, body }: Attempt): any {
-    if (res.status === 401) {
-      options.onUnauthorized?.();
-      throw new Error('Session expired.');
-    }
-
-    if (!res.ok || !body?.ok) {
-      throw new Error(body?.error?.message || `"${channel}" failed (${res.status})`);
-    }
-    return body.result;
-  }
 
   const transport: IpcTransport = {
     invoke(channel: string, ...args: any[]): Promise<any> {
-      // Consult the shared classification before spending a round trip. The
-      // server enforces this too — this only makes the failure immediate and
-      // the message specific.
-      const access = webAccessFor(channel);
-      if (access === 'desktop-only' && channel in BROWSER_TRUTH) {
-        return Promise.resolve(BROWSER_TRUTH[channel]);
+      // Two questions that a browser answers better than the computer would.
+      if (channel === 'window:get-pinned') return Promise.resolve(false);
+      if (channel === 'shell:openExternal') {
+        if (/^(https?|mailto):/i.test(args[0])) window.open(args[0], '_blank', 'noopener,noreferrer');
+        return Promise.resolve({ ok: true });
       }
-      if (access === 'deny') return preRejected(new DeniedError(channel));
-      if (access === 'desktop-only') return preRejected(new DesktopOnlyError(channel));
 
-      return remoteInvoke(channel, args);
+      // The server refuses these as well. Asking first saves the round trip.
+      if (webAccessFor(channel) !== 'allow' || (channel === 'settings:set' && !canWriteSetting(args[0]))) {
+        return unavailable(channel);
+      }
+      if (UPLOAD_CHANNELS.includes(channel)) {
+        return client.upload(channel, args.slice(0, -1), toBytes(channel, args[args.length - 1]));
+      }
+      return client.invoke(channel as IpcCommandChannel, ...args as IpcCommandArgs<IpcCommandChannel>);
     },
 
-    send(channel: string, ..._args: any[]): void {
-      // Every fire-and-forget channel drives a native window: hide, pin, open
-      // a canvas window. There is nothing to do in a browser tab and nothing
-      // to report, so these are dropped rather than failed.
-      if (webAccessFor(channel) === 'allow') {
-        console.warn(`[web] dropped fire-and-forget "${channel}"`);
-      }
+    send(channel: string, ...args: any[]): void {
+      // Everything else sent this way moves desktop windows around.
+      if (!CANVAS_WINDOW_CHANNELS.includes(channel)) return;
+      const { openCanvasTarget } = window as { openCanvasTarget?: (target: CanvasTarget) => Promise<void> };
+      openCanvasTarget?.(args[0]).catch((error) => console.error('[web] Canvas could not be opened:', error));
     },
 
     on: (channel, listener) => router.on(channel, listener),
@@ -185,39 +100,15 @@ export function createWebTransport(options: WebTransportOptions = {}): WebTransp
 
   return {
     transport,
-    dispatch: (event) => {
-      // Replay the channel the renderer actually subscribed to, not the
-      // flattened view the lightweight client consumes.
-      const source = event.source;
-      if (source) router.dispatch(source.channel, source.args);
-      else router.dispatch(event.channel, [event.payload]);
-    },
+    // Under the name the interface listens to, not the flattened view that the
+    // phone client reads.
+    dispatch: ({ source }) => router.dispatch(source.channel, source.args),
   };
 }
 
-/**
- * How long to wait before the single 429 retry, or `null` to give up now.
- *
- * The server's `Retry-After` is authoritative, but it is also attacker- and
- * bug-controllable from the client's point of view, so an absurd value must
- * not park a promise forever. Anything beyond a few seconds is reported to
- * the caller instead — a user staring at a spinner deserves to be told.
- */
-const MAX_RETRY_WAIT_MS = 5000;
-
-export function retryDelayMs(header: string | null): number | null {
-  // `Number(null)` and `Number('')` are both 0, which would read as "retry
-  // straight away" — the opposite of what a server that declined to say
-  // anything is asking for.
-  if (header === null || header.trim() === '') return null;
-  const seconds = Number(header);
-  if (!Number.isFinite(seconds) || seconds < 0) return null;
-  const ms = Math.ceil(seconds * 1000);
-  return ms > MAX_RETRY_WAIT_MS ? null : Math.max(ms, 250);
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+/** The interface passes files as a list of bytes and recordings as a list of samples. */
+function toBytes(channel: string, data: ArrayLike<number>): ArrayBuffer {
+  return (channel === 'voice:transcribe' ? Float32Array.from(data) : Uint8Array.from(data)).buffer;
 }
 
 /**
@@ -236,34 +127,13 @@ function detectPlatform(): string {
  * Reject, but count the rejection as already observed.
  *
  * The renderer was written against a desktop where every channel exists, so it
- * calls things like `window:get-pinned` on boot and ignores the result. In a
- * browser those calls fail, and each one surfaced as an "Uncaught (in promise)"
- * error — noise that buries the failures that do matter, and that looks like a
- * broken page to anyone opening devtools.
- *
- * Resolving these to a placeholder instead would be worse: `window:get-pinned`
- * returns a boolean, and a truthy stand-in would render the wrong UI. So the
- * promise still rejects — callers that await it get an accurate, specific
- * error — and a no-op handler is attached to the same promise so callers that
- * discard it stay silent. Unhandled-rejection tracking is per-promise, so this
- * marks exactly this one as observed without swallowing anything.
+ * makes some calls on startup without looking at the result. Those would each
+ * surface as an "Uncaught (in promise)" error and bury the failures that
+ * matter. Callers that do wait for the answer still get the error.
  */
-function preRejected(error: Error): Promise<never> {
-  const rejected = Promise.reject(error);
-  rejected.catch(() => {});
+function unavailable(channel: string): Promise<never> {
+  console.debug(`[web] ${channel} is not available in a browser`);
+  const rejected = Promise.reject(new Error('This only works in the desktop app.'));
+  rejected.catch(() => { /* observed */ });
   return rejected;
 }
-
-/**
- * Desktop-only channels that nonetheless have a true answer in a browser.
- *
- * The bar for this table is narrow on purpose: the value must be *correct*,
- * not merely inoffensive. A browser tab is never an always-on-top window, so
- * "not pinned" is the honest state of the world, and the renderer draws an
- * accurate button from it. Anything where the truthful answer is "there is no
- * such thing here" belongs in the rejecting path instead, where the caller
- * finds out rather than being misled.
- */
-const BROWSER_TRUTH: Record<string, unknown> = {
-  'window:get-pinned': false,
-};
