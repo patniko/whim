@@ -1,4 +1,5 @@
 import React, { memo, useMemo } from 'react';
+import { Check, Info, MessageCircle, Square, TriangleAlert } from 'lucide-react';
 import type { ChatMessage, ElicitationFieldValue, ToolCallMessage } from '../../shared/chat-types';
 import { SUBAGENT_ROW } from './chat-events';
 import { UserBubble } from './tiles/UserBubble';
@@ -31,7 +32,7 @@ interface MessageListProps {
   historyPaging?: ChatHistoryPaging;
 }
 
-const EVENT_ICONS = { error: '⚠️', completed: '✓', stopped: '◼', info: 'ℹ️' };
+const EVENT_ICONS = { error: TriangleAlert, completed: Check, stopped: Square, info: Info };
 
 export const MessageList = memo(function MessageList({ messages, emptyText, historyPaging, ...handlers }: MessageListProps) {
   // A question has its own row while it is being asked. Saved history only has the tool call behind it.
@@ -44,7 +45,7 @@ export const MessageList = memo(function MessageList({ messages, emptyText, hist
     return (
       <div className="chat-messages">
         <div className="chat-empty-state">
-          <span className="chat-empty-icon" aria-hidden="true">💬</span>
+          <MessageCircle className="chat-empty-icon" size={32} strokeWidth={1.5} aria-hidden />
           <span>{emptyText}</span>
         </div>
       </div>
@@ -108,12 +109,10 @@ const MessageRow = memo(function MessageRow({
       return <ReasoningTile content={msg.content} isStreaming={msg.isStreaming} />;
     case 'approval':
       return <ApprovalTile {...msg} onRespond={onApprovalRespond} />;
-    case 'session_event':
-      return (
-        <div className={`chat-session-event ${msg.eventType}`}>
-          <span aria-hidden="true">{EVENT_ICONS[msg.eventType]}</span> {msg.message}
-        </div>
-      );
+    case 'session_event': {
+      const Icon = EVENT_ICONS[msg.eventType];
+      return <div className={`chat-session-event ${msg.eventType}`}><Icon size={12} aria-hidden /> {msg.message}</div>;
+    }
     case 'user_input':
       return <UserInputTile {...msg} onRespond={onUserInputRespond} />;
     case 'elicitation':

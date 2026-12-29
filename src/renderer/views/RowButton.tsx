@@ -1,23 +1,25 @@
 import React from 'react';
+import type { LucideIcon } from 'lucide-react';
 
 /** An icon button inside a row that does something when clicked itself. */
-export function RowButton({ label, icon, className, pressed, onClick }: {
+export function RowButton({ label, icon: Icon, tone, pressed, onClick }: {
   label: string;
-  icon: React.ReactNode;
-  className: string;
+  icon: LucideIcon;
+  /** The colour while pressed, or for `danger` while pointed at. */
+  tone?: 'danger' | 'warning' | 'success' | 'info';
   pressed?: boolean;
   onClick: () => void;
 }): React.ReactElement {
   return (
     <button
       type="button"
-      className={className}
+      className={tone ? `row-action row-action--${tone}` : 'row-action'}
       title={label}
       aria-label={label}
       aria-pressed={pressed}
       onClick={event => { event.stopPropagation(); onClick(); }}
     >
-      {icon}
+      <Icon size={14} aria-hidden />
     </button>
   );
 }

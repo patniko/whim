@@ -1,4 +1,5 @@
 import React from 'react';
+import { AlarmClock, ChartColumn, FolderOpen, Play, Plus, Trash2, TriangleAlert } from 'lucide-react';
 import { skillStore } from '../state/skill-store';
 import { spaceStore } from '../state/space-store';
 import { useStore } from './useStore';
@@ -55,14 +56,14 @@ const SkillRow = React.memo(function SkillRow({ skill, actions }: { skill: Skill
           {skill.name}
         </button>
         {skill.description ? <div className="skill-description">{skill.description}</div> : null}
-        {skill.problem ? <div className="skill-problem">⚠️ {skill.problem}</div> : null}
+        {skill.problem ? <div className="skill-problem"><TriangleAlert size={13} aria-hidden /> <span>{skill.problem}</span></div> : null}
         <div className="space-meta">
-          {scheduleText ? <span className="skill-schedule">⏰ {scheduleText}</span> : null}
+          {scheduleText ? <span className="skill-schedule"><AlarmClock size={11} aria-hidden /> {scheduleText}</span> : null}
           {suggested ? <span className="skill-schedule">Suggested: {formatScheduleLabel(suggested.frequency, suggested.time, suggested.day)}</span> : null}
           {nextRun ? <span className="skill-next-run">next: {nextRun}</span> : null}
           {skill.canvas && details?.output !== 'canvas' ? (
             <span className="skill-report" title="Publishes a report when it runs">
-              📊 report
+              <ChartColumn size={11} aria-hidden /> report
             </span>
           ) : null}
           {lastRun ? <span>last: {lastRun}</span> : null}
@@ -81,11 +82,11 @@ const SkillRow = React.memo(function SkillRow({ skill, actions }: { skill: Skill
         ) : null}
       </div>
       <div className="skill-actions">
-        <RowButton className="skill-action" icon="▶" label="Run now" onClick={() => actions.onRun(skill.id)} />
-        <RowButton className="skill-action" icon="⏰" label={skill.schedule ? 'Edit schedule' : 'Create schedule'} onClick={() => actions.onSchedule(skill.id)} />
-        <RowButton className="skill-action" icon="＋" label="New space for this skill" onClick={() => actions.onCreateSpace(skill.id)} />
-        <RowButton className="skill-action" icon="📁" label="Open folder" onClick={() => actions.onOpenFolder(skill.id)} />
-        <RowButton className="space-delete" icon="✕" label="Delete skill" onClick={() => actions.onDelete(skill.id)} />
+        <RowButton icon={Play} label="Run now" onClick={() => actions.onRun(skill.id)} />
+        <RowButton icon={AlarmClock} label={skill.schedule ? 'Edit schedule' : 'Create schedule'} onClick={() => actions.onSchedule(skill.id)} />
+        <RowButton icon={Plus} label="New space for this skill" onClick={() => actions.onCreateSpace(skill.id)} />
+        <RowButton icon={FolderOpen} label="Open folder" onClick={() => actions.onOpenFolder(skill.id)} />
+        <RowButton icon={Trash2} tone="danger" label="Delete skill" onClick={() => actions.onDelete(skill.id)} />
       </div>
     </div>
   );

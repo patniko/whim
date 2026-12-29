@@ -7,6 +7,36 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <!-- Icons from lucide.dev, drawn with <use>. The React parts import the same set. -->
+  <svg class="hidden" aria-hidden="true">
+    <symbol id="icon-arrow-left" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></symbol>
+    <symbol id="icon-bookmark-plus" viewBox="0 0 24 24"><path d="M12 7v6"/><path d="M15 10H9"/><path d="M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z"/></symbol>
+    <symbol id="icon-bot" viewBox="0 0 24 24"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></symbol>
+    <symbol id="icon-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol id="icon-circle-question-mark" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></symbol>
+    <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+    <symbol id="icon-code" viewBox="0 0 24 24"><path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/></symbol>
+    <symbol id="icon-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+    <symbol id="icon-corner-left-up" viewBox="0 0 24 24"><path d="M14 9 9 4 4 9"/><path d="M20 20h-7a4 4 0 0 1-4-4V4"/></symbol>
+    <symbol id="icon-ellipsis" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
+    <symbol id="icon-eye" viewBox="0 0 24 24"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="icon-file-code" viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 12.5 8 15l2 2.5"/><path d="m14 12.5 2 2.5-2 2.5"/></symbol>
+    <symbol id="icon-file-text" viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></symbol>
+    <symbol id="icon-file-type" viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M11 18h2"/><path d="M12 12v6"/><path d="M9 13v-.5a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 .5.5v.5"/></symbol>
+    <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+    <symbol id="icon-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></symbol>
+    <symbol id="icon-keyboard" viewBox="0 0 24 24"><path d="M10 8h.01"/><path d="M12 12h.01"/><path d="M14 8h.01"/><path d="M16 12h.01"/><path d="M18 8h.01"/><path d="M6 8h.01"/><path d="M7 16h10"/><path d="M8 12h.01"/><rect width="20" height="16" x="2" y="4" rx="2"/></symbol>
+    <symbol id="icon-mic" viewBox="0 0 24 24"><path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/></symbol>
+    <symbol id="icon-mouse-pointer-click" viewBox="0 0 24 24"><path d="M14 4.1 12 6"/><path d="m5.1 8-2.9-.8"/><path d="m6 12-1.9 2"/><path d="M7.2 2.2 8 5.1"/><path d="M9.037 9.69a.498.498 0 0 1 .653-.653l11 4.5a.5.5 0 0 1-.074.949l-4.349 1.041a1 1 0 0 0-.74.739l-1.04 4.35a.5.5 0 0 1-.95.074z"/></symbol>
+    <symbol id="icon-pin" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></symbol>
+    <symbol id="icon-play" viewBox="0 0 24 24"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/></symbol>
+    <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+    <symbol id="icon-puzzle" viewBox="0 0 24 24"><path d="M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z"/></symbol>
+    <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="icon-share" viewBox="0 0 24 24"><path d="M12 2v13"/><path d="m16 6-4-4-4 4"/><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/></symbol>
+    <symbol id="icon-smartphone" viewBox="0 0 24 24"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/></symbol>
+    <symbol id="icon-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  </svg>
   <div id="app">
     <!-- Quick start tour (shown before setup on a fresh install) -->
     <div id="tour-view" class="tour-view hidden">
@@ -87,7 +117,7 @@
         </section>
 
         <div class="tour-footer">
-          <span class="tour-footer-note">You can reopen this from <kbd>?</kbd> in the header.</span>
+          <span class="tour-footer-note">The <kbd>?</kbd> button shows this again.</span>
           <button type="button" id="tour-skip-all" class="tour-link-btn">Skip quick start</button>
         </div>
       </div>
@@ -165,10 +195,10 @@
           </button>
         </h1>
         <div class="header-actions">
-          <button id="pin-btn" class="header-icon-btn" title="Keep the pane open" aria-label="Keep the pane open" aria-pressed="false"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg></button>
-          <button id="remote-btn" class="header-icon-btn" title="Turn on remote control" aria-label="Remote control" aria-pressed="false"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/></svg></button>
-          <button id="help-btn" class="header-icon-btn" title="Help and keyboard shortcuts (?)" aria-label="Help and keyboard shortcuts"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg></button>
-          <button id="settings-btn" class="header-icon-btn" title="Settings" aria-label="Settings"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg></button>
+          <button id="pin-btn" class="header-icon-btn" title="Keep the pane open" aria-label="Keep the pane open" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-pin"/></svg></button>
+          <button id="remote-btn" class="header-icon-btn" title="Turn on remote control" aria-label="Remote control" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-smartphone"/></svg></button>
+          <button id="help-btn" class="header-icon-btn" title="Help and keyboard shortcuts (?)" aria-label="Help and keyboard shortcuts"><svg class="icon" aria-hidden="true"><use href="#icon-circle-question-mark"/></svg></button>
+          <button id="settings-btn" class="header-icon-btn" title="Settings" aria-label="Settings"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg></button>
         </div>
       </header>
 
@@ -203,7 +233,7 @@
           <button type="button" id="voice-discard">Discard</button>
         </div>
         <div id="input-hints" class="input-hints">
-          <kbd>Shift+Tab</kbd> search <span class="hint-sep">·</span> <kbd>Space</kbd> record
+          <span class="keys" data-hotkey="toggleSearch"></span> search <span class="hint-sep">·</span> <kbd>Space</kbd> record
         </div>
       </form>
 
@@ -228,64 +258,68 @@
       <div class="help-modal" role="document">
         <header class="help-header">
           <h1 id="help-title">Welcome to whim</h1>
-          <button id="help-close" class="header-icon-btn" title="Close (Esc)" aria-label="Close help">✕</button>
+          <button id="help-close" class="header-icon-btn" title="Close (Esc)" aria-label="Close help"><svg class="icon" aria-hidden="true"><use href="#icon-x"/></svg></button>
         </header>
-        <p class="help-intro">A few things that make whim fast. Reopen this anytime with the <kbd>?</kbd> in the header.</p>
+        <div id="help-body" class="help-body">
+          <p class="help-intro">A few things that make whim fast. The <kbd>?</kbd> button or key shows them again.</p>
 
-        <ul class="help-tips">
-          <li class="help-tip">
-            <span class="help-tip-icon" aria-hidden="true">⌨️</span>
-            <div class="help-tip-body">
-              <div class="help-tip-title">Summon whim from anywhere</div>
-              <div class="help-tip-text">Press <span class="help-keys" data-toggle-hotkey></span> to pop whim open, capture a thought, and dismiss.</div>
-            </div>
-          </li>
-          <li class="help-tip">
-            <span class="help-tip-icon" aria-hidden="true">🖱️</span>
-            <div class="help-tip-body">
-              <div class="help-tip-title">Or use the tray icon</div>
-              <div class="help-tip-text">whim always sits in the menu bar / system tray — click its icon any time to bring the pane back.</div>
-            </div>
-          </li>
-          <li class="help-tip">
-            <span class="help-tip-icon" aria-hidden="true">🎙️</span>
-            <div class="help-tip-body">
-              <div class="help-tip-title">Capture by voice</div>
-              <div class="help-tip-text">With the box empty, press <kbd>Space</kbd> to record. Transcription runs locally on your machine.</div>
-            </div>
-          </li>
-          <li class="help-tip">
-            <span class="help-tip-icon" aria-hidden="true">🤖</span>
-            <div class="help-tip-body">
-              <div class="help-tip-title">Put agents to work</div>
-              <div class="help-tip-text">Open a canvas, select text, and <strong>@mention</strong> an agent in a comment. A worker gets on with it.</div>
-            </div>
-          </li>
-          <li class="help-tip">
-            <span class="help-tip-icon" aria-hidden="true">📄</span>
-            <div class="help-tip-body">
-              <div class="help-tip-title">Open a canvas</div>
-              <div class="help-tip-text">Click a space (or press <kbd>Enter</kbd>) to open its canvas and write in it.</div>
-            </div>
-          </li>
-        </ul>
+          <ul class="help-tips">
+            <li class="help-tip">
+              <span class="help-tip-icon"><svg class="icon" aria-hidden="true"><use href="#icon-keyboard"/></svg></span>
+              <div class="help-tip-body">
+                <div class="help-tip-title">Summon whim from anywhere</div>
+                <div class="help-tip-text">Press <span class="keys" data-hotkey="toggleWindow"></span> to open whim, write down a thought, and hide it again.</div>
+              </div>
+            </li>
+            <li class="help-tip">
+              <span class="help-tip-icon"><svg class="icon" aria-hidden="true"><use href="#icon-mouse-pointer-click"/></svg></span>
+              <div class="help-tip-body">
+                <div class="help-tip-title">Or use the tray icon</div>
+                <div class="help-tip-text">whim's icon stays in the menu bar or system tray. Click it any time to bring the pane back.</div>
+              </div>
+            </li>
+            <li class="help-tip">
+              <span class="help-tip-icon"><svg class="icon" aria-hidden="true"><use href="#icon-mic"/></svg></span>
+              <div class="help-tip-body">
+                <div class="help-tip-title">Capture by voice</div>
+                <div class="help-tip-text">With the box empty, press <kbd>Space</kbd> to record. Transcription runs locally on your machine.</div>
+              </div>
+            </li>
+            <li class="help-tip">
+              <span class="help-tip-icon"><svg class="icon" aria-hidden="true"><use href="#icon-bot"/></svg></span>
+              <div class="help-tip-body">
+                <div class="help-tip-title">Put agents to work</div>
+                <div class="help-tip-text">Open a canvas, select text, and <strong>@mention</strong> an agent in a comment. A worker gets on with it.</div>
+              </div>
+            </li>
+            <li class="help-tip">
+              <span class="help-tip-icon"><svg class="icon" aria-hidden="true"><use href="#icon-file-text"/></svg></span>
+              <div class="help-tip-body">
+                <div class="help-tip-title">Open a canvas</div>
+                <div class="help-tip-text">Click a space, or press <span class="keys" data-hotkey="openSubmit"></span>, to open its canvas and write in it.</div>
+              </div>
+            </li>
+          </ul>
 
-        <div class="help-shortcuts">
-          <div class="help-shortcuts-title">Keyboard shortcuts</div>
-          <div class="help-shortcuts-grid">
-            <div class="help-sc"><span>Show or hide whim</span><span class="help-keys" data-toggle-hotkey></span></div>
-            <div class="help-sc"><span>Save, or open a canvas</span><span class="help-keys"><kbd>Enter</kbd></span></div>
-            <div class="help-sc"><span>Open in a new window</span><span class="help-keys"><kbd class="kbd-mod"></kbd><kbd>Enter</kbd></span></div>
-            <div class="help-sc"><span>Search</span><span class="help-keys"><kbd>Shift</kbd><kbd>Tab</kbd></span></div>
-            <div class="help-sc"><span>Switch profile</span><span class="help-keys"><kbd class="kbd-mod"></kbd><kbd>Shift</kbd><kbd>P</kbd></span></div>
-            <div class="help-sc"><span>Switch tabs</span><span class="help-keys"><kbd>←</kbd><kbd>→</kbd></span></div>
-            <div class="help-sc"><span>Move through a list</span><span class="help-keys"><kbd>↑</kbd><kbd>↓</kbd></span></div>
-            <div class="help-sc"><span>Comment on selection</span><span class="help-keys"><kbd class="kbd-mod"></kbd><kbd>Shift</kbd><kbd>M</kbd></span></div>
-            <div class="help-sc"><span>Fork selection to a space</span><span class="help-keys"><kbd class="kbd-mod"></kbd><kbd>Shift</kbd><kbd>F</kbd></span></div>
-            <div class="help-sc"><span>Extract selection to a page</span><span class="help-keys"><kbd class="kbd-mod"></kbd><kbd>Shift</kbd><kbd>O</kbd></span></div>
-            <div class="help-sc"><span>New page in a canvas</span><span class="help-keys"><kbd class="kbd-mod"></kbd><kbd>Shift</kbd><kbd>N</kbd></span></div>
-            <div class="help-sc"><span>Link to a space from a canvas</span><span class="help-keys"><kbd class="kbd-mod"></kbd><kbd>P</kbd></span></div>
-            <div class="help-sc"><span>Close or go back</span><span class="help-keys"><kbd>Esc</kbd></span></div>
+          <div class="help-shortcuts">
+            <div class="help-shortcuts-title">Keyboard shortcuts</div>
+            <dl class="help-shortcuts-list">
+              <div class="help-sc"><dt>Show or hide whim</dt><dd><span class="keys" data-hotkey="toggleWindow"></span></dd></div>
+              <div class="help-sc"><dt>Save what you wrote</dt><dd><span class="keys" data-keys="Enter"></span></dd></div>
+              <div class="help-sc"><dt>Open the selected space</dt><dd><span class="keys" data-hotkey="openSubmit"></span></dd></div>
+              <div class="help-sc"><dt>Open it in a new window</dt><dd><span class="keys" data-hotkey="popOutWindow"></span></dd></div>
+              <div class="help-sc"><dt>Search</dt><dd><span class="keys" data-hotkey="toggleSearch"></span></dd></div>
+              <div class="help-sc"><dt>Switch tabs</dt><dd><span class="keys" data-keys="Left"></span> <span class="keys" data-keys="Right"></span></dd></div>
+              <div class="help-sc"><dt>Move through a list</dt><dd><span class="keys" data-hotkey="navigateUp"></span> <span class="keys" data-hotkey="navigateDown"></span></dd></div>
+              <div class="help-sc"><dt>Switch profile</dt><dd><span class="keys" data-hotkey="switchProfile"></span></dd></div>
+              <div class="help-sc"><dt>Comment on the selected text</dt><dd><span class="keys" data-keys="CommandOrControl+Shift+M"></span></dd></div>
+              <div class="help-sc"><dt>Turn the selected text into a space</dt><dd><span class="keys" data-keys="CommandOrControl+Shift+F"></span></dd></div>
+              <div class="help-sc"><dt>Move the selected text to a page</dt><dd><span class="keys" data-keys="CommandOrControl+Shift+O"></span></dd></div>
+              <div class="help-sc"><dt>New page in a canvas</dt><dd><span class="keys" data-hotkey="canvasNewPage"></span></dd></div>
+              <div class="help-sc"><dt>Keep a canvas window on top</dt><dd><span class="keys" data-hotkey="canvasPinToTop"></span></dd></div>
+              <div class="help-sc"><dt>Link to a space</dt><dd><span class="keys" data-keys="CommandOrControl+P"></span></dd></div>
+              <div class="help-sc"><dt>Close or go back</dt><dd><span class="keys" data-hotkey="close"></span></dd></div>
+            </dl>
           </div>
         </div>
 
@@ -302,97 +336,97 @@
     <!-- Canvas view -->
     <div id="canvas-view" class="canvas-view hidden">
       <header>
-        <button id="canvas-back" class="header-icon-btn" title="Back" aria-label="Back">←</button>
+        <button id="canvas-back" class="header-icon-btn" title="Back" aria-label="Back"><svg class="icon" aria-hidden="true"><use href="#icon-arrow-left"/></svg></button>
         <div class="canvas-title-wrap">
           <button id="canvas-open-folder" class="canvas-title-folder hidden" data-for="space page skill" title="Open folder" aria-label="Open folder">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+            <svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg>
           </button>
           <h1 id="canvas-title" class="canvas-title-header"></h1>
           <button id="canvas-schedule-indicator" class="canvas-schedule-indicator hidden" title="Edit schedule">
-            <span class="canvas-schedule-icon" aria-hidden="true">🔄</span>
+            <svg class="icon" aria-hidden="true"><use href="#icon-clock"/></svg>
             <span id="canvas-schedule-indicator-label"></span>
           </button>
-          <button id="canvas-skill-launch" class="canvas-skill-launch hidden" data-for="skill" title="Run skill" aria-label="Run skill">▶</button>
+          <button id="canvas-skill-launch" class="header-icon-btn hidden" data-for="skill" title="Run skill" aria-label="Run skill"><svg class="icon" aria-hidden="true"><use href="#icon-play"/></svg></button>
         </div>
         <div class="header-actions">
           <span id="canvas-save-status" class="canvas-save-status"></span>
           <button id="canvas-save" class="canvas-save-btn hidden">Save</button>
           <div id="canvas-mode-toggle" class="mode-toggle-group" data-for="space page skill file">
             <button id="mode-toggle-rendered" class="mode-toggle-item active" title="Formatted text" aria-label="Formatted text" aria-pressed="true">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+              <svg class="icon" aria-hidden="true"><use href="#icon-eye"/></svg>
             </button>
             <button id="mode-toggle-raw" class="mode-toggle-item" title="Markdown source" aria-label="Markdown source" aria-pressed="false">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+              <svg class="icon" aria-hidden="true"><use href="#icon-code"/></svg>
             </button>
           </div>
           <button id="canvas-pin-top" class="header-icon-btn canvas-pin-top-btn" title="Keep on top" aria-label="Keep on top" aria-pressed="false">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
+            <svg class="icon" aria-hidden="true"><use href="#icon-pin"/></svg>
           </button>
           <div class="canvas-share-wrap" data-for="space page file">
             <button id="canvas-share-btn" class="header-icon-btn" title="Share canvas" aria-label="Share canvas">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" x2="12" y1="2" y2="15"/></svg>
+              <svg class="icon" aria-hidden="true"><use href="#icon-share"/></svg>
             </button>
             <div id="canvas-share-dropdown" class="canvas-menu-dropdown canvas-share-dropdown hidden">
               <div class="canvas-menu-section-label">Copy</div>
               <button class="canvas-menu-item" id="canvas-copy-md">
-                <span class="canvas-menu-icon" aria-hidden="true">⧉</span>
+                <svg class="icon canvas-menu-icon" aria-hidden="true"><use href="#icon-copy"/></svg>
                 <span>Copy as Markdown</span>
               </button>
               <div class="canvas-menu-separator"></div>
               <div class="canvas-menu-section-label">Share as</div>
               <button class="canvas-menu-item" data-share-format="pdf">
-                <span class="canvas-menu-icon" aria-hidden="true">📄</span>
+                <svg class="icon canvas-menu-icon" aria-hidden="true"><use href="#icon-file-text"/></svg>
                 <span>PDF</span>
               </button>
               <button class="canvas-menu-item" data-share-format="docx">
-                <span class="canvas-menu-icon" aria-hidden="true">📝</span>
+                <svg class="icon canvas-menu-icon" aria-hidden="true"><use href="#icon-file-type"/></svg>
                 <span>Word document</span>
               </button>
               <button class="canvas-menu-item" data-share-format="md">
-                <span class="canvas-menu-icon" aria-hidden="true">⤓</span>
+                <svg class="icon canvas-menu-icon" aria-hidden="true"><use href="#icon-file-code"/></svg>
                 <span>Markdown</span>
               </button>
               <div class="canvas-menu-separator"></div>
               <div class="canvas-menu-section-label">Save to folder</div>
               <div id="canvas-share-destinations"></div>
               <button class="canvas-menu-item" id="canvas-share-manage-dest">
-                <span class="canvas-menu-icon" aria-hidden="true">⚙</span>
+                <svg class="icon canvas-menu-icon" aria-hidden="true"><use href="#icon-settings"/></svg>
                 <span>Choose folders in Settings…</span>
               </button>
             </div>
           </div>
           <div class="canvas-menu-wrap" data-for="space page skill">
-            <button id="canvas-menu-btn" class="header-icon-btn canvas-menu-trigger" title="More actions" aria-label="More actions">⋯</button>
+            <button id="canvas-menu-btn" class="header-icon-btn canvas-menu-trigger" title="More actions" aria-label="More actions"><svg class="icon" aria-hidden="true"><use href="#icon-ellipsis"/></svg></button>
             <div id="canvas-menu-dropdown" class="canvas-menu-dropdown hidden">
               <button id="canvas-launch" class="canvas-menu-item" data-for="space skill">
-                <span class="canvas-menu-icon" aria-hidden="true">▶</span>
+                <svg class="icon canvas-menu-icon" aria-hidden="true"><use href="#icon-play"/></svg>
                 <span class="canvas-menu-label" id="canvas-launch-label">Run canvas</span>
               </button>
               <button id="canvas-schedule" class="canvas-menu-item" data-for="skill">
-                <span class="canvas-menu-icon" aria-hidden="true">🕐</span>
+                <svg class="icon canvas-menu-icon" aria-hidden="true"><use href="#icon-clock"/></svg>
                 <span class="canvas-menu-label" id="canvas-schedule-label">Set schedule…</span>
               </button>
               <button id="canvas-mark-complete" class="canvas-menu-item" data-for="space">
-                <span class="canvas-menu-icon" aria-hidden="true">✓</span>
+                <svg class="icon canvas-menu-icon" aria-hidden="true"><use href="#icon-check"/></svg>
                 <span>Mark as done</span>
               </button>
               <button id="canvas-history-btn" class="canvas-menu-item" data-for="space">
-                <span class="canvas-menu-icon" aria-hidden="true">🕘</span>
+                <svg class="icon canvas-menu-icon" aria-hidden="true"><use href="#icon-history"/></svg>
                 <span>Version history</span>
               </button>
               <button id="canvas-manage-skills" class="canvas-menu-item" data-for="space">
-                <span class="canvas-menu-icon" aria-hidden="true">🧩</span>
+                <svg class="icon canvas-menu-icon" aria-hidden="true"><use href="#icon-puzzle"/></svg>
                 <span>Link skills…</span>
               </button>
               <button id="canvas-save-as-skill" class="canvas-menu-item" data-for="space page">
-                <span class="canvas-menu-icon" aria-hidden="true">⧉</span>
+                <svg class="icon canvas-menu-icon" aria-hidden="true"><use href="#icon-bookmark-plus"/></svg>
                 <span>Save as a skill…</span>
               </button>
               <div class="canvas-menu-separator" data-for="space page"></div>
               <div class="canvas-menu-section-label" data-for="space page">Pages</div>
               <div id="canvas-pages" class="canvas-pages" data-for="space page"></div>
               <button id="canvas-new-page" class="canvas-menu-item" data-for="space page">
-                <span class="canvas-menu-icon" aria-hidden="true">＋</span>
+                <svg class="icon canvas-menu-icon" aria-hidden="true"><use href="#icon-plus"/></svg>
                 <span>New page…</span>
               </button>
             </div>
@@ -418,7 +452,7 @@
         <div id="canvas-history-panel" class="canvas-history-panel hidden">
           <div class="history-panel-header">
             <span class="history-panel-title">Version history</span>
-            <button id="canvas-history-close" class="header-icon-btn" title="Close" aria-label="Close version history">✕</button>
+            <button id="canvas-history-close" class="header-icon-btn" title="Close" aria-label="Close version history"><svg class="icon" aria-hidden="true"><use href="#icon-x"/></svg></button>
           </div>
           <div id="canvas-history-list" class="history-list"></div>
         </div>

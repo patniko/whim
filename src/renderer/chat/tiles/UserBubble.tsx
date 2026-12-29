@@ -1,4 +1,5 @@
 import React from 'react';
+import { Paperclip } from 'lucide-react';
 import type { ChatAttachment } from '../../../shared/chat-types';
 
 interface UserBubbleProps {
@@ -17,7 +18,7 @@ export function UserBubble({ content, timestamp, attachments }: UserBubbleProps)
         <div className="chat-attachment-chips">
           {attachments.map(attachment => (
             <span key={attachment.path} className="chat-attachment-chip" title={attachment.path}>
-              📎 {attachment.name}
+              <Paperclip size={11} aria-hidden /> <span className="chat-chip-name">{attachment.name}</span>
             </span>
           ))}
         </div>

@@ -1,4 +1,5 @@
 import React from 'react';
+import { TriangleAlert } from 'lucide-react';
 
 interface ApprovalTileProps {
   requestId: string;
@@ -32,7 +33,7 @@ export function ApprovalTile({ requestId, permissionKind, intention, path, detai
   const exact = detail || path;
   return (
     <div className={`chat-approval-tile ${responded ? 'responded' : 'pending'}`} role="group" aria-label="Permission request">
-      <div aria-hidden="true">⚠️</div>
+      <TriangleAlert className="approval-icon" size={16} aria-hidden />
       <div className="chat-approval-body">
         <div className="chat-approval-label">Permission needed</div>
         <div className="chat-approval-kind">{describePermission(permissionKind)}</div>

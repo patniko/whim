@@ -1,5 +1,5 @@
 import React from 'react';
-import { FileText, Smartphone } from 'lucide-react';
+import { Cloud, FileText, Flame, Hourglass, Lock, MessageCircleQuestionMark, Smartphone, Trash2, TriangleAlert } from 'lucide-react';
 import type { AgentListAllItem } from '../../shared/ipc-contract';
 import { getAPI } from '../ipc-client';
 import { aggregateSandboxBlocks, planIncidentResolve, type SandboxResolveDecision } from '../lib/sandbox-incidents';
@@ -68,27 +68,27 @@ const WorkerCard = React.memo(function WorkerCard({ agent, place, steps, prompts
       <div className="agent-card-header">
         <span className="agent-card-icon" role="img" aria-label={STATUS_WORDS[status]}><AgentStatusIcon status={status} /></span>
         <span className="agent-card-name">{place}</span>
-        {status === 'waiting-approval' ? <span className="session-badge agent-attention">⏳ needs you</span> : null}
-        {cloud ? <span className="agent-card-source">🤖 Copilot cloud agent</span> : null}
+        {status === 'waiting-approval' ? <span className="session-badge agent-attention"><Hourglass size={11} aria-hidden /> needs you</span> : null}
+        {cloud ? <span className="agent-card-source"><Cloud size={12} aria-hidden /> Copilot cloud agent</span> : null}
         <div className="agent-card-actions">
           {alive && agent.sandboxed ? (
-            <RowButton className="agent-card-sandbox-btn active" icon="🔒" pressed
+            <RowButton icon={Lock} tone="success" pressed
               label="Sandbox is on. Turn it off for this worker" onClick={() => actions.onDisableSandbox(agent.agentId)} />
           ) : null}
           {alive ? (
-            <RowButton className={`agent-card-yolo-btn${agent.yoloMode ? ' active' : ''}`} icon="🔥" pressed={agent.yoloMode}
+            <RowButton icon={Flame} tone="warning" pressed={agent.yoloMode}
               label={agent.yoloMode ? 'Yolo mode is on: everything is approved. Turn it off' : 'Turn on yolo mode: approve everything automatically'}
               onClick={() => actions.onToggleYolo(agent.agentId, !agent.yoloMode)} />
           ) : null}
           {alive && agent.source === 'sdk' ? (
-            <RowButton className={`agent-card-remote-btn${remote?.enabled ? ' active' : ''}`} icon={<Smartphone size={13} aria-hidden />} pressed={!!remote?.enabled}
+            <RowButton icon={Smartphone} tone="info" pressed={!!remote?.enabled}
               label={remote?.enabled ? 'Remote control is on. Show the link' : 'Turn on remote control'}
               onClick={() => actions.onToggleRemote(agent, remote)} />
           ) : null}
           {hasCanvas ? (
-            <RowButton className="agent-card-canvas-btn" icon={<FileText size={13} aria-hidden />} label="Open canvas" onClick={() => actions.onOpenCanvas(agent.spaceId)} />
+            <RowButton icon={FileText} label="Open canvas" onClick={() => actions.onOpenCanvas(agent.spaceId)} />
           ) : null}
-          <RowButton className="agent-card-delete-btn" icon="✕" label="Delete worker" onClick={() => actions.onDelete(agent.agentId)} />
+          <RowButton icon={Trash2} tone="danger" label="Delete worker" onClick={() => actions.onDelete(agent.agentId)} />
         </div>
       </div>
       <button type="button" data-row-open className="row-open agent-card-title">
@@ -129,7 +129,7 @@ function QuestionPanel({ text, answer }: { text: string; answer: () => void }): 
   return (
     <div className="agent-card-approval" onClick={event => event.stopPropagation()}>
       <div className="approval-header">
-        <span className="approval-icon" aria-hidden="true">💬</span>
+        <MessageCircleQuestionMark className="approval-icon" size={16} aria-hidden />
         <div className="approval-info">
           <span className="approval-label">Question for you</span>
           <span className="approval-reason">{text}</span>
@@ -147,7 +147,7 @@ function ApprovalPanel({ request, actions }: { request: PromptOf<'approval'>; ac
   return (
     <div className="agent-card-approval" onClick={event => event.stopPropagation()}>
       <div className="approval-header">
-        <span className="approval-icon" aria-hidden="true">⚠️</span>
+        <TriangleAlert className="approval-icon" size={16} aria-hidden />
         <div className="approval-info">
           <span className="approval-label">Permission needed</span>
           <span className="approval-kind">{label}</span>
@@ -196,7 +196,7 @@ function SandboxBlockPanel({ block, requestIds, actions }: {
   return (
     <div className="agent-card-sandbox-block" onClick={event => event.stopPropagation()}>
       <div className="sandbox-block-header">
-        <span className="sandbox-block-icon" aria-hidden="true">🔒</span>
+        <Lock className="sandbox-block-icon" size={16} aria-hidden />
         <div className="sandbox-block-info">
           <span className="sandbox-block-title">
             {afterwards ? 'The sandbox may have blocked this command' : BLOCKED_TITLES[block.kind]}

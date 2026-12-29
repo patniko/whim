@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FileText, LoaderCircle, Smartphone, SquareTerminal } from 'lucide-react';
+import { ChevronDown, Cpu, FileText, Flame, Folder, LoaderCircle, Lock, Smartphone, SquareTerminal } from 'lucide-react';
 import type { ChatAttachment, ChatEvent, ChatMessage, ElicitationFieldValue, SessionEventMessage } from '../../shared/chat-types';
 import type { AgentListAllItem } from '../../shared/ipc-contract';
 import type { WhimAPI } from '../../shared/whim-api';
@@ -428,17 +428,17 @@ function ChatSession({
   // A browser can't pass these along with the first message, so there they appear once the worker runs.
   const toolbar = (agentId || !inBrowser) && (
     <>
-      {inBrowser ? folderName && <span className="chat-toolbar-item" title={folder.path}>📂 {folderName}</span> : (folder.path || !agentId) && (
+      {inBrowser ? folderName && <span className="chat-toolbar-item" title={folder.path}><Folder size={13} aria-hidden /> {folderName}</span> : (folder.path || !agentId) && (
         <button type="button" className="chat-toolbar-item" title={agentId ? `Open ${folder.path}` : folder.path || undefined}
           aria-label={agentId ? `Open folder ${folderName}` : `Folder for this worker: ${folderName || 'none'}`}
           onClick={() => agentId ? void attempt(() => whimAPI.openPath(folder.path), "The folder couldn't be opened.") : void chooseFolder()}>
-          <span aria-hidden="true">📂</span>
+          <Folder size={13} aria-hidden />
           <span className="chat-toolbar-text">{folderName || 'Choose a folder'}</span>
-          {!agentId && <span aria-hidden="true">▾</span>}
+          {!agentId && <ChevronDown size={12} aria-hidden />}
         </button>
       )}
       <label className="chat-toolbar-item" title="Model">
-        <span aria-hidden="true">🧠</span>
+        <Cpu size={13} aria-hidden />
         <select className="chat-toolbar-select" aria-label="Model" value={worker.model ?? ''}
           onChange={event => change({ model: event.target.value || null }, id => whimAPI.setChatModel(id, event.target.value))}>
           {(!agentId || !worker.model) && (
@@ -451,7 +451,7 @@ function ChatSession({
       <button type="button" className={`chat-toolbar-item chat-yolo${worker.yoloMode ? ' active' : ''}`} aria-pressed={worker.yoloMode}
         title={worker.yoloMode ? 'Approves everything without asking' : 'Asks before anything risky. Turn on to approve everything without asking.'}
         onClick={() => change({ yoloMode: !worker.yoloMode }, id => whimAPI.setAgentYolo(id, !worker.yoloMode))}>
-        <span aria-hidden="true">🔥</span> YOLO
+        <Flame size={13} aria-hidden /> YOLO
       </button>
     </>
   );
@@ -481,7 +481,7 @@ function ChatSession({
 
       {worker.sandboxed && (
         <div className="chat-sandbox-banner">
-          <span aria-hidden="true">🔒</span>
+          <Lock size={13} aria-hidden />
           <strong>Sandbox on</strong>
           <span className="chat-sandbox-banner-sub">This worker can only use what its sandbox allows.</span>
           {agentId && !inBrowser && (

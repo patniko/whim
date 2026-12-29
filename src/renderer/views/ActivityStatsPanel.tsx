@@ -136,7 +136,7 @@ export function ActivityGraph({ days }: { days: ActivityDay[] }): React.ReactEle
                   key={day.date}
                   className="activity-dot"
                   data-level={intensityLevel(dayWeight(day), max)}
-                  title={`${formatDayLabel(day.date)} — ${day.spaces} space${day.spaces === 1 ? '' : 's'}, ${day.agents} agent${day.agents === 1 ? '' : 's'}${day.tokens > 0 ? `, ${compactNumber(day.tokens)} tokens` : ''}`}
+                  title={`${formatDayLabel(day.date)} — ${day.spaces} space${day.spaces === 1 ? '' : 's'}, ${day.agents} worker${day.agents === 1 ? '' : 's'}${day.tokens > 0 ? `, ${compactNumber(day.tokens)} tokens` : ''}`}
                 />
               ) : (
                 <div key={`pad-${wi}-${di}`} className="activity-dot activity-dot--pad" />

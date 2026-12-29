@@ -1,4 +1,5 @@
 import React, { useState, useRef, useLayoutEffect } from 'react';
+import { Brain } from 'lucide-react';
 
 interface ReasoningTileProps {
   content: string;
@@ -26,7 +27,7 @@ export function ReasoningTile({ content, isStreaming }: ReasoningTileProps) {
         onClick={() => setCollapsed(!collapsed)}
         aria-expanded={!collapsed}
       >
-        <span className={`chat-reasoning-icon ${isStreaming ? 'pulse' : ''}`} aria-hidden="true">🧠</span>
+        <Brain className={`chat-reasoning-icon ${isStreaming ? 'pulse' : ''}`} size={14} aria-hidden />
         <span className="chat-reasoning-label">
           {isStreaming ? 'Thinking…' : 'Thought process'}
         </span>

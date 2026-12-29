@@ -410,12 +410,12 @@ describe('opening and closing documents', () => {
     await start('canvas');
     await openSpace('plan');
     await click('#canvas-menu-btn');
-    await click(labelled('📄Venue ideas'));
+    await click(labelled('Venue ideas'));
     expect(sentTo('canvas-window:open-page')).toEqual([[expect.objectContaining({ kind: 'page', spaceId: 'plan', page: 'venue-ideas' })]]);
 
     await load({ kind: 'page', spaceId: 'plan', page: 'venue-ideas', title: 'Venue ideas' });
     await click('#canvas-menu-btn');
-    await click(labelled('↰Back to the canvas'));
+    await click(labelled('Back to the canvas'));
     expect(sentTo('canvas-window:open')).toEqual([[expect.objectContaining({ kind: 'space', id: 'plan' })]]);
   });
 });

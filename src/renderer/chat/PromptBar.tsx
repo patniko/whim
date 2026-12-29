@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Paperclip } from 'lucide-react';
 import type { ChatAttachment } from '../../shared/chat-types';
 import type { WhimAPI } from '../../shared/whim-api';
 
@@ -137,7 +138,7 @@ export function PromptBar({
         <div className="chat-prompt-attachments">
           {draft.attachments.map(file => (
             <span key={file.path} className="chat-prompt-attachment" title={file.path}>
-              📎 {file.name}
+              <Paperclip size={11} aria-hidden /> <span className="chat-chip-name">{file.name}</span>
               <button
                 type="button"
                 className="chat-prompt-attachment-remove"
@@ -181,7 +182,7 @@ export function PromptBar({
               }}
             />
             <button type="button" className="chat-prompt-attach-btn" onClick={() => fileInput.current?.click()} title="Attach files" aria-label="Attach files">
-              📎
+              <Paperclip size={15} aria-hidden />
             </button>
           </>
         )}

@@ -6,6 +6,7 @@ import {
   modifierEventToAccelerator,
 } from './lib/hotkeys';
 import { describeError } from './lib/describe-error';
+import { icon } from './lib/icon';
 import { isValidTint } from './lib/tint';
 import { DEFAULT_HOTKEYS } from '../shared/hotkeys';
 import { splitComments } from '../shared/canvas-document';
@@ -1370,7 +1371,7 @@ async function loadHotkeys(): Promise<void> {
     currentHotkeys = { ...DEFAULT_HOTKEYS };
   }
   settingsController?.renderHotkeysTab();
-  syncToggleHotkeyLabels();
+  syncHotkeyLabels();
 }
 
 // Load hotkeys on init, and follow changes made from any other window
@@ -2016,18 +2017,11 @@ function closeCanvasPanels(): boolean {
 createMenu(element('canvas-menu-btn'), element('canvas-menu-dropdown'), () => void renderPages());
 createMenu(element('canvas-share-btn'), element('canvas-share-dropdown'), () => void renderShareDestinations());
 
-function menuItem(icon: string, label: string, run: () => void): HTMLButtonElement {
+function menuItem(iconName: string, label: string, run: () => void): HTMLButtonElement {
   const item = document.createElement('button');
   item.type = 'button';
   item.className = 'canvas-menu-item';
-  const mark = document.createElement('span');
-  mark.className = 'canvas-menu-icon';
-  mark.setAttribute('aria-hidden', 'true');
-  mark.textContent = icon;
-  const text = document.createElement('span');
-  text.className = 'canvas-menu-label';
-  text.textContent = label;
-  item.append(mark, text);
+  item.append(icon(iconName, 'canvas-menu-icon'), textElement('span', 'canvas-menu-label', label));
   item.addEventListener('click', run);
   return item;
 }
@@ -2154,9 +2148,9 @@ async function renderPages(): Promise<void> {
   if (documents.current() !== doc) return;
   const here = doc!.target.kind === 'page' ? doc!.target.page : null;
   list.replaceChildren(
-    ...(here ? [menuItem('↰', 'Back to the canvas', () => openSpace(spaceId))] : []),
+    ...(here ? [menuItem('corner-left-up', 'Back to the canvas', () => openSpace(spaceId))] : []),
     ...pages.filter(page => page !== here).map(page =>
-      menuItem('📄', page.charAt(0).toUpperCase() + page.slice(1).replace(/-/g, ' '), () => openPage(spaceId, page))),
+      menuItem('file-text', page.charAt(0).toUpperCase() + page.slice(1).replace(/-/g, ' '), () => openPage(spaceId, page))),
   );
 }
 
@@ -2239,7 +2233,7 @@ async function renderShareDestinations(): Promise<void> {
     return;
   }
   list.replaceChildren(...destinations.map(({ id: destination, label, path, defaultFormat }) => {
-    const item = menuItem('📁', label, () => share(async (id) => {
+    const item = menuItem('folder', label, () => share(async (id) => {
       status.show(`Saving to ${label}…`, { lasting: true });
       unlessFailed(await whimAPI.exportCanvasToDestination(id, destination), `whim couldn't save to ${label}. Try again.`);
       return `Saved to ${label}.`;
@@ -2294,9 +2288,9 @@ function linkSkills(skillIds: string[]): void {
   renderSkillChips();
 }
 
-function textElement(tag: 'span' | 'div', className: string, text: string): HTMLElement {
+function textElement(tag: 'span' | 'div' | 'kbd', className: string, text: string): HTMLElement {
   const holder = document.createElement(tag);
-  holder.className = className;
+  if (className) holder.className = className;
   holder.textContent = text;
   return holder;
 }
@@ -3398,28 +3392,15 @@ function formattedToggleAccelerator(): string {
   return formatAccelerator(toggleAccelerator(), hotkeyPlatform);
 }
 
-/** Per-key labels for the toggle accelerator, e.g. ['\u2318', '\u21e7', 'Space']. */
-function toggleAcceleratorParts(): string[] {
-  return toggleAccelerator()
-    .split('+')
-    .map(token => token.trim())
-    .filter(Boolean)
-    .map(token => formatAccelerator(token, hotkeyPlatform));
-}
-
-/** Keep every "toggle whim" hint in the UI showing the *current* binding. */
-function syncToggleHotkeyLabels(): void {
+/** Fill in every shortcut on the page: fixed ones from `data-keys`, and the current one for a `data-hotkey`. */
+function syncHotkeyLabels(): void {
+  for (const place of document.querySelectorAll<HTMLElement>('.keys')) {
+    const { keys, hotkey } = place.dataset;
+    const accelerator = keys ?? currentHotkeys[hotkey!] ?? '';
+    place.replaceChildren(...accelerator.split('+').filter(Boolean)
+      .map(key => textElement('kbd', '', formatAccelerator(key.trim(), hotkeyPlatform))));
+  }
   const label = formattedToggleAccelerator();
-  const parts = toggleAcceleratorParts();
-  document.querySelectorAll('[data-toggle-hotkey]').forEach(el => {
-    el.textContent = '';
-    for (const part of parts) {
-      const kbd = document.createElement('kbd');
-      kbd.textContent = part;
-      el.appendChild(kbd);
-    }
-    if (!el.childElementCount) el.textContent = label;
-  });
   if (!stopTourRecording) tourHotkeyChip.textContent = label;
   tourTrayKeys.textContent = label;
 }
@@ -3460,7 +3441,7 @@ function renderTour(): void {
   tourTrayHideFallback.classList.toggle('hidden', tourToggleRegistered || tourDone.trayHide);
   tourHotkeyReset.classList.toggle('hidden', toggleAccelerator() === DEFAULT_HOTKEYS.toggleWindow);
 
-  syncToggleHotkeyLabels();
+  syncHotkeyLabels();
 }
 
 function tourGoToStep(step: TourStep): void {
@@ -3847,7 +3828,6 @@ function isHelpOpen(): boolean {
 
 function openHelp(): void {
   if (isHelpOpen()) return;
-  syncToggleHotkeyLabels();
   const focused = document.activeElement as HTMLElement | null;
   // Keep the keyboard inside the dialog. Messages stay readable beside it.
   const behind = [...document.body.children, ...appEl.children]
@@ -3861,6 +3841,7 @@ function openHelp(): void {
     else descInput.focus();
   };
   helpOverlay.classList.remove('hidden');
+  element('help-body').scrollTop = 0;
   helpGotItBtn.focus();
 }
 

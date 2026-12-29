@@ -1,6 +1,8 @@
 import React from 'react';
+import { Calendar, Check, Target, User, X } from 'lucide-react';
 import { spaceStore } from '../state/space-store';
 import { dueInfo } from './list-utils';
+import { RowButton } from './RowButton';
 import { useStore } from './useStore';
 
 export interface FocusBannerActions {
@@ -17,16 +19,16 @@ export function FocusBanner({ actions }: { actions: FocusBannerActions }): React
   const due = dueInfo(space);
   return (
     <section className="focus-banner" aria-label="Focused space">
-      <div className="focus-label" aria-hidden="true">🎯 FOCUSED</div>
+      <div className="focus-label" aria-hidden="true"><Target size={13} /> FOCUSED</div>
       <div className="focus-content">
         <button type="button" className="row-open focus-desc" onClick={() => actions.onOpen(space.id)}>{space.description || 'Untitled'}</button>
         <div className="focus-meta">
-          {space.client ? <span>👤 {space.client} </span> : null}
-          {due.label ? <span className={due.overdue ? 'focus-due overdue' : 'focus-due'}>📅 {due.label}</span> : null}
+          {space.client ? <span><User size={12} aria-hidden /> {space.client}</span> : null}
+          {due.label ? <span className={due.overdue ? 'focus-due overdue' : 'focus-due'}><Calendar size={12} aria-hidden /> {due.label}</span> : null}
         </div>
       </div>
-      <button type="button" className="focus-action" title="Mark as done" aria-label="Mark as done" onClick={() => actions.onDone(space.id)}>✓</button>
-      <button type="button" className="focus-action" title="Stop focusing" aria-label="Stop focusing" onClick={actions.onClear}>✕</button>
+      <RowButton icon={Check} label="Mark as done" onClick={() => actions.onDone(space.id)} />
+      <RowButton icon={X} label="Stop focusing" onClick={actions.onClear} />
     </section>
   );
 }

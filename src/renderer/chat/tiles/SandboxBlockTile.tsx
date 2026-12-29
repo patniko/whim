@@ -1,4 +1,5 @@
 import React from 'react';
+import { Lock } from 'lucide-react';
 import { isWebRemote } from '../../transport-mode';
 
 type SandboxDecision = 'allow-once' | 'allow-for-session' | 'disable';
@@ -33,7 +34,7 @@ const BLOCKED: Record<SandboxBlockTileProps['kind'], string> = {
 const OUTCOMES: Record<SandboxDecision | 'deny', string> = {
   'allow-once': '✓ Allowed once',
   'allow-for-session': '✓ Allowed for this worker',
-  'disable': '🔓 Sandbox turned off',
+  'disable': '✓ Sandbox turned off',
   'deny': '✗ Blocked',
 };
 
@@ -72,7 +73,7 @@ export function SandboxBlockTile({
   return (
     <div className={`chat-sandbox-block agent-card-sandbox-block ${responded ? 'responded' : ''}`} role="group" aria-label="Sandbox request">
       <div className="sandbox-block-header">
-        <span className="sandbox-block-icon" aria-hidden="true">🔒</span>
+        <Lock className="sandbox-block-icon" size={16} aria-hidden />
         <div className="sandbox-block-info">
           <span className="sandbox-block-title">
             {afterTheFact ? 'The sandbox may have stopped this command' : `The sandbox blocked ${BLOCKED[kind]}`}

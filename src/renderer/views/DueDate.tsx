@@ -1,4 +1,5 @@
 import React from 'react';
+import { Calendar } from 'lucide-react';
 import type { SpaceSummary } from '../../shared/paging';
 import { dueInfo } from './list-utils';
 
@@ -74,7 +75,7 @@ export function DueDateBadge({ space, edit }: { space: SpaceSummary; edit: () =>
       title="Change the due date"
       onClick={event => { event.stopPropagation(); edit(); }}
     >
-      📅 {label}
+      <Calendar size={12} aria-hidden /> {label}
     </button>
   );
 }

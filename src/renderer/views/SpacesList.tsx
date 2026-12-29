@@ -1,4 +1,7 @@
 import React from 'react';
+import {
+  Calendar, ChartColumn, Check, GitPullRequest, Hourglass, Lightbulb, Repeat, Target, Trash2, User, X, Zap,
+} from 'lucide-react';
 import type { AgentListAllItem } from '../../shared/ipc-contract';
 import type { SpaceSummary as Space } from '../../shared/paging';
 import type { RecallMatch, Skill, SpaceCanvasArtifact } from '../../shared/types';
@@ -36,9 +39,9 @@ function WorkerChip({ agent, needsYou, onOpen }: {
   onOpen: SpacesListActions['onOpenWorker'];
 }): React.ReactElement {
   const cloud = agent.source === 'cca';
-  const [icon, look, state] = needsYou || agent.status === 'waiting-approval' ? ['⏳', 'waiting', 'needs you']
-    : agent.status === 'running' ? (cloud ? ['🔀', 'cloud', 'working'] : ['⚡', 'running', 'working'])
-    : agent.status === 'completed' ? ['✓', 'completed', 'done'] : ['✗', 'failed', 'failed'];
+  const [Icon, look, state] = needsYou || agent.status === 'waiting-approval' ? [Hourglass, 'waiting', 'needs you'] as const
+    : agent.status === 'running' ? (cloud ? [GitPullRequest, 'cloud', 'working'] as const : [Zap, 'running', 'working'] as const)
+    : agent.status === 'completed' ? [Check, 'completed', 'done'] as const : [X, 'failed', 'failed'] as const;
   const text = agent.selectedText || agent.summary || 'Worker';
   return (
     <button
@@ -49,7 +52,7 @@ function WorkerChip({ agent, needsYou, onOpen }: {
       aria-label={`Worker, ${state}: ${text}`}
       onClick={event => { event.stopPropagation(); onOpen(agent); }}
     >
-      <span className="mini-agent-icon">{icon}</span>
+      <Icon className="mini-agent-icon" size={11} aria-hidden />
       <span className="mini-agent-label">{text}</span>
     </button>
   );
@@ -102,7 +105,7 @@ const SpaceRow = React.memo(function SpaceRow({
         className={done ? 'space-check checked' : 'space-check'}
         onClick={event => { event.stopPropagation(); actions.onToggleDone(space.id); }}
       >
-        {done ? '✓' : ''}
+        {done ? <Check size={12} strokeWidth={3} aria-hidden /> : null}
       </button>
       <div className="space-content">
         <button type="button" data-row-open className={running > 0 ? 'row-open space-desc agent-active' : 'row-open space-desc'}>{title}</button>
@@ -119,15 +122,15 @@ const SpaceRow = React.memo(function SpaceRow({
               title={`Open report: ${report.title}`}
               onClick={event => { event.stopPropagation(); actions.onOpenReport(space.id, report.artifactId); }}
             >
-              📊 {report.status || 'Report'}
+              <ChartColumn size={11} aria-hidden /> {report.status || 'Report'}
             </button>
           ) : null}
-          {space.client ? <span>👤 {space.client}</span> : null}
+          {space.client ? <span><User size={12} aria-hidden /> {space.client}</span> : null}
           {editingDue ? null : <DueDateBadge space={space} edit={() => setEditingDue(true)} />}
-          {space.recurrence ? <span className="recurring-badge" title="Repeats">↻</span> : null}
-          {running > 0 ? <span className="session-badge running">⚡ {running} working</span> : null}
-          {waiting ? <span className="session-badge agent-attention">⏳ needs you</span> : null}
-          {failed ? <span className="session-badge agent-failed-badge">✗ failed</span> : null}
+          {space.recurrence ? <span title="Repeats"><Repeat size={12} role="img" aria-label="Repeats" /></span> : null}
+          {running > 0 ? <span className="session-badge running"><Zap size={11} aria-hidden /> {running} working</span> : null}
+          {waiting ? <span className="session-badge agent-attention"><Hourglass size={11} aria-hidden /> needs you</span> : null}
+          {failed ? <span className="session-badge agent-failed-badge"><X size={11} aria-hidden /> failed</span> : null}
           <span>{timeAgo(space.updated_at)}</span>
         </div>
         {editingDue ? (
@@ -142,25 +145,25 @@ const SpaceRow = React.memo(function SpaceRow({
         ) : null}
         {recallHint ? (
           <div className="recall-hint">
-            💡 Similar: &quot;{recallHint.description}&quot;{recallHint.completed_at ? ` (done ${timeAgo(recallHint.completed_at)})` : ''}
+            <Lightbulb size={12} aria-hidden />
+            <span>Similar: &quot;{recallHint.description}&quot;{recallHint.completed_at ? ` (done ${timeAgo(recallHint.completed_at)})` : ''}</span>
           </div>
         ) : null}
       </div>
       {done ? null : (
         <>
           {space.due_at || space.due_at_utc ? null : (
-            <RowButton className="space-focus" icon="📅" label="Set a due date" onClick={() => setEditingDue(true)} />
+            <RowButton icon={Calendar} label="Set a due date" onClick={() => setEditingDue(true)} />
           )}
           <RowButton
-            className={isFocused ? 'space-focus is-focused' : 'space-focus'}
-            icon="🎯"
+            icon={Target}
             label={isFocused ? 'Stop focusing on this space' : 'Focus on this space'}
             pressed={isFocused}
             onClick={() => actions.onFocus(space.id)}
           />
         </>
       )}
-      <RowButton className="space-delete" icon="✕" label="Delete space" onClick={() => actions.onDelete(space.id)} />
+      <RowButton icon={Trash2} tone="danger" label="Delete space" onClick={() => actions.onDelete(space.id)} />
     </div>
   );
 });
