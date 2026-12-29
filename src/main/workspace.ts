@@ -809,9 +809,9 @@ export async function getDocumentHistory(workspaceRoot: string, filePath: string
   });
 }
 
-/** A document's text at a commit. */
+/** A document's text at a commit, or at HEAD. */
 export async function getDocumentVersion(workspaceRoot: string, filePath: string, sha: string): Promise<string> {
-  if (/^[0-9a-f]{7,64}$/.test(sha)) {
+  if (/^(?:HEAD|[0-9a-f]{7,64})$/.test(sha)) {
     for (const file of bothPlaces(workspaceRoot, filePath)) {
       try { return await runGitOutput(workspaceRoot, ['show', `${sha}:./${file}`]); } catch { /* it was in the other place */ }
     }
@@ -975,7 +975,7 @@ const PAGE_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 const RESERVED_PAGE_NAMES = new Set(['canvas', 'uploads', 'reports', '.whim', '.workspace', '.git', '.ds_store']);
 
 /** Validate and normalize a page name to a safe filename slug. */
-export function sanitizePageName(name: string): string | null {
+function sanitizePageName(name: string): string | null {
   // Normalize: trim, lowercase, replace spaces/underscores with hyphens, strip invalid chars
   let slug = name.trim().toLowerCase()
     .replace(/[\s_]+/g, '-')

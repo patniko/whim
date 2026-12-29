@@ -327,6 +327,7 @@ function updateGitSyncBar(sync: GitSyncStatus | null): void {
   gitSyncBar.classList.toggle('hidden', !sync && !updateBannerVisible);
   gitSyncBranch.textContent = available && sync.branch ? `⎇ ${sync.branch}` : '';
   gitSyncStatusEl.textContent = !sync ? ''
+    : sync.problem ? `⚠ ${sync.problem}`
     : !available ? NOT_SYNCED[sync.unavailableReason ?? 'no-upstream']
     : sync.ahead === 0 && sync.behind === 0 ? '✓ synced' : '';
   gitSyncBehindCount.textContent = String(sync?.behind ?? 0);
@@ -1712,9 +1713,6 @@ let unusedSpaceId: string | null = null;
 const SAVE_PROBLEMS = {
   fallback: "whim couldn't save this. Your changes are still here; try again.",
   recording_not_saved: "whim couldn't add your recording to this canvas. Try again, or it is lost.",
-  not_found: 'This was deleted. Copy your text to keep it.',
-  no_workspace: 'No workspace is open. Copy your text to keep it.',
-  not_in_workspace: 'This file is no longer in your workspace. Copy your text to keep it.',
 };
 
 const documents = createDocumentSession({
@@ -1761,14 +1759,9 @@ const documents = createDocumentSession({
     }
   },
 
-  unavailable({ target }, error) {
+  unavailable(_doc, error) {
     updateCanvasControls();
-    showCanvasMessage(describeError(error, {
-      fallback: "whim couldn't open this. Close it and try again.",
-      not_found: DELETED[target.kind],
-      read_failed: DELETED[target.kind],
-      not_in_workspace: "This file isn't in your workspace, so whim can't open it.",
-    }));
+    showCanvasMessage(describeError(error, { fallback: "whim couldn't open this. Close it and try again." }));
   },
 
   async leave({ id }, save) {
@@ -1807,13 +1800,6 @@ const documents = createDocumentSession({
     await whimAPI.delete(id).catch(error => console.error('[canvas] could not discard a blank space', error));
   },
 });
-
-const DELETED: Record<CanvasTarget['kind'], string> = {
-  space: 'This space was deleted.',
-  page: 'This page was deleted.',
-  skill: 'This skill was deleted.',
-  file: 'This file was moved or deleted.',
-};
 
 function loadCanvasSkills(): Promise<void> {
   return loadSkillsSnapshot(whimAPI, { force: true });
@@ -1955,7 +1941,7 @@ whimAPI.onSpaceDeleted(({ spaceId }) => {
   }
   void documents.discard().then(() => {
     updateCanvasControls();
-    showCanvasMessage(DELETED.space);
+    showCanvasMessage('This space was deleted.');
   });
 });
 
@@ -2464,8 +2450,6 @@ function leavePreview(): void {
 
 /** Load the document again. Its file is the only place the current text is kept. */
 async function showCurrentVersion(doc: WindowDocument): Promise<void> {
-  // Reading starts following the file, so stop first or it is followed twice.
-  await whimAPI.closeCanvas(doc.id, null);
   const result = await whimAPI.readCanvas(doc.id);
   if (result.error) throw new Error(result.error);
   await unmountCanvas(false);

@@ -7,9 +7,7 @@ import { DocumentError } from './open-document';
  */
 export function explain(error: unknown, whatFailed: string): string {
   console.warn('[web]', whatFailed, error);
-  if (error instanceof DocumentError && error.message === 'not_found') {
-    return `${whatFailed} It was deleted or moved.`;
-  }
+  if (error instanceof DocumentError) return explainResult(error.message, whatFailed);
   if (error instanceof WebRemoteError && error.code !== 'request_failed') return `${whatFailed} ${error.message}`;
   return `${whatFailed} Try again.`;
 }

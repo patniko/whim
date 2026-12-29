@@ -173,9 +173,9 @@ function usualAnswers(): Record<string, Answer> {
     'personas:save': () => ({ ok: true }),
     'skill:list': () => skills,
 
-    'canvas:read': (id: string) => files.has(id) ? { content: files.get(id) } : { content: '', error: 'not_found' },
+    'canvas:read': (id: string) => files.has(id) ? { content: files.get(id) } : { content: '', error: 'This space was deleted.' },
     'canvas:write': (id: string, content: string) => {
-      if (!files.has(id)) return { success: false, error: 'not_found' };
+      if (!files.has(id)) return { success: false, error: 'This space was deleted. Copy your text to keep it.' };
       files.set(id, content);
       return { success: true };
     },
@@ -709,6 +709,12 @@ describe('Git sync', () => {
   it('says why there is no sync', async () => {
     await start();
     expect($('#git-sync-status').textContent).toBe("Not synced: this folder isn't a Git repository");
+  });
+
+  it('says when Git failed in the background', async () => {
+    sync = { available: true, branch: 'main', ahead: 0, behind: 0, problem: "Git couldn't reach the remote." };
+    await start();
+    expect($('#git-sync-status').textContent).toBe("⚠ Git couldn't reach the remote.");
   });
 
   it('starts a worker when both sides changed', async () => {

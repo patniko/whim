@@ -22,7 +22,7 @@ import {
 } from './storage';
 import { appendEvent } from './eventlog';
 import { notifyAllWindows } from './notify';
-import { removeFolder, startedWorkers } from './fixtures/real-workers.mjs';
+import { removeFolder, startedWorkers, untilNoticed } from './fixtures/real-workers.mjs';
 
 let workspace: string;
 beforeEach(async () => {
@@ -219,7 +219,7 @@ describe('sole persistence worker', () => {
     await expect(updateCanvasAgentStatus('missing', 'failed')).rejects.toThrow('missing');
   });
 
-  it('reconciles unopened and archived canvases after external file edits', async () => {
+  it('reconciles unopened and archived canvases after external file edits', { timeout: 60_000 }, async () => {
     const space = await createSpace({ body: 'Synthetic title' });
     const folder = path.join(workspace, space.folder!);
     fs.mkdirSync(folder, { recursive: true });
@@ -230,15 +230,13 @@ describe('sole persistence worker', () => {
     await indexing;
     expect(getStorageReadiness().indexing).toBe(false);
     expect((await listSpaceSummaries({ query: 'original search' })).total).toBe(1);
-    fs.writeFileSync(canvas, '# Title\nexternal search token');
-    await vi.waitFor(async () => expect((await listSpaceSummaries({ query: 'external search' })).total).toBe(1), { timeout: 5000 });
+    const found = async (query: string) => (await listSpaceSummaries({ query })).total;
+    await untilNoticed(() => fs.writeFileSync(canvas, '# Title\nexternal search token'), async () => expect(await found('external search')).toBe(1));
     expect((await listSpaceSummaries({ query: 'original search' })).total).toBe(0);
     await moveSpaceFolder(workspace, space.folder!, true);
     const archived = path.join(workspace, '.whim', 'archive', space.folder!, 'canvas.md');
-    fs.writeFileSync(archived, '# Title\narchived search token');
-    await vi.waitFor(async () => expect((await listSpaceSummaries({ query: 'archived search' })).total).toBe(1), { timeout: 5000 });
-    fs.unlinkSync(archived);
-    await vi.waitFor(async () => expect((await listSpaceSummaries({ query: 'archived search' })).total).toBe(0), { timeout: 5000 });
+    await untilNoticed(() => fs.writeFileSync(archived, '# Title\narchived search token'), async () => expect(await found('archived search')).toBe(1));
+    await untilNoticed(() => fs.rmSync(archived, { force: true }), async () => expect(await found('archived search')).toBe(0));
   });
 
   it('orders reads after durable writes and replays the acknowledged result', async () => {

@@ -115,7 +115,11 @@ function scheduleCheck(key: string): void {
   pendingChecks.set(key, setTimeout(() => {
     pendingChecks.delete(key);
     void Promise.all([...openDocuments.values()].filter(open => open.key === key).map(checkDocument))
-      .catch(error => console.error('[canvas-watcher] Could not check a canvas for changes:', error));
+      .catch(error => {
+        // The update would be missed otherwise, until the file changes again.
+        if (/Storage busy/.test(String(error))) scheduleCheck(key);
+        else console.error('[canvas-watcher] Could not check a canvas for changes:', error);
+      });
   }, DEBOUNCE_MS));
 }
 

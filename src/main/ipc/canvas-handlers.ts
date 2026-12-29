@@ -11,7 +11,7 @@ import { resolveLinkTarget, type LinkTarget } from '../canvas/link-target';
 /** Space lookup for the canvas file resolver, which stays database-agnostic. */
 const spaceFolderLookup = async (spaceId: string): Promise<string | null> => (await getSpace(spaceId))?.folder ?? null;
 
-const NO_WORKSPACE = 'Choose a workspace first.';
+const NO_WORKSPACE = 'No workspace is open.';
 
 /** Decide what a link means, or null when there is no workspace to decide against. */
 async function resolveLinkFor(documentId: string, url: string): Promise<LinkTarget | null> {
@@ -21,8 +21,6 @@ async function resolveLinkFor(documentId: string, url: string): Promise<LinkTarg
 }
 
 async function readDocumentFor(documentId: string): Promise<{ content: string; error?: string }> {
-  // Clients offer to choose a workspace when they see this code.
-  if (!getOpenWorkspace()) return { content: '', error: 'no_workspace' };
   try {
     return { content: await openDocument(documentId) };
   } catch (error) {
@@ -118,7 +116,7 @@ export function registerCanvasHandlers(): void {
     const workspace = getOpenWorkspace();
     if (!workspace) return { success: false, page: '', error: NO_WORKSPACE };
     const folder = await prepareSpaceFolder(workspace, spaceId);
-    if (!folder) return { success: false, page: '', error: 'This space no longer exists.' };
+    if (!folder) return { success: false, page: '', error: 'This space was deleted.' };
 
     const result = await createPage(workspace, folder, pageName);
     if ('error' in result) return { success: false, page: '', error: result.error };
@@ -130,7 +128,7 @@ export function registerCanvasHandlers(): void {
     const workspace = getOpenWorkspace();
     if (!workspace) return { pages: [], error: NO_WORKSPACE };
     const folder = await prepareSpaceFolder(workspace, spaceId);
-    if (!folder) return { pages: [], error: 'This space no longer exists.' };
+    if (!folder) return { pages: [], error: 'This space was deleted.' };
     return { pages: await listPages(workspace, folder) };
   });
 

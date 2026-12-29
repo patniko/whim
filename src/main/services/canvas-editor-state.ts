@@ -18,7 +18,6 @@ import { parseSyntheticPageId } from './comment-launch-target';
 
 const FILE_PREFIX = '__file__';
 const SKILL_PREFIX = '__skill__';
-const MAX_CHARACTERS = 8 * 1024 * 1024;
 const MAX_ATTEMPTS = 5;
 
 /**
@@ -29,24 +28,33 @@ const lastServed = new Map<string, string>();
 /** Two workspaces can have a skill with the same id. */
 const servedKey = (documentId: string) => `${getOpenWorkspace()}\n${documentId}`;
 
-export function rememberCanvasEditorContent(documentId: string, content: string): void {
+function rememberServed(documentId: string, content: string): void {
   const key = servedKey(documentId);
   lastServed.delete(key);
   lastServed.set(key, content);
   if (lastServed.size > 64) lastServed.delete(lastServed.keys().next().value!);
 }
 
+/** The document can't be reached, so what a client still shows may be the only copy of it. */
+class DocumentUnavailable extends Error {}
+
+const deleted = (documentId: string) => new DocumentUnavailable(
+  documentId.startsWith(FILE_PREFIX) ? 'This file was moved or deleted.'
+    : documentId.startsWith(SKILL_PREFIX) ? 'This skill was deleted.'
+      : parseSyntheticPageId(documentId) ? 'This page was deleted.'
+        : 'This space was deleted.');
+
 /** Find the file behind a document id. */
 export async function resolveDocument(documentId: string): Promise<DocumentFile> {
   const workspace = getOpenWorkspace();
-  if (!workspace) throw new UserFacingError('Choose a workspace first.');
+  if (!workspace) throw new DocumentUnavailable('No workspace is open.');
 
   if (documentId.startsWith(FILE_PREFIX)) {
     let filePath = '';
     try { filePath = decodeURIComponent(documentId.slice(FILE_PREFIX.length)); } catch { /* refused below */ }
     // The id can come from a browser, so it must not reach beyond the workspace.
     if (!path.isAbsolute(filePath) || !/\.md$/i.test(filePath) || !isPathContainedBy(workspace, filePath)) {
-      throw new UserFacingError('Only Markdown files in this workspace can be opened as a canvas.');
+      throw new DocumentUnavailable("This isn't a Markdown file in your workspace, so whim can't open it.");
     }
     filePath = followMovedFile(workspace, filePath);
     return { documentId, workspace, filePath, folder: path.dirname(filePath) };
@@ -54,14 +62,14 @@ export async function resolveDocument(documentId: string): Promise<DocumentFile>
 
   if (documentId.startsWith(SKILL_PREFIX)) {
     const skill = await getSkill(documentId.slice(SKILL_PREFIX.length));
-    if (!skill) throw new UserFacingError('This skill no longer exists.');
+    if (!skill) throw deleted(documentId);
     return { documentId, workspace, filePath: skill.filePath, folder: null };
   }
 
   const page = parseSyntheticPageId(documentId);
   const spaceId = page?.realSpaceId ?? documentId;
   const name = await prepareSpaceFolder(workspace, spaceId);
-  if (!name) throw new UserFacingError('This space no longer exists.');
+  if (!name) throw deleted(documentId);
   const folder = resolveSpaceFolder(workspace, name);
   if (!page) return { documentId, workspace, filePath: path.join(folder, 'canvas.md'), folder, spaceId };
   const pagePath = resolvePagePath(workspace, name, page.pageName);
@@ -117,8 +125,8 @@ export async function readDocumentText(documentId: string): Promise<string> {
 export async function openDocument(documentId: string): Promise<string> {
   return withDocument(documentId, async document => {
     const content = await readText(document);
-    if (content === undefined) throw new UserFacingError('This file no longer exists.');
-    rememberCanvasEditorContent(documentId, content);
+    if (content === undefined) throw deleted(documentId);
+    rememberServed(documentId, content);
     documentOpened(document, content);
     return content;
   });
@@ -130,7 +138,6 @@ export async function openDocument(documentId: string): Promise<string> {
  */
 export async function saveDocument(documentId: string, content: string, base?: string): Promise<CanvasSaveResult> {
   try {
-    if (content.length > MAX_CHARACTERS) throw new UserFacingError('This canvas is too long to save. Move part of it to a page.');
     const stored = await withDocument(documentId, async document => {
       const disk = await readText(document);
       const start = base ?? lastServed.get(servedKey(documentId));
@@ -140,12 +147,13 @@ export async function saveDocument(documentId: string, content: string, base?: s
         merged = await mergeCanvasDocuments(start, content, disk, mergeText);
       }
       if (merged !== disk) await writeText(document, merged, disk);
-      if (base === undefined) rememberCanvasEditorContent(documentId, merged);
+      if (base === undefined) rememberServed(documentId, merged);
       return merged;
     });
     return stored === content ? { success: true } : { success: true, content: stored };
   } catch (error) {
-    return { success: false, error: describeDocumentError(error, "This canvas couldn't be saved. Your text is still here; try again.") };
+    const reason = describeDocumentError(error, "whim couldn't save this. Your text is still here.");
+    return { success: false, error: error instanceof DocumentUnavailable ? `${reason} Copy your text to keep it.` : reason };
   }
 }
 
@@ -177,6 +185,11 @@ export async function restoreDocument(documentId: string, sha: string): Promise<
       const current = await readText(document);
       try {
         await commitNow(workspace);
+        // Git leaves out what it ignores, and folders that are repositories themselves.
+        const saved = await getDocumentVersion(workspace, filePath, 'HEAD').catch(() => undefined);
+        if (current !== undefined && saved?.replace(/\r\n/g, '\n') !== current.replace(/\r\n/g, '\n')) {
+          throw new UserFacingError("Git doesn't track this file.");
+        }
       } catch (error) {
         throw new UserFacingError(`The current version couldn't be saved first, so nothing was restored. ${(error as Error).message}`);
       }
@@ -192,13 +205,14 @@ export async function restoreDocument(documentId: string, sha: string): Promise<
   }
 }
 
-/** Say what went wrong in words the user can act on. */
+/** Say what went wrong in words the user can act on. Clients show them as they are. */
 export function describeDocumentError(error: unknown, fallback: string): string {
-  if (error instanceof UserFacingError) return error.message;
+  if (error instanceof DocumentUnavailable || error instanceof UserFacingError) return error.message;
   console.error('[canvas]', error);
   const text = String(error);
   if (/ENOSPC/.test(text)) return 'Your disk is full. Free up some space and try again.';
   if (/EACCES|EPERM|EROFS/.test(text)) return "whim isn't allowed to change this file.";
+  if (/document_too_large/.test(text)) return 'whim can open and save documents up to 8 MB. Move part of this one to another file.';
   if (/merge_resource_limit|merge_timeout/.test(text)) {
     return 'This canvas was changed somewhere else too, and it is too long to combine both versions. Copy your changes, then open it again.';
   }

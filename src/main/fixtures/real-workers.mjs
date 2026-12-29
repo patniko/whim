@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterAll } from 'vitest';
+import { afterAll, vi } from 'vitest';
 import { build } from 'esbuild';
 
 /** Every worker a test has started, the latest last. */
@@ -40,6 +40,14 @@ export async function withRealWorkers(actual) {
       }
     },
   };
+}
+
+/** The system can miss a change made just after it began to watch a folder, so make it again until whim notices. */
+export async function untilNoticed(change, expected) {
+  await vi.waitFor(async () => {
+    try { await expected(); }
+    catch (error) { change(); throw error; }
+  }, { timeout: 20_000, interval: 500 });
 }
 
 /** Windows can hold on to files for a moment after they were closed. */

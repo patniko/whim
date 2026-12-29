@@ -2,7 +2,7 @@ import { parentPort, workerData } from 'worker_threads';
 import { performance } from 'perf_hooks';
 import * as database from './database';
 import { getActivityStats } from './activity-stats';
-import { initWorkspace, readCanvas, initSpaceCanvas, ensureSpaceCanvas, materializeSpaceCanvas,
+import { initWorkspace, readCanvas, materializeSpaceCanvas,
   moveSpaceFolder, deleteSpaceFolder, saveAttachment, createPage, readPage, listPages } from './workspace';
 import { getSkillSchedule, listSkillSchedules, importSkillSchedules, saveSkillSchedule,
   clearSkillSchedule, deleteSkillSchedule, claimScheduledRun,
@@ -34,12 +34,11 @@ const commands: StorageCommands = {
   openRuntimeHistory: (...args) => runtimeHistory.open(...args),
   appendRuntimeHistory: (...args) => runtimeHistory.append(...args),
   queryRuntimeHistory: (...args) => runtimeHistory.page(...args),
-  removeRuntimeHistory: (...args) => runtimeHistory.remove(...args),
   syncCanvasBatch(root, cursor) {
     canvasSearch.start(root);
     return database.syncCanvasBatch(root, cursor);
   },
-  readCanvas, initSpaceCanvas, ensureSpaceCanvas, materializeSpaceCanvas,
+  readCanvas, materializeSpaceCanvas,
   moveSpaceFolder, deleteSpaceFolder, saveAttachment, createPage, readPage, listPages,
   getSkillSchedule, listSkillSchedules, importSkillSchedules, saveSkillSchedule,
   clearSkillSchedule, deleteSkillSchedule, claimScheduledRun,

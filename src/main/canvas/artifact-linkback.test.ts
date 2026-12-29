@@ -150,7 +150,7 @@ describe('linkArtifactIntoDocument', () => {
 
   it('rejects publication when the document is gone', async () => {
     await expect(linkInto({ pageName: 'nope' })).rejects.toThrow();
-    await expect(linkInto({ spaceId: 'missing' })).rejects.toThrow('This space no longer exists.');
+    await expect(linkInto({ spaceId: 'missing' })).rejects.toThrow('This space was deleted.');
     expect(fs.existsSync(file('nope.md'))).toBe(false);
   });
 });

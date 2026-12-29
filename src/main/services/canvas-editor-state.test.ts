@@ -12,14 +12,15 @@ vi.mock('../notify', () => ({ notifyAllWindows: (...event: [string, ...any[]]) =
 vi.mock('../config', () => ({ getConfigValue: (key: string) => ({ workspace: app.workspace, sessions: {} })[key] }));
 vi.mock('../window-manager', () => ({ openFileInNewWindow: vi.fn(), isWorkspaceMdFile: () => true }));
 
-import { removeFolder } from '../fixtures/real-workers.mjs';
+import { removeFolder, untilNoticed } from '../fixtures/real-workers.mjs';
 import { stopAllWatchers } from '../canvas-watcher';
 import { registerCanvasHandlers } from '../ipc/canvas-handlers';
 import { callRegisteredHandler } from '../ipc/registry';
-import { closeDatabase, createSpace, getSpaceSummary, indexSkills, initDatabase } from '../storage';
+import { closeDatabase, createSpace, deleteSpace, getSpaceSummary, indexSkills, initDatabase, withStorageBarrier } from '../storage';
 import { commitNow, drainGitOperations, getDbPath, getLogRoot, initWorkspace } from '../workspace';
 import { completeSpace, reopenSpace } from './space-status';
 import { editDocument, resolveDocument } from './canvas-editor-state';
+import { resolveCommentLaunchTarget } from './comment-launch-target';
 import type { Space } from '../../shared/types';
 import { joinComments, splitCanvasDocument } from '../../shared/canvas-document';
 
@@ -160,6 +161,16 @@ describe('saving', () => {
     expect(fs.readFileSync(path.join(app.workspace, '.whim', 'archive', space.folder!, 'canvas.md'), 'utf8')).toBe(edited);
   });
 
+  it('saves only what it can open again', async () => {
+    // Three bytes each, so this is within the limit as a number of characters.
+    const long = '文'.repeat(3 * 1024 * 1024);
+    const { content } = await call('canvas:read', space.id);
+    expect(await call('canvas:write', space.id, long, content)).toEqual({ success: false, error: expect.stringContaining('up to 8 MB') });
+    expect(await textOf(space.id)).toBe(content);
+    fs.writeFileSync(await fileOf(space.id), long);
+    expect(await call('canvas:read', space.id)).toEqual({ content: '', error: expect.stringContaining('up to 8 MB') });
+  });
+
   it('updates the title in the list', async () => {
     const { content } = await call('canvas:read', space.id);
     await call('canvas:write', space.id, content.replace('# Plan', '# Better plan'), content);
@@ -167,48 +178,87 @@ describe('saving', () => {
     expect(await getSpaceSummary(space.id)).toMatchObject({ description: 'Better plan' });
   });
 
+  it('finds a page by the name its file has, for editing and for agents', async () => {
+    const file = path.join(path.dirname(await fileOf(space.id)), 'Meeting Notes.md');
+    fs.writeFileSync(file, 'Agreed\n');
+    expect(await call('canvas:list-pages', space.id)).toEqual({ pages: ['Meeting Notes'] });
+    const id = `__page__${space.id}/Meeting%20Notes`;
+    expect(await call('canvas:read', id)).toEqual({ content: 'Agreed\n' });
+    expect(await resolveCommentLaunchTarget(id, app.workspace)).toMatchObject({ documentPath: file, documentDisplayName: 'Meeting Notes.md' });
+    expect(await resolveCommentLaunchTarget(`__page__${space.id}/other`, app.workspace)).toEqual({ error: 'page_not_found' });
+  });
+
+  it('says when a document is gone, and to keep what is still on screen', async () => {
+    const { content } = await call('canvas:read', space.id);
+    await deleteSpace(space.id);
+    expect(await call('canvas:read', space.id)).toEqual({ content: '', error: 'This space was deleted.' });
+    expect(await call('canvas:write', space.id, `${content}More`, content))
+      .toEqual({ success: false, error: 'This space was deleted. Copy your text to keep it.' });
+  });
+
   it('only opens Markdown files inside the workspace', async () => {
     const outside = path.join(path.dirname(app.workspace), 'outside.md');
     for (const file of [outside, path.join(app.workspace, '..', 'outside.md'), path.join(app.workspace, 'data.json'), 'docs/notes.md']) {
       const id = `__file__${encodeURIComponent(file)}`;
-      expect(await call('canvas:read', id)).toEqual({ content: '', error: expect.stringContaining('Only Markdown files') });
+      expect(await call('canvas:read', id)).toEqual({ content: '', error: expect.stringContaining("isn't a Markdown file in your workspace") });
       expect(await call('canvas:write', id, 'text')).toMatchObject({ success: false });
     }
     expect(fs.existsSync(outside)).toBe(false);
   });
 });
 
-describe('noticing changes made elsewhere', () => {
+describe('noticing changes made elsewhere', { timeout: 30_000 }, () => {
   it('reports each of them once, and its own saves only when they happen', async () => {
     const { content } = await call('canvas:read', space.id);
     const file = await fileOf(space.id);
     const saved = `${content}\nSaved here\n`;
     await call('canvas:write', space.id, saved, content);
-    // Many editors replace a file instead of writing into it.
-    fs.writeFileSync(`${file}.tmp`, '# Renamed\n');
-    fs.renameSync(`${file}.tmp`, file);
-    await vi.waitFor(() => expect(app.sent).toContainEqual(['space:title-updated', { spaceId: space.id, title: 'Renamed' }]), 5000);
+    await untilNoticed(() => {
+      // Many editors replace a file instead of writing into it.
+      fs.writeFileSync(`${file}.tmp`, '# Renamed\n');
+      fs.renameSync(`${file}.tmp`, file);
+    }, () => expect(app.sent).toContainEqual(['space:title-updated', { spaceId: space.id, title: 'Renamed' }]));
     expect(updatesOf(space.id)).toEqual([saved, '# Renamed\n']);
   });
 
   it('follows a space into the archive and back', async () => {
     await call('canvas:read', space.id);
     const completed = (await completeSpace(space, {}))!;
-    fs.writeFileSync(await fileOf(space.id), 'Archived\n');
-    await vi.waitFor(() => expect(updatesOf(space.id)).toEqual(['Archived\n']), 5000);
+    const archived = await fileOf(space.id);
+    await untilNoticed(() => fs.writeFileSync(archived, 'Archived\n'), () => expect(updatesOf(space.id)).toEqual(['Archived\n']));
     await reopenSpace(completed, {}, 'unarchived');
-    fs.writeFileSync(await fileOf(space.id), 'Open again\n');
-    await vi.waitFor(() => expect(updatesOf(space.id)).toEqual(['Archived\n', 'Open again\n']), 5000);
+    const open = await fileOf(space.id);
+    await untilNoticed(() => fs.writeFileSync(open, 'Open again\n'), () => expect(updatesOf(space.id)).toEqual(['Archived\n', 'Open again\n']));
+  });
+
+  it('catches up when storage was too busy to look', async () => {
+    await call('canvas:read', space.id);
+    const file = await fileOf(space.id);
+    let release!: () => void;
+    let barrier!: Promise<void>;
+    await new Promise<void>(held => {
+      barrier = withStorageBarrier(() => {
+        held();
+        return new Promise(resolve => { release = resolve; });
+      });
+    });
+    const waiting = Array.from({ length: 256 }, () => getSpaceSummary(space.id));
+    await expect(getSpaceSummary(space.id)).rejects.toThrow('Storage busy');
+    fs.writeFileSync(file, 'Changed meanwhile\n');
+    await new Promise(resolve => { setTimeout(resolve, 1500); });
+    release();
+    await Promise.all([barrier, ...waiting]);
+    await vi.waitFor(() => expect(updatesOf(space.id)).toEqual(['Changed meanwhile\n']), { timeout: 20_000 });
   });
 
   it('catches up when a workspace switch is cancelled', async () => {
     await call('canvas:read', space.id);
     const resume = stopAllWatchers();
-    fs.writeFileSync(await fileOf(space.id), 'Missed\n');
+    const file = await fileOf(space.id);
+    fs.writeFileSync(file, 'Missed\n');
     await resume();
     expect(updatesOf(space.id)).toEqual(['Missed\n']);
-    fs.writeFileSync(await fileOf(space.id), 'Noticed\n');
-    await vi.waitFor(() => expect(updatesOf(space.id)).toEqual(['Missed\n', 'Noticed\n']), 5000);
+    await untilNoticed(() => fs.writeFileSync(file, 'Noticed\n'), () => expect(updatesOf(space.id)).toEqual(['Missed\n', 'Noticed\n']));
   });
 });
 
@@ -239,6 +289,19 @@ describe('version history', () => {
 
     const result = await call('canvas:restore', space.id, oldest.sha);
     expect(result).toMatchObject({ success: false, error: expect.stringContaining('nothing was restored') });
+    expect(await textOf(space.id)).toBe('Only here\n');
+  });
+
+  it('keeps the current text when Git no longer tracks the file', async () => {
+    await call('canvas:read', space.id);
+    await commitNow(app.workspace);
+    const { commits: [oldest] } = await call('canvas:history', space.id);
+    git('rm', '--cached', '--quiet', '-r', space.folder!);
+    fs.appendFileSync(path.join(app.workspace, '.gitignore'), `${space.folder}/\n`);
+    fs.writeFileSync(await fileOf(space.id), 'Only here\n');
+
+    expect(await call('canvas:restore', space.id, oldest.sha))
+      .toMatchObject({ success: false, error: expect.stringContaining('nothing was restored') });
     expect(await textOf(space.id)).toBe('Only here\n');
   });
 
@@ -289,6 +352,6 @@ describe('adding files', () => {
     expect(await upload(space.id, size)).toMatchObject({ relativePath: 'uploads/a photo.png' });
     expect(fs.statSync(path.join(app.workspace, space.folder!, 'uploads', 'a photo.png')).size).toBe(size);
     expect(await upload(space.id, size + 1)).toMatchObject({ error: expect.stringContaining('25 MB') });
-    expect(await upload('__skill__missing')).toMatchObject({ error: 'This skill no longer exists.' });
+    expect(await upload('__skill__missing')).toMatchObject({ error: 'This skill was deleted.' });
   });
 });

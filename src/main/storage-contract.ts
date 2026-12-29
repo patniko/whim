@@ -12,7 +12,7 @@ import type { RuntimeHistory } from './runtime-history';
 
 export type StorageCommands = Omit<typeof Database, 'getDatabase' | 'isInitialized'>
   & typeof Skills
-  & Pick<typeof Workspace, 'readCanvas' | 'initSpaceCanvas' | 'ensureSpaceCanvas' | 'materializeSpaceCanvas' | 'moveSpaceFolder' | 'deleteSpaceFolder' | 'saveAttachment' | 'createPage' | 'readPage' | 'listPages'>
+  & Pick<typeof Workspace, 'readCanvas' | 'materializeSpaceCanvas' | 'moveSpaceFolder' | 'deleteSpaceFolder' | 'saveAttachment' | 'createPage' | 'readPage' | 'listPages'>
   & Pick<typeof Schedules, 'getSkillSchedule' | 'listSkillSchedules' | 'importSkillSchedules' | 'saveSkillSchedule' | 'clearSkillSchedule' | 'deleteSkillSchedule' | 'claimScheduledRun' | 'recordScheduledRunLaunch' | 'completeScheduledRun' | 'failScheduledRun'>
   & Pick<typeof Artifacts, 'bindArtifact' | 'publishArtifact' | 'acknowledgeArtifactPublication' | 'setArtifactStatus' | 'getArtifact' | 'listArtifacts' | 'writeArtifactFile'>
   & {
@@ -27,7 +27,6 @@ export type StorageCommands = Omit<typeof Database, 'getDatabase' | 'isInitializ
   openRuntimeHistory: RuntimeHistory['open'];
   appendRuntimeHistory: RuntimeHistory['append'];
   queryRuntimeHistory: RuntimeHistory['page'];
-  removeRuntimeHistory: RuntimeHistory['remove'];
 };
 export interface StorageNotification { notification: true; channel: string; args: unknown[]; }
 export type StorageMethod = keyof StorageCommands;

@@ -5,6 +5,9 @@ import { ensureSpaceCanvas, initSpaceCanvas, isPathContainedBy } from './workspa
 import { assignSpaceFolder, getSpace, updateCanvasContent } from './database';
 import { syncDirectory, writeAll } from './persistence-snapshot';
 
+/** The longest document whim opens or saves. What it saves it must be able to open again. */
+const MAX_DOCUMENT_BYTES = 8 * 1024 * 1024;
+
 /**
  * The name of a space's folder, or null when there is no such space. Creates
  * what is missing: capture returns before the folder is written, and spaces from
@@ -67,13 +70,14 @@ export function checkDocumentPath(root: string, filePath: string): void {
 export function readDocument(filePath: string, root: string, strict = false): string {
   if (!isPathContainedBy(root, filePath)) throw new Error('Document is outside the permitted workspace');
   if (strict) checkDocumentPath(root, filePath);
-  if (fs.statSync(filePath).size > 8 * 1024 * 1024) throw new Error('This file is too large to open here.');
+  if (fs.statSync(filePath).size > MAX_DOCUMENT_BYTES) throw new Error('document_too_large');
   return fs.readFileSync(filePath, 'utf8');
 }
 
 /** Compare and durably publish in the sole persistence owner, then update the projection. */
 export function writeDocument(input: DocumentWrite): { title?: string; titleChanged?: boolean } {
   if (!isPathContainedBy(input.root, input.filePath)) throw new Error('Document is outside the permitted workspace');
+  if (Buffer.byteLength(input.content) > MAX_DOCUMENT_BYTES) throw new Error('document_too_large');
   if (input.strict) checkDocumentPath(input.root, input.filePath);
   if (!documentMatches(input.filePath, input.expected)) throw new Error('merge_stale: Disk changed; retry saving.');
   let mode = 0o600;

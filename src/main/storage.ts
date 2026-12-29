@@ -274,7 +274,7 @@ export async function indexSkills(workspace: string): Promise<void> {
 }
 
 export const {
-  openRuntimeHistory, appendRuntimeHistory, queryRuntimeHistory, removeRuntimeHistory,
+  openRuntimeHistory, appendRuntimeHistory, queryRuntimeHistory,
   createSpace, getSpace, listSpaces, updateSpace, updateSpaceCAS,
   listSpaceSummaries,
   listAgentSummaries,
@@ -293,7 +293,7 @@ export const {
   initWorkspace,
   writeDocument, readDocument, prepareSpaceFolder,
   createSkillDocument, deleteSkillDirectory, readSkillDocument, describeSkills,
-  readCanvas, initSpaceCanvas, ensureSpaceCanvas, materializeSpaceCanvas,
+  readCanvas, materializeSpaceCanvas,
   moveSpaceFolder, deleteSpaceFolder, saveAttachment, createPage, readPage, listPages,
   getSkillSchedule, listSkillSchedules, importSkillSchedules, saveSkillSchedule,
   clearSkillSchedule, deleteSkillSchedule, claimScheduledRun,
