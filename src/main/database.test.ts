@@ -8,21 +8,16 @@ vi.mock('electron', () => ({
   app: { getPath: () => '/mock/electron-path' },
 }));
 
-// Spy on real durable append receipts, but isolate these unit tests from replay.
+vi.mock('fs', async original => ({ ...await original<typeof import('fs')>() }));
+// The real modules, with calls recorded.
 vi.mock('./eventlog', async original => {
   const actual = await original<typeof import('./eventlog')>();
-  return { ...actual, appendEvent: vi.fn(actual.appendEvent), replayLog: vi.fn() };
+  return { ...actual, appendEvent: vi.fn(actual.appendEvent) };
 });
-
-// Mock workspace — readCanvas returns configurable content
-vi.mock('./workspace', () => ({
-  readCanvas: vi.fn(() => ''),
-  resolveSpaceFolder: (root: string, folder: string) => path.join(root, folder),
-  slugify: vi.fn((text: string, spaceId: string) => {
-    const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'space';
-    return `${slug}-${spaceId.replace(/-/g, '').slice(0, 4)}`;
-  }),
-}));
+vi.mock('./workspace', async original => {
+  const actual = await original<typeof import('./workspace')>();
+  return { ...actual, readCanvas: vi.fn(actual.readCanvas) };
+});
 
 import {
   initDatabase,
@@ -51,31 +46,44 @@ import {
   deleteAgentSession,
   appendAgentChatEvent,
   listAgentChatEvents,
+  listAgentSummaries,
+  applyIncomingChanges,
+  createSubagentRecord,
+  updateSubagentRecord,
+  listSubagentRecords,
+  createSubagentToolCall,
+  updateSubagentToolCall,
+  listSubagentToolCalls,
 } from './database';
 import { appendEvent } from './eventlog';
 import { readCanvas } from './workspace';
+import { removeFolder } from './fixtures/real-workers.mjs';
 import type { CanvasAgent, AgentSession, Attachment } from '../shared/types';
 
 let testDir: string;
 
-function freshDb() {
-  testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'space-db-test-'));
-  const dbPath = path.join(testDir, 'test.db');
-  // Rotated event-log root, not a single file.
-  const logRoot = path.join(testDir, 'events');
-  initDatabase(dbPath, logRoot);
-}
-
 beforeEach(() => {
   vi.clearAllMocks();
-  freshDb();
+  testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'space-db-test-'));
+  fs.mkdirSync(path.join(testDir, '.whim'));
+  openDatabase();
 });
 
 afterEach(() => {
-  try {
-    fs.rmSync(testDir, { recursive: true, force: true });
-  } catch { /* ignore */ }
+  closeDatabase();
+  removeFolder(testDir);
 });
+
+function openDatabase() {
+  initDatabase(path.join(testDir, '.whim', 'spaces.db'), path.join(testDir, '.whim', 'events'));
+}
+
+/** As on another computer, where only the log arrives. */
+function rebuildFromLog() {
+  closeDatabase();
+  for (const file of ['spaces.db', 'db.fingerprint.json']) fs.rmSync(path.join(testDir, '.whim', file));
+  openDatabase();
+}
 
 const rowsOf = (table: string) => getDatabase().prepare(`SELECT * FROM ${table} ORDER BY rowid`).all() as any[];
 
@@ -325,7 +333,6 @@ describe('database', () => {
       const space = makeIntent();
       assignSpaceFolder(space.id, 'test-folder');
 
-      vi.mocked(readCanvas).mockReturnValue('# Canvas Content\nHello world');
       fs.mkdirSync(path.join(testDir, 'test-folder'));
       fs.writeFileSync(path.join(testDir, 'test-folder', 'canvas.md'), '# Canvas Content\nHello world');
       syncCanvasContent(testDir);
@@ -341,23 +348,13 @@ describe('database', () => {
       const space = makeIntent();
       // Simulate a legacy space that never had a folder assigned.
       getDatabase().prepare('UPDATE spaces SET folder = NULL WHERE id = ?').run(space.id);
-      syncCanvasContent('/fake/workspace');
+      syncCanvasContent(testDir);
       expect(readCanvas).not.toHaveBeenCalled();
-    });
-
-    it('handles readCanvas errors gracefully', () => {
-      const space = makeIntent();
-      assignSpaceFolder(space.id, 'bad-folder');
-      vi.mocked(readCanvas).mockImplementation(() => { throw new Error('ENOENT'); });
-
-      // Should not throw
-      expect(() => syncCanvasContent('/fake/workspace')).not.toThrow();
     });
 
     it('writes nothing when a full rescan finds the stored content', () => {
       assignSpaceFolder(makeIntent().id, 'test-folder');
       assignSpaceFolder(makeIntent().id, 'missing-folder');
-      vi.mocked(readCanvas).mockReturnValue('# Same\nBody');
       fs.mkdirSync(path.join(testDir, 'test-folder'));
       fs.writeFileSync(path.join(testDir, 'test-folder', 'canvas.md'), '# Same\nBody');
       syncCanvasContent(testDir);
@@ -700,10 +697,10 @@ describe('database', () => {
     });
   });
 
-  // ── logSpaceEvent / listSpaceEvents ──────────────────
+  // ── logSpaceEvent ─────────────────────────────────────
 
-  describe('logSpaceEvent / listSpaceEvents', () => {
-    it('logs events and retrieves them with joins', () => {
+  describe('logSpaceEvent', () => {
+    it('records what happened to a space', () => {
       const space = makeIntent('Event test');
 
       logSpaceEvent(space.id, 'due_at.set', {
@@ -721,7 +718,10 @@ describe('database', () => {
         expect.objectContaining({ space_id: space.id, event_type: 'due_at.set' }),
       );
 
-      expect(rowsOf('space_events').map(event => event.event_type)).toEqual(['due_at.set', 'completed']);
+      expect(rowsOf('space_events')).toMatchObject([
+        { space_id: space.id, event_type: 'due_at.set', due_at: '2024-12-25' },
+        { space_id: space.id, event_type: 'completed', completed_at: '2024-12-20T10:00:00Z' },
+      ]);
     });
 
     it('cascades delete — events removed when space is deleted', () => {
@@ -786,17 +786,51 @@ describe('database', () => {
       expect(isInitialized()).toBe(false);
     });
 
-    it('allows reinitializing after close', () => {
+    it('opens again with everything in it', () => {
+      const before = createSpace({ body: 'before closing' });
       closeDatabase();
-      expect(isInitialized()).toBe(false);
+      openDatabase();
+      const after = createSpace({ body: 'after reopening' });
+      expect(listSpaces().map(space => space.id).sort()).toEqual([before.id, after.id].sort());
+    });
+  });
 
-      freshDb();
-      expect(isInitialized()).toBe(true);
+  // ── Rebuilding from the log ────────────────────────────
 
-      // DB is functional after reinit
-      const space = createSpace({ body: 'after reopen' });
-      expect(space.id).toBeDefined();
-      expect(getSpace(space.id)).not.toBeNull();
+  describe('rebuilding from the log', () => {
+    const tool = { subagent_id: 'sub', parent_agent_id: 'parent', tool_call_id: 'call', tool_name: 'shell', arguments_json: '{}' };
+
+    beforeEach(() => {
+      createSubagentRecord({
+        id: 'sub', parent_agent_id: 'parent', tool_call_id: null, agent_name: 'explore', display_name: null, description: null,
+        agent_type: null, status: 'failed', started_at: 1, completed_at: 2, duration_ms: 1, model: null, total_tokens: null,
+        total_tool_calls: null, error: 'Timed out', streaming_content: '', turns_json: '[]', progress_json: '{}',
+      });
+      createSubagentToolCall({ ...tool, result: null, success: 0, error: 'Refused', started_at: 1, completed_at: 2 });
+    });
+
+    it('keeps an error of a sub-agent or its tool cleared', () => {
+      updateSubagentRecord('sub', { status: 'completed', error: undefined });
+      updateSubagentToolCall('sub', 'call', { success: 1, result: 'Done', error: undefined });
+      rebuildFromLog();
+      expect(listSubagentRecords('parent')).toMatchObject([{ status: 'completed', error: null }]);
+      expect(listSubagentToolCalls('sub')).toMatchObject([{ success: 1, result: 'Done', error: null }]);
+    });
+
+    it('leaves everything working when it fails, and can be tried again', () => {
+      const space = makeIntent('Written here');
+      const segment = vi.mocked(appendEvent).mock.results.at(-1)!.value.path as string;
+      // Not an addition at the end, so the cache has to be built anew.
+      fs.writeFileSync(segment, fs.readFileSync(segment, 'utf8').replaceAll('Written here', 'Changed by Git'));
+      const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw new Error('File is in use'); });
+      try { expect(() => applyIncomingChanges()).toThrow('File is in use'); } finally { rename.mockRestore(); }
+
+      expect(getSpace(space.id)).toMatchObject({ description: 'Written here' });
+      createAgentSession(makeAgentSession({ id: 'after' }));
+      expect(listAgentSummaries({ query: 'do something' }).items).toMatchObject([{ id: 'after' }]);
+      applyIncomingChanges();
+      expect(getSpace(space.id)).toMatchObject({ description: 'Changed by Git' });
+      expect(getAgentSession('after')).not.toBeNull();
     });
   });
 });

@@ -6,13 +6,13 @@ import type { compactOldSegments } from './compaction';
 import type * as Workspace from './workspace';
 import type * as Schedules from './services/skill-schedule-store';
 import type * as Artifacts from './canvas/artifact-store';
-import type { documentMatches, writeDocument, readDocument } from './storage-documents';
+import type { writeDocument, readDocument, prepareSpaceFolder } from './storage-documents';
 import type * as Skills from './storage-skills';
 import type { RuntimeHistory } from './runtime-history';
 
 export type StorageCommands = Omit<typeof Database, 'getDatabase' | 'isInitialized'>
   & typeof Skills
-  & Pick<typeof Workspace, 'readCanvas' | 'writeCanvas' | 'initSpaceCanvas' | 'ensureSpaceCanvas' | 'materializeSpaceCanvas' | 'archiveSpaceFolder' | 'unarchiveSpaceFolder' | 'deleteSpaceFolder' | 'saveAttachment' | 'readSpaceFile' | 'createPage' | 'readPage' | 'writePage' | 'listPages'>
+  & Pick<typeof Workspace, 'readCanvas' | 'initSpaceCanvas' | 'ensureSpaceCanvas' | 'materializeSpaceCanvas' | 'moveSpaceFolder' | 'deleteSpaceFolder' | 'saveAttachment' | 'createPage' | 'readPage' | 'listPages'>
   & Pick<typeof Schedules, 'getSkillSchedule' | 'listSkillSchedules' | 'importSkillSchedules' | 'saveSkillSchedule' | 'clearSkillSchedule' | 'deleteSkillSchedule' | 'claimScheduledRun' | 'recordScheduledRunLaunch' | 'completeScheduledRun' | 'failScheduledRun'>
   & Pick<typeof Artifacts, 'bindArtifact' | 'publishArtifact' | 'acknowledgeArtifactPublication' | 'setArtifactStatus' | 'getArtifact' | 'listArtifacts' | 'writeArtifactFile'>
   & {
@@ -21,9 +21,9 @@ export type StorageCommands = Omit<typeof Database, 'getDatabase' | 'isInitializ
   indexSkills: typeof indexSkills;
   indexSkillsBatch: typeof indexSkillsBatch;
   compactOldSegments: typeof compactOldSegments;
-  documentMatches: typeof documentMatches;
   writeDocument: typeof writeDocument;
   readDocument: typeof readDocument;
+  prepareSpaceFolder: typeof prepareSpaceFolder;
   openRuntimeHistory: RuntimeHistory['open'];
   appendRuntimeHistory: RuntimeHistory['append'];
   queryRuntimeHistory: RuntimeHistory['page'];

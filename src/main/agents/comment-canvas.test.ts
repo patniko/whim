@@ -60,15 +60,14 @@ vi.mock('../storage', async () => ({
   ...(await import('../workspace')),
   ...(await import('../services/skill-schedule-store')),
   ...(await import('../canvas/artifact-store')),
-  documentMatches: (await import('../storage-documents')).documentMatches,
+  getOpenWorkspace: () => workspace,
+  prepareSpaceFolder: (_root: string, spaceId: string) => spaceId,
   writeDocument: async (input: import('../storage-documents').DocumentWrite) =>
     (await import('../storage-documents')).writeDocument({ ...input, spaceId: undefined }),
   getStorageGeneration: () => 0,
   withWorkspaceContext: (run: () => unknown) => run(),
   withStorageGeneration: (_generation: number, run: () => unknown) => run(),
  updateCanvasContent: () => ({ titleChanged: false, title: '' }) }));
-
-vi.mock('../canvas-watcher', () => ({ markSelfWrite: vi.fn(), clearSelfWrite: vi.fn() }));
 
 vi.mock('../canvas/artifact-window', () => ({
   openArtifactWindow: vi.fn(),
@@ -81,7 +80,6 @@ vi.mock('../ipc/typed-handler', () => ({ sendToAllWindows: vi.fn() }));
 import { AgentRegistry } from './agent-registry';
 import { initCommentWorkflow, launchCommentAgent, handleCommentAgentCompletion } from './comment-workflow';
 import { WHIM_REPORT_CANVAS_ID } from '../canvas/sdk-canvas-provider';
-import { forgetCanvasEditorContent } from '../services/canvas-editor-state';
 
 const registry = new AgentRegistry();
 const replies: any[] = [];
@@ -179,12 +177,6 @@ beforeEach(() => {
   createSessionOptions = null;
   replies.length = 0;
   registry.clear();
-  // The editor merge cache is keyed by space id and outlives a test. In the app
-  // that is right — one id, one document — but here every test builds a fresh
-  // workspace under the same id, so a stale entry would merge one test's
-  // document into the next.
-  forgetCanvasEditorContent('space-1');
-  forgetCanvasEditorContent('__page__space-1/research');
 });
 
 afterEach(() => {

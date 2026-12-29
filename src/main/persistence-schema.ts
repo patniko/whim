@@ -13,6 +13,16 @@ export const SNAPSHOT_COLUMNS = {
 
 export type SnapshotTable = keyof typeof SNAPSHOT_COLUMNS;
 
+/**
+ * A space's folder is a path relative to the workspace. It also arrives from
+ * synced logs, so anything that could lead out of the workspace or into whim's
+ * or Git's own folders is refused.
+ */
+export function isSpaceFolderName(folder: unknown): folder is string {
+  return typeof folder === 'string' && [...folder].every(character => character >= ' ') &&
+    folder.split('/').every(name => /^[^.\\:*?"<>|][^\\:*?"<>|]*$/.test(name) && !/[. ]$/.test(name));
+}
+
 export const SNAPSHOT_OPERATIONS: Record<SnapshotTable, string> = {
   spaces: 'space.create',
   space_events: 'intent_event.log',
@@ -86,5 +96,6 @@ export function createPersistenceSchema(database: Database.Database): void {
       started_at INTEGER, completed_at INTEGER, created_at TEXT NOT NULL,
       FOREIGN KEY (subagent_id) REFERENCES subagent_records(id)
     );
+    CREATE INDEX idx_subagent_tool_identity ON subagent_tool_calls(subagent_id, tool_call_id);
   `);
 }

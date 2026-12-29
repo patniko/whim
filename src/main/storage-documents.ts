@@ -1,11 +1,29 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
-import { isPathContainedBy } from './workspace';
-import { updateCanvasContent } from './database';
+import { ensureSpaceCanvas, initSpaceCanvas, isPathContainedBy } from './workspace';
+import { assignSpaceFolder, getSpace, updateCanvasContent } from './database';
 import { syncDirectory, writeAll } from './persistence-snapshot';
 
-export function documentMatches(filePath: string, expected: string | undefined): boolean {
+/**
+ * The name of a space's folder, or null when there is no such space. Creates
+ * what is missing: capture returns before the folder is written, and spaces from
+ * before canvases never had one.
+ */
+export function prepareSpaceFolder(workspaceRoot: string, spaceId: string): string | null {
+  const space = getSpace(spaceId);
+  if (!space) return null;
+  let folder = space.folder;
+  if (folder) {
+    ensureSpaceCanvas(workspaceRoot, folder, space.body);
+  } else {
+    folder = initSpaceCanvas(workspaceRoot, spaceId, space.description, space.body);
+    assignSpaceFolder(spaceId, folder);
+  }
+  return folder;
+}
+
+function documentMatches(filePath: string, expected: string | undefined): boolean {
   let fd: number;
   try { fd = fs.openSync(filePath, 'r'); }
   catch (error) {
@@ -49,7 +67,7 @@ export function checkDocumentPath(root: string, filePath: string): void {
 export function readDocument(filePath: string, root: string, strict = false): string {
   if (!isPathContainedBy(root, filePath)) throw new Error('Document is outside the permitted workspace');
   if (strict) checkDocumentPath(root, filePath);
-  if (fs.statSync(filePath).size > 8 * 1024 * 1024) throw new Error('Canvas exceeds the safe merge size.');
+  if (fs.statSync(filePath).size > 8 * 1024 * 1024) throw new Error('This file is too large to open here.');
   return fs.readFileSync(filePath, 'utf8');
 }
 

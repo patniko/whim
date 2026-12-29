@@ -9,19 +9,9 @@ vi.mock('electron', () => ({
   BrowserWindow: { getAllWindows: () => [] },
 }));
 
-// Mock eventlog
-vi.mock('./eventlog', () => ({
-  appendEvent: vi.fn(),
-  replayLog: vi.fn(),
-  recoverLogTails: vi.fn(),
-}));
 
-// Mock workspace
-vi.mock('./workspace', () => ({
-  readCanvas: vi.fn(() => ''),
-}));
-
-import { initDatabase, listSkills, upsertSkill, removeSkill, getSkill } from './database';
+import { initDatabase, closeDatabase, listSkills, upsertSkill, removeSkill, getSkill } from './database';
+import { removeFolder } from './fixtures/real-workers.mjs';
 import type { Skill } from '../shared/types';
 
 let testDir: string;
@@ -39,7 +29,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  try { fs.rmSync(testDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  closeDatabase();
+  removeFolder(testDir);
 });
 
 function makeSkill(overrides: Partial<Skill> = {}): Skill {

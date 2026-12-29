@@ -10,6 +10,7 @@ import { extractMarkdownTitleInfo } from '../../shared/markdown-title';
 import { merge3Async } from '../../shared/text-merge-node';
 import { showNotification } from '../notifications';
 import { completeScheduledRun, failScheduledRun, getSkill, getSpace, readDocument, writeDocument } from '../storage';
+import { announceDocument } from '../canvas-watcher';
 import { notifyAllWindows } from '../notify';
 import { resolveSpaceFolder, scheduleAutoCommit } from '../workspace';
 import { editDocument } from './canvas-editor-state';
@@ -343,7 +344,7 @@ export async function persistScheduledCanvas(target: ResolvedCanvasTarget, trans
         filePath: canvasPath(target), root: workspaceRoot, content, expected: current, spaceId, strict: true,
       });
       if (updated.titleChanged) notifyAllWindows('space:title-updated', { spaceId, title: updated.title });
-      notifyAllWindows('canvas:content-updated', { spaceId, content });
+      announceDocument({ documentId: spaceId, workspace: workspaceRoot, filePath: canvasPath(target), folder: target.workingDir, spaceId }, content);
       scheduleAutoCommit(workspaceRoot);
       return;
     } catch (error) {

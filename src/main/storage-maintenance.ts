@@ -1,27 +1,29 @@
 import { compactOldSegments, getStorageGeneration, withStorageGeneration } from './storage';
 import { getLogRoot } from './workspace';
 
-let first: ReturnType<typeof setTimeout> | undefined;
-let periodic: ReturnType<typeof setInterval> | undefined;
+let timer: ReturnType<typeof setTimeout> | undefined;
 
 export function stopStorageMaintenance(): void {
-  clearTimeout(first);
-  clearInterval(periodic);
-  first = periodic = undefined;
+  clearTimeout(timer);
+  timer = undefined;
 }
 
 export function startStorageMaintenance(workspace: string): void {
-  stopStorageMaintenance();
   const generation = getStorageGeneration();
-  const run = async () => {
-    try {
-      await withStorageGeneration(generation, () => compactOldSegments(getLogRoot(workspace)));
-    } catch (error) {
-      console.error('[maintenance] Compaction failed; source data retained:', error);
-    }
+  const schedule = (delay: number) => {
+    stopStorageMaintenance();
+    const current = timer = setTimeout(async () => {
+      let interrupted = false;
+      try {
+        const result = await withStorageGeneration(generation, () => compactOldSegments(getLogRoot(workspace)));
+        interrupted = result.reason === 'interrupted';
+      } catch (error) {
+        console.error('[maintenance] Compaction failed; source data retained:', error);
+      }
+      // Any use of whim interrupts it, so a busy moment must not cost a whole day.
+      if (timer === current) schedule(interrupted ? 10 * 60_000 : 24 * 60 * 60_000);
+    }, delay);
+    timer.unref();
   };
-  first = setTimeout(run, 30_000);
-  periodic = setInterval(run, 24 * 60 * 60_000);
-  first.unref();
-  periodic.unref();
+  schedule(30_000);
 }

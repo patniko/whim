@@ -5,7 +5,6 @@ import * as path from 'path';
 import type { Canvas, CanvasAction } from '@microsoft/copilot-sdk';
 
 vi.mock('../notify', () => ({ notifyAllWindows: vi.fn() }));
-vi.mock('../canvas-watcher', () => ({ markSelfWrite: vi.fn(), clearSelfWrite: vi.fn() }));
 vi.mock('../storage', async () => {
   const artifacts = await import('./artifact-store');
   const documents = await import('../storage-documents');
@@ -14,7 +13,10 @@ vi.mock('../storage', async () => {
     acknowledgeArtifactPublication: vi.fn(artifacts.acknowledgeArtifactPublication),
     publishArtifact: vi.fn(artifacts.publishArtifact),
     readDocument: documents.readDocument,
-    writeDocument: vi.fn(documents.writeDocument),
+    writeDocument: vi.fn((input: import('../storage-documents').DocumentWrite) =>
+      documents.writeDocument({ ...input, spaceId: undefined })),
+    getOpenWorkspace: () => workspace,
+    prepareSpaceFolder: () => folder,
   };
 });
 

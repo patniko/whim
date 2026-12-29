@@ -10,18 +10,13 @@ vi.mock('electron', () => ({
 }));
 vi.mock('./notify', () => ({ notifyAllWindows: vi.fn() }));
 
-// Mock eventlog
-vi.mock('./eventlog', () => ({
-  appendEvent: vi.fn(),
-  replayLog: vi.fn(),
-  recoverLogTails: vi.fn(),
-}));
 vi.mock('./storage', async () => ({
   indexSkills: (await import('./storage-index')).indexSkills,
   getStorageGeneration: () => 0,
 }));
 
-import { initDatabase, listSkills } from './database';
+import { closeDatabase, initDatabase, listSkills } from './database';
+import { removeFolder } from './fixtures/real-workers.mjs';
 import { syncAllSkills, getSkillsDir, startSkillWatcher, stopSkillWatcher } from './skill-watcher';
 import { describeSkills } from './storage-skills';
 import { notifyAllWindows } from './notify';
@@ -52,7 +47,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  try { fs.rmSync(testDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  closeDatabase();
+  removeFolder(testDir);
 });
 
 describe('skill-watcher', () => {

@@ -6,74 +6,50 @@
  * evaluation on completion, folder archiving, AI refinement triggers, and folder
  * deletion — without duplicating the rules in two places.
  */
-import { getSpace, updateSpace, deleteSpace, logSpaceEvent } from '../storage';
+import { getSpace, updateSpace, deleteSpace, deleteSpaceFolder } from '../storage';
 import type { Space } from '../../shared/types';
 import { getConfigValue } from '../config';
-import { scheduleAutoCommit, commitNow } from '../workspace';
-import { archiveSpaceFolder, unarchiveSpaceFolder, deleteSpaceFolder } from '../storage';
+import { scheduleAutoCommit } from '../workspace';
 import { handleRecurrence, cancelPendingRecurrence } from './recurrence';
 import { processSpaceInBackground } from './space-processing';
+import { completeSpace, reopenSpace, type SpaceUpdates } from './space-status';
 import { observeProducer } from '../producer-tasks';
 import { notifyAllWindows } from '../notify';
 
-export type SpaceUpdates = Partial<
-  Pick<Space, 'description' | 'body' | 'client' | 'due_at' | 'due_at_utc' | 'status' | 'attachments'>
->;
-
 /** Apply an update to a space, mirroring the desktop `space:update` handler. */
 export async function applySpaceUpdate(id: string, updates: SpaceUpdates): Promise<Space | null> {
-  // Detect transition to 'done' for recurrence evaluation + folder archiving.
-  if (updates.status === 'done') {
-    const current = (await getSpace(id));
-    if (current && current.status !== 'done') {
-      const completedAt = new Date().toISOString();
-      const updated = (await updateSpace(id, { ...updates, completed_at: completedAt }));
-      if (updated) {
-        (await logSpaceEvent(id, 'completed', {
-          due_at: updated.due_at,
-          due_at_utc: updated.due_at_utc,
-          completed_at: completedAt,
-        }));
+  const current = await getSpace(id);
+  if (!current) return null;
 
-        if (updated.due_at_utc || updated.due_at) {
-          void observeProducer(handleRecurrence(updated, updated.updated_at));
-        }
-
-        const workspace = getConfigValue('workspace');
-        if (workspace && updated.folder) {
-          await commitNow(workspace);
-          (await archiveSpaceFolder(workspace, updated.folder));
-          scheduleAutoCommit(workspace);
-        }
-      }
-      return updated;
-    }
+  if (updates.status === 'done' && current.status !== 'done') {
+    const completed = await completeSpace(current, updates);
+    if (completed && (completed.due_at_utc || completed.due_at)) void observeProducer(handleRecurrence(completed));
+    return completed;
+  }
+  if (updates.status && updates.status !== 'done' && current.status === 'done') {
+    return reopenSpace(current, updates, 'unarchived');
   }
 
-  // If body is being set (e.g., from canvas write-then-close), trigger AI refinement.
-  if (updates.body && updates.body.trim()) {
-    const current = (await getSpace(id));
-    if (current && (!current.description || current.description === '' || current.description === current.body)) {
-      const updated = (await updateSpace(id, updates));
-      if (updated) {
-        (await processSpaceInBackground(id, updates.body, updated.updated_at));
-      }
-      return updated;
-    }
+  const updated = await updateSpace(id, updates);
+  // A space that was started blank has only now said what it is about.
+  if (updated && updates.body?.trim() && !current.raw_text?.trim()) {
+    void processSpaceInBackground(id, updates.body, updated.updated_at)
+      .catch(error => console.error('[space:update] Enrichment failed:', error));
   }
-
-  return (await updateSpace(id, updates));
+  return updated;
 }
 
 /** Delete a space + its folder, mirroring the desktop `space:delete` handler. */
 export async function deleteSpaceFull(id: string): Promise<boolean> {
-  const current = (await getSpace(id));
+  const current = await getSpace(id);
   cancelPendingRecurrence(id);
-  const result = (await deleteSpace(id));
+  await stopWorkers(id);
+  const result = await deleteSpace(id);
   const workspace = getConfigValue('workspace');
   if (workspace) {
     if (current?.folder) {
-      (await deleteSpaceFolder(workspace, current.folder));
+      await deleteSpaceFolder(workspace, current.folder)
+        .catch(error => console.warn(`[space] Some files of the deleted space ${id} are left in ${current.folder}:`, error));
     }
     scheduleAutoCommit(workspace);
   }
@@ -86,21 +62,21 @@ export async function deleteSpaceFull(id: string): Promise<boolean> {
   return result;
 }
 
+/** A worker would go on spending and writing into a folder that is about to disappear. */
+async function stopWorkers(spaceId: string): Promise<void> {
+  const { listAgentsPage, abortAgent } = await import('../agent-service');
+  let cursor: string | undefined;
+  do {
+    const page = await listAgentsPage({ spaceId, includePages: true, activeOnly: true, cursor });
+    for (const { agentId } of page.items) {
+      await abortAgent(agentId).catch(error => console.warn(`[space] Could not stop worker ${agentId}:`, error));
+    }
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor);
+}
+
 /** Restore a completed space back to active, mirroring `space:unarchive`. */
 export async function unarchiveSpaceFull(id: string): Promise<Space | null> {
-  const current = (await getSpace(id));
-  if (!current || current.status !== 'done') return null;
-
-  const updated = (await updateSpace(id, { status: 'captured', completed_at: null }));
-  if (updated) {
-    (await logSpaceEvent(id, 'unarchived'));
-
-    const workspace = getConfigValue('workspace');
-    if (workspace && updated.folder) {
-      await commitNow(workspace);
-      (await unarchiveSpaceFolder(workspace, updated.folder));
-      scheduleAutoCommit(workspace);
-    }
-  }
-  return updated;
+  const current = await getSpace(id);
+  return current?.status === 'done' ? reopenSpace(current, {}, 'unarchived') : null;
 }

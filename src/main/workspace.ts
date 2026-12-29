@@ -2,9 +2,11 @@ import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
 import { execFile, spawn } from 'child_process';
-import type { GitSyncStatus } from '../shared/ipc-contract';
+import type { CanvasCommit, GitSyncStatus } from '../shared/ipc-contract';
 import { notifyAllWindows } from './notify';
-import { getLogRoot as getLogRootForWhim, migrateLegacyEventLog } from './log-store';
+import { getLogRoot as getLogRootForWhim, migrateLegacyEventLog, SNAPSHOT_FILENAME } from './log-store';
+import { isSpaceFolderName } from './persistence-schema';
+import { hashFile, parseManifest } from './persistence-snapshot';
 import { ensureMarkdownH1Title } from '../shared/markdown-title';
 import { GitQueue } from './git-queue';
 import { startTiming } from '../shared/performance';
@@ -37,7 +39,40 @@ export function getDbPath(workspaceRoot: string): string {
   return path.join(workspaceRoot, WHIM_DIR, DB_FILE);
 }
 
-/** Ensure the .whim/ directory and .gitignore entries exist in the workspace. */
+/** What each machine makes for itself. Syncing the cache's fingerprint made every pull a conflict. */
+const FINGERPRINT_FILE = '.whim/db.fingerprint.json';
+const IGNORED_PATHS = [
+  '.whim/*.db',
+  '.whim/*.db.*',
+  '.whim/*.db-journal',
+  '.whim/*.db-wal',
+  '.whim/*.db-shm',
+  '.whim/local/',
+  `${FINGERPRINT_FILE}*`,
+  '.whim/events/**/.*',
+  '.whim/events/**/*.tmp-*',
+  '.whim/events/**/*.torn-*',
+  '.whim/events/**/*.damaged-*',
+  '*/attachments/',
+  '*/uploads/',
+  '*/.workspace/',
+  '*/.whim/',
+  '.whim/archive/*/attachments/',
+  '.whim/archive/*/uploads/',
+  '.whim/archive/*/.workspace/',
+  '.whim/archive/*/.whim/',
+];
+
+/**
+ * How Git treats the event log. Its line endings are left alone, or every entry
+ * would look changed on Windows. Segments only ever grow at the end, so when two
+ * machines wrote at the same time both additions are right.
+ */
+const GIT_ATTRIBUTES = `events/** -text
+events/*/events-*.jsonl merge=union
+`;
+
+/** Ensure the .whim/ directory and its Git rules exist in the workspace. */
 export function initWorkspace(rootPath: string): void {
   const whimDir = getWhimDir(rootPath);
 
@@ -59,34 +94,22 @@ export function initWorkspace(rootPath: string): void {
     fs.mkdirSync(skillsDir, { recursive: true });
   }
 
+  const attributesPath = path.join(whimDir, '.gitattributes');
+  if (!fs.existsSync(attributesPath)) fs.writeFileSync(attributesPath, GIT_ATTRIBUTES);
+
   const gitignorePath = path.join(rootPath, '.gitignore');
-  const requiredEntries = [
-    '.whim/*.db',
-    '.whim/*.db-journal',
-    '.whim/*.db-wal',
-    '.whim/*.db-shm',
-    '.whim/local/',
-    '*/attachments/',
-    '*/uploads/',
-    '*/.workspace/',
-    '*/.whim/',
-  ];
-
-  let existing = '';
-  if (fs.existsSync(gitignorePath)) {
-    existing = fs.readFileSync(gitignorePath, 'utf-8');
-  }
-
-  const missing = requiredEntries.filter(entry => !existing.includes(entry));
+  const existing = fs.existsSync(gitignorePath) ? fs.readFileSync(gitignorePath, 'utf-8') : '';
+  const present = new Set(existing.split(/\r?\n/).map(line => line.trim()));
+  const missing = IGNORED_PATHS.filter(entry => !present.has(entry));
   if (missing.length > 0) {
     const nl = existing && !existing.endsWith('\n') ? '\n' : '';
-    const addition = `${nl}# whim app local cache\n${missing.join('\n')}\n`;
-    fs.appendFileSync(gitignorePath, addition);
+    const heading = present.has('# whim app local cache') ? '' : '# whim app local cache\n';
+    fs.appendFileSync(gitignorePath, `${nl}${heading}${missing.join('\n')}\n`);
   }
 }
 
-/** Generate a filesystem-safe slug from a description, with space ID suffix for uniqueness. */
-export function slugify(text: string, spaceId: string): string {
+/** Generate a filesystem-safe slug from a description, ending in `suffix`. */
+function slugify(text: string, suffix: string): string {
   let slug = text
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
@@ -103,8 +126,21 @@ export function slugify(text: string, spaceId: string): string {
     slug = 'space-' + slug;
   }
 
-  const idSuffix = spaceId.replace(/-/g, '').substring(0, 4);
-  return slug ? `${slug}-${idSuffix}` : idSuffix;
+  return slug ? `${slug}-${suffix}` : suffix;
+}
+
+/**
+ * Name a new space's folder so that no other space, open or completed, can have
+ * the same one. Titles repeat, and a title in another script leaves nothing but
+ * the suffix, so the suffix has to be unique by itself.
+ */
+export function newSpaceFolder(
+  workspaceRoot: string, spaceId: string, title: string, isTaken: (name: string) => boolean = () => false,
+): string {
+  const digits = spaceId.replace(/-/g, '');
+  const name = slugify(title, digits.slice(0, 12));
+  const { live, archived } = spaceFolderPaths(workspaceRoot, name);
+  return isTaken(name) || fs.existsSync(live) || fs.existsSync(archived) ? slugify(title, digits) : name;
 }
 
 /**
@@ -160,190 +196,153 @@ export function invalidateProfileNameCache(dir?: string): void {
 
 /** Create a subfolder for a space inside the workspace. Returns the folder name (relative). */
 export function createSpaceFolder(workspaceRoot: string, spaceId: string, description: string): string {
-  const folder = slugify(description, spaceId);
-  const folderPath = path.join(workspaceRoot, folder);
-
-  if (!fs.existsSync(folderPath)) {
-    fs.mkdirSync(folderPath, { recursive: true });
-  }
-
+  const folder = newSpaceFolder(workspaceRoot, spaceId, description);
+  fs.mkdirSync(path.join(workspaceRoot, folder), { recursive: true });
   return folder;
 }
 
 const CANVAS_FILE = 'canvas.md';
+const ARCHIVE_DIR = 'archive';
 const ATTACHMENTS_DIR = 'uploads';
 
 const MAX_ATTACHMENT_SIZE = 25 * 1024 * 1024; // 25MB
 
-/** Get the absolute path to a space's canvas file. */
-export function getCanvasPath(workspaceRoot: string, folder: string): string {
-  return path.join(workspaceRoot, folder, CANVAS_FILE);
+function spaceFolderPaths(workspaceRoot: string, folder: string): { live: string; archived: string } {
+  if (!isSpaceFolderName(folder)) throw new Error('Invalid space folder');
+  return { live: path.join(workspaceRoot, folder), archived: path.join(workspaceRoot, WHIM_DIR, ARCHIVE_DIR, folder) };
 }
 
 /**
- * Resolve the actual folder root for a space, checking the archive
- * location if the primary doesn't exist (space was completed/archived).
+ * Where a space's folder is now. Completed spaces move to the archive.
+ *
+ * A sync can leave ignored files such as uploads behind in the place a folder
+ * moved away from, so the canvas decides, not the folder alone.
  */
 export function resolveSpaceFolder(workspaceRoot: string, folder: string): string {
-  const primary = path.join(workspaceRoot, folder);
-  if (fs.existsSync(primary)) return primary;
+  const { live, archived } = spaceFolderPaths(workspaceRoot, folder);
+  if (fs.existsSync(path.join(live, CANVAS_FILE))) return live;
+  if (fs.existsSync(path.join(archived, CANVAS_FILE))) return archived;
+  return fs.existsSync(live) || !fs.existsSync(archived) ? live : archived;
+}
 
-  const archived = path.join(workspaceRoot, WHIM_DIR, ARCHIVE_DIR, folder);
-  if (fs.existsSync(archived)) return archived;
+/**
+ * Where a file in a space's folder can be, relative to the workspace and with
+ * forward slashes: outside the archive while the space is open, else inside it.
+ */
+function bothPlaces(workspaceRoot: string, filePath: string): string[] {
+  const relative = path.relative(realpathOrSelf(workspaceRoot), realpathOrSelf(filePath)).split(path.sep).join('/');
+  const archive = `${WHIM_DIR}/${ARCHIVE_DIR}/`;
+  const open = relative.startsWith(archive) ? relative.slice(archive.length) : relative;
+  return [open, archive + open];
+}
 
-  return primary;
+/** Find a file again after its space was completed or reopened. */
+export function followMovedFile(workspaceRoot: string, filePath: string): string {
+  if (fs.existsSync(filePath)) return filePath;
+  return bothPlaces(workspaceRoot, filePath).map(place => path.join(workspaceRoot, place))
+    .find(place => fs.existsSync(place)) ?? filePath;
 }
 
 /** Read the canvas content for a space. Returns empty string if file doesn't exist. */
 export function readCanvas(workspaceRoot: string, folder: string): string {
-  const folderRoot = resolveSpaceFolder(workspaceRoot, folder);
-  const canvasPath = path.join(folderRoot, CANVAS_FILE);
-  if (!fs.existsSync(canvasPath)) return '';
-  return fs.readFileSync(canvasPath, 'utf-8');
-}
-
-/** Get the canvas content for a space at a specific git commit (non-destructive). */
-export async function getSpaceVersionContent(workspaceRoot: string, folder: string, sha: string): Promise<{ content: string; error?: string }> {
-  try {
-    if (!/^[0-9a-f]{7,40}$/.test(sha)) {
-      return { content: '', error: 'Invalid commit SHA' };
-    }
-    const content = await runGitOutput(workspaceRoot, ['show', `${sha}:${folder}/${CANVAS_FILE}`]);
-    return { content };
-  } catch (err: any) {
-    return { content: '', error: err?.message || 'Failed to read version' };
-  }
-}
-
-/** Write content to a space's canvas file. Creates the folder if needed. */
-export function writeCanvas(workspaceRoot: string, folder: string, content: string): void {
-  const folderPath = path.join(workspaceRoot, folder);
-  if (!fs.existsSync(folderPath)) {
-    fs.mkdirSync(folderPath, { recursive: true });
-  }
-  const canvasPath = getCanvasPath(workspaceRoot, folder);
-  fs.writeFileSync(canvasPath, content, 'utf-8');
+  const canvasPath = path.join(resolveSpaceFolder(workspaceRoot, folder), CANVAS_FILE);
+  return fs.existsSync(canvasPath) ? fs.readFileSync(canvasPath, 'utf-8') : '';
 }
 
 /** Create a space's folder and seed its canvas with initial content. */
 export function initSpaceCanvas(workspaceRoot: string, spaceId: string, description: string, body: string | null): string {
   const folder = createSpaceFolder(workspaceRoot, spaceId, description);
-  const canvasPath = getCanvasPath(workspaceRoot, folder);
-
-  // Only seed if canvas doesn't already exist
-  if (!fs.existsSync(canvasPath)) {
-    const content = body && body.trim() ? body.trim() + '\n' : '';
-    fs.writeFileSync(canvasPath, content, 'utf-8');
-  }
-
+  ensureSpaceCanvas(workspaceRoot, folder, body);
   return folder;
 }
 
-/**
- * Async variant of {@link initSpaceCanvas} for a folder whose name is already
- * known (slug is deterministic). Creates the folder and seeds the canvas using
- * non-blocking fs.promises so it can run off the create critical path.
- */
+/** Write a new space's folder and canvas after capture has already returned its name. */
 export async function materializeSpaceCanvas(workspaceRoot: string, folder: string, body: string | null): Promise<void> {
-  const folderPath = path.join(workspaceRoot, folder);
-  await fs.promises.mkdir(folderPath, { recursive: true });
-
-  const canvasPath = getCanvasPath(workspaceRoot, folder);
-  try {
-    // wx fails if the file already exists, so we never clobber an existing canvas.
-    const content = body && body.trim() ? body.trim() + '\n' : '';
-    await fs.promises.writeFile(canvasPath, content, { encoding: 'utf-8', flag: 'wx' });
-  } catch (err: any) {
-    if (err?.code !== 'EEXIST') throw err;
-  }
+  ensureSpaceCanvas(workspaceRoot, folder, body);
 }
 
 /**
- * Synchronously ensure a space's folder + canvas exist on disk for a folder
- * whose name is already known. Safety net for readers that may run before the
- * deferred {@link materializeSpaceCanvas} write has landed. Never clobbers an
- * existing canvas and does not recompute the folder from the description (which
- * may have changed after AI refinement).
+ * Ensure the folder and canvas of a space whose folder is already named exist.
+ * Capture returns before they are written, so a reader can get here first.
+ * Never clobbers an existing canvas.
  */
 export function ensureSpaceCanvas(workspaceRoot: string, folder: string, body: string | null): void {
   // Completed spaces live under .whim/archive. Recreating the live folder here
   // would shadow the archived canvas on the subsequent read with a blank copy.
   const folderPath = resolveSpaceFolder(workspaceRoot, folder);
-  if (!fs.existsSync(folderPath)) {
-    fs.mkdirSync(folderPath, { recursive: true });
-  }
+  fs.mkdirSync(folderPath, { recursive: true });
   const canvasPath = path.join(folderPath, CANVAS_FILE);
   if (!fs.existsSync(canvasPath)) {
-    const content = body && body.trim() ? body.trim() + '\n' : '';
-    fs.writeFileSync(canvasPath, content, 'utf-8');
+    fs.writeFileSync(canvasPath, body?.trim() ? `${body.trim()}\n` : '', 'utf-8');
   }
 }
 
-const ARCHIVE_DIR = 'archive';
-
-/** Move a space folder into .whim/archive/ for safekeeping. */
-export function archiveSpaceFolder(workspaceRoot: string, folder: string): void {
-  if (!folder) return;
-  const src = path.join(workspaceRoot, folder);
-  if (!fs.existsSync(src)) return;
-
-  const archiveDir = path.join(workspaceRoot, WHIM_DIR, ARCHIVE_DIR);
-  if (!fs.existsSync(archiveDir)) {
-    fs.mkdirSync(archiveDir, { recursive: true });
-  }
-
-  const dest = path.join(archiveDir, folder);
-  // If destination already exists (e.g. re-completing), remove it first
-  if (fs.existsSync(dest)) {
-    fs.rmSync(dest, { recursive: true, force: true });
-  }
-
-  fs.renameSync(src, dest);
+/**
+ * Move a space's folder into the archive or back out of it.
+ *
+ * Files can be in both places after a sync or after an older version of whim.
+ * Then nothing is replaced: the folders are combined, and where two files
+ * differ the open one keeps its name.
+ */
+export function moveSpaceFolder(workspaceRoot: string, folder: string, archive: boolean): void {
+  const { live, archived } = spaceFolderPaths(workspaceRoot, folder);
+  const [from, to] = archive ? [live, archived] : [archived, live];
+  if (!fs.existsSync(from)) return;
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  if (fs.existsSync(to)) combineFolders(from, to, archive);
+  else fs.renameSync(from, to);
 }
 
-/** Move a space folder from .whim/archive/ back to the workspace root. */
-export function unarchiveSpaceFolder(workspaceRoot: string, folder: string): void {
-  if (!folder) return;
-  const archivePath = path.join(workspaceRoot, WHIM_DIR, ARCHIVE_DIR, folder);
-  if (!fs.existsSync(archivePath)) return;
-
-  const dest = path.join(workspaceRoot, folder);
-  if (fs.existsSync(dest)) {
-    fs.rmSync(dest, { recursive: true, force: true });
+function combineFolders(from: string, to: string, fromIsOpen: boolean): void {
+  for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+    const source = path.join(from, entry.name);
+    const target = path.join(to, entry.name);
+    if (!fs.existsSync(target)) fs.renameSync(source, target);
+    else if (entry.isDirectory() && fs.statSync(target).isDirectory()) combineFolders(source, target, fromIsOpen);
+    else if (hasSameContent(source, target)) fs.rmSync(source);
+    else if (fromIsOpen) {
+      fs.renameSync(target, archivedCopyName(target));
+      fs.renameSync(source, target);
+    } else fs.renameSync(source, archivedCopyName(target));
   }
-
-  fs.renameSync(archivePath, dest);
+  fs.rmdirSync(from);
 }
 
-/** Remove a space folder from disk (workspace root and/or archive). */
+function hasSameContent(first: string, second: string): boolean {
+  const [a, b] = [fs.statSync(first), fs.statSync(second)];
+  return a.isFile() && b.isFile() && a.size === b.size && hashFile(first) === hashFile(second);
+}
+
+/** A free name next to `file`. For Markdown it is also a page name, so the copy shows up as one. */
+function archivedCopyName(file: string): string {
+  const { dir, name, ext } = path.parse(file);
+  for (let n = 1; ; n++) {
+    const candidate = path.join(dir, `${name}-archived-copy${n > 1 ? `-${n}` : ''}${ext}`);
+    if (!fs.existsSync(candidate)) return candidate;
+  }
+}
+
+/** Remove a space folder from disk, wherever it is. */
 export function deleteSpaceFolder(workspaceRoot: string, folder: string): void {
-  if (!folder) return;
-
-  const livePath = path.join(workspaceRoot, folder);
-  if (fs.existsSync(livePath)) {
-    fs.rmSync(livePath, { recursive: true, force: true });
-  }
-
-  const archivePath = path.join(workspaceRoot, WHIM_DIR, ARCHIVE_DIR, folder);
-  if (fs.existsSync(archivePath)) {
-    fs.rmSync(archivePath, { recursive: true, force: true });
+  for (const location of Object.values(spaceFolderPaths(workspaceRoot, folder))) {
+    fs.rmSync(location, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 
-// ── Auto-commit ─────────────────────────────────────────
+// ── Running Git ─────────────────────────────────────────
 
-let commitTimer: ReturnType<typeof setTimeout> | null = null;
-let commitInFlight = false;
-const COMMIT_DEBOUNCE_MS = 2000;
+/** Long enough for a first commit of a large folder. Killing Git half way can leave its lock behind. */
+const LOCAL_GIT_TIMEOUT_MS = 120_000;
+/** Never ask in the background, and fail in English so `describeGitError` can tell what happened. */
+const gitEnvironment = () => ({ ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' });
 
-function runGit(workspaceRoot: string, args: string[]): Promise<void> {
-  return runGitStreaming(workspaceRoot, args);
-}
-
-async function runGitStreaming(
+/** Run Git. With `visitPath`, its output is a NUL-separated list that can be longer than memory allows. */
+async function runGit(
   workspaceRoot: string, args: string[], visitPath?: (file: string) => Promise<void>,
 ): Promise<void> {
-  const child = spawn('git', args, { cwd: workspaceRoot, timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn('git', args, {
+    cwd: workspaceRoot, timeout: LOCAL_GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], env: gitEnvironment(),
+  });
   let error: Error | undefined;
   let stderr = '';
   child.on('error', caught => { error = caught; });
@@ -354,9 +353,10 @@ async function runGitStreaming(
   });
   child.stdout.setEncoding('utf8');
   let remainder = '';
+  let output = '';
   try {
     for await (const chunk of child.stdout) {
-      if (!visitPath) continue;
+      if (!visitPath) { output += String(chunk).slice(0, Math.max(0, 16 * 1024 - output.length)); continue; }
       remainder += chunk;
       let start = 0;
       let end: number;
@@ -369,7 +369,8 @@ async function runGitStreaming(
     const result = await closed;
     if (error) throw error;
     if (result.code !== 0) {
-      throw Object.assign(new Error(`git ${args[0]} failed (${result.signal ?? result.code}): ${stderr.trim()}`), result);
+      // Git reports merge conflicts on stdout.
+      throw Object.assign(new Error(`git ${args[0]} failed (${result.signal ?? result.code}): ${stderr.trim()}\n${output.trim()}`), result);
     }
     if (remainder) throw new Error('Incomplete Git path listing');
   } finally {
@@ -380,7 +381,9 @@ async function runGitStreaming(
 
 function runGitOutput(workspaceRoot: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd: workspaceRoot, timeout: 10000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+    execFile('git', args, {
+      cwd: workspaceRoot, timeout: LOCAL_GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, env: gitEnvironment(),
+    }, (err, stdout) => {
       if (err) reject(err);
       else resolve(stdout);
     });
@@ -396,13 +399,51 @@ function runGitNetwork(workspaceRoot: string, args: string[], signal?: AbortSign
       timeout: 60000,
       maxBuffer: 1024 * 1024,
       signal,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      env: gitEnvironment(),
     }, (err, stdout) => {
       end(!err);
       if (err) reject(err);
       else resolve(stdout);
     });
   });
+}
+
+/** A failure whose message is already meant for the user. */
+export class UserFacingError extends Error {}
+
+const GIT_PROBLEMS: Array<[pattern: RegExp, message: string]> = [
+  [/tell me who you are|empty ident|user\.(?:name|email)/i, "Git doesn't know who you are. Set user.name and user.email in Git, then try again."],
+  [/dubious ownership/i, "Git doesn't trust this folder because it belongs to another user."],
+  [/index\.lock|another git process/i, 'Another program is using Git in this workspace. Close it and try again.'],
+  [/authentication failed|could not read (?:username|password)|permission denied \(|permission to .* denied|prompts disabled|error: 40[13]|host key verification/i,
+    "Git couldn't sign in to the remote. Check that you have access to it."],
+  [/could not resolve host|unable to access|could not connect|connection (?:timed out|refused|reset)|network is unreachable|could not read from remote/i,
+    "Git couldn't reach the remote. Check your connection and try again."],
+  [/\[rejected\]|non-fast-forward|fetch first/i, 'The remote has new changes. Pull first, then push.'],
+  [/unrelated histories/i, "This workspace and its remote have nothing in common, so Git can't combine them."],
+  [/would be overwritten/i, "Pulling would replace files here that aren't saved in Git. Files over 50 MB are never saved; move them and try again."],
+  [/no space left/i, 'Your disk is full. Free up some space and try again.'],
+  [/couldn't find remote ref/i, "The remote doesn't have this branch yet. Push first."],
+];
+
+function describeGitError(error: unknown): string {
+  if (error instanceof UserFacingError) return error.message;
+  const { message, killed, signal } = error as Error & { killed?: boolean; signal?: string };
+  const known = GIT_PROBLEMS.find(([pattern]) => pattern.test(message));
+  if (known) return known[1];
+  return killed || signal ? 'Git took too long to answer. Try again.'
+    : "Git couldn't finish. Run git status in this workspace to see why.";
+}
+
+/** What Git last couldn't do in each workspace. Cleared when it works again. */
+const gitProblems = new Map<string, { save?: string; remote?: string }>();
+
+function noteGitResult(workspaceRoot: string, kind: 'save' | 'remote', problem?: string): void {
+  const known = gitProblems.get(workspaceRoot) ?? {};
+  if (known[kind] === problem) return;
+  gitProblems.set(workspaceRoot, { ...known, [kind]: problem });
+  void getGitSyncStatus(workspaceRoot).then(status => notifyAllWindows('workspace:git-sync-changed', status))
+    .catch(error => console.warn('[workspace] Could not report the Git status:', error));
 }
 
 // ── Git operation queue ─────────────────────────────────
@@ -421,42 +462,73 @@ export async function drainGitOperations(): Promise<void> {
   await gitQueue.drain();
 }
 
-async function writeOversizedPathspecs(
-  workspaceRoot: string, args: string[], target: string, exclude: boolean,
+// ── Auto-commit ─────────────────────────────────────────
+
+let commitTimer: ReturnType<typeof setTimeout> | null = null;
+const COMMIT_DEBOUNCE_MS = 2000;
+const MAX_COMMITTED_FILE_SIZE = 50 * 1024 * 1024;
+const EVENTS_PATH = `${WHIM_DIR}/events`;
+/** Every commit whim makes happens in the background, where nobody can answer a signing prompt. */
+const COMMIT_COMMAND = ['-c', 'commit.gpgsign=false', 'commit', '--quiet', '--no-verify'];
+
+async function visitOversizedFiles(
+  workspaceRoot: string, args: string[], visit: (file: string) => Promise<void>, visitAny?: (file: string) => void,
 ): Promise<number> {
-  const output = await fs.promises.open(target, 'w');
   let count = 0;
-  try {
-    if (exclude) await output.writeFile('.\0');
-    await runGitStreaming(workspaceRoot, args, async file => {
-      let stat: fs.Stats;
-      try { stat = await fs.promises.lstat(path.join(workspaceRoot, file)); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
-        throw error;
-      }
-      if (stat.isFile() && stat.size > 50 * 1024 * 1024) {
-        await output.writeFile(`:(top,${exclude ? 'exclude,' : ''}literal)${file}\0`);
-        count++;
-      }
-    });
-    return count;
-  } finally { await output.close(); }
+  await runGit(workspaceRoot, args, async file => {
+    visitAny?.(file);
+    let stat: fs.Stats;
+    try { stat = await fs.promises.lstat(path.join(workspaceRoot, file)); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
+    }
+    if (stat.isFile() && stat.size > MAX_COMMITTED_FILE_SIZE) {
+      await visit(file);
+      count++;
+    }
+  });
+  return count;
 }
 
+/** Stage everything that should be committed. Storage only waits while the event log is read. */
 async function stageWorkspace(workspaceRoot: string): Promise<void> {
+  let logIsStaged = false;
+  if (fs.existsSync(path.join(workspaceRoot, EVENTS_PATH))) {
+    const stageLog = () => runGit(workspaceRoot, ['add', '-A', '--', EVENTS_PATH]).then(() => true, error => {
+      // The user may have ignored it, and a new workspace has no events yet.
+      if (!/ignored by one of|did not match any files/.test(String(error))) throw error;
+      return false;
+    });
+    const storage = await import('./storage');
+    logIsStaged = await (storage.isInitialized() ? storage.withStorageBarrier(stageLog) : stageLog());
+  }
+
   const temporary = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'whim-git-stage-'));
   try {
     // Stream both the inventory and exclusions: neither stdout nor argv grows
     // with the repository. Git still owns ignore, deletion and pathspec semantics.
     const exclusions = path.join(temporary, 'exclusions');
-    const large = await writeOversizedPathspecs(workspaceRoot,
-      ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], exclusions, true);
+    let sharesFingerprint = false;
+    const output = await fs.promises.open(exclusions, 'w');
+    let large: number;
+    try {
+      // Git fails when told to leave out something it ignores anyway.
+      await output.writeFile(logIsStaged ? `.\0:(exclude,literal)${EVENTS_PATH}\0` : '.\0');
+      large = await visitOversizedFiles(workspaceRoot, ['ls-files', '-z', '--modified', '--others', '--exclude-standard'],
+        file => output.writeFile(`:(exclude,literal)${file}\0`), file => { sharesFingerprint ||= file === FINGERPRINT_FILE; });
+    } finally { await output.close(); }
     await runGit(workspaceRoot, ['add', '-A', `--pathspec-from-file=${exclusions}`, '--pathspec-file-nul']);
+    // Older versions committed it. Keep the file, but let Git forget about it.
+    if (sharesFingerprint) await runGit(workspaceRoot, ['rm', '--cached', '--force', '--quiet', '--ignore-unmatch', '--', FINGERPRINT_FILE]);
     if (large) {
       const staged = path.join(temporary, 'staged');
-      const stagedLarge = await writeOversizedPathspecs(workspaceRoot,
-        ['diff', '--cached', '--name-only', '-z'], staged, false);
+      const list = await fs.promises.open(staged, 'w');
+      let stagedLarge: number;
+      try {
+        stagedLarge = await visitOversizedFiles(workspaceRoot, ['diff', '--cached', '--name-only', '--relative', '-z'],
+          file => list.writeFile(`:(literal)${file}\0`));
+      } finally { await list.close(); }
       if (stagedLarge) {
         let hasHead = true;
         try { await runGit(workspaceRoot, ['rev-parse', '--verify', '--quiet', 'HEAD']); }
@@ -469,55 +541,48 @@ async function stageWorkspace(workspaceRoot: string): Promise<void> {
           `--pathspec-from-file=${staged}`, '--pathspec-file-nul',
         ]);
       }
-      console.warn('[workspace] Excluded oversized files from auto-commit:', { count: large, limitBytes: 50 * 1024 * 1024 });
+      console.warn('[workspace] Excluded oversized files from auto-commit:', { count: large, limitBytes: MAX_COMMITTED_FILE_SIZE });
     }
   } finally {
     await fs.promises.rm(temporary, { recursive: true, force: true });
   }
 }
 
-async function doCommit(workspaceRoot: string): Promise<void> {
+/** Committing now would record a merge that someone, or an agent, is still working on. */
+async function refuseDuringMerge(workspaceRoot: string): Promise<void> {
+  const gitDir = path.resolve(workspaceRoot, (await runGitOutput(workspaceRoot, ['rev-parse', '--git-dir'])).trim());
+  if (['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply'].some(name => fs.existsSync(path.join(gitDir, name)))) {
+    throw new UserFacingError('A Git merge in this workspace is unfinished. Finish or cancel it, then whim can save new versions again.');
+  }
+}
+
+function doCommit(workspaceRoot: string, describe = (time: string) => `space: auto-save ${time}`): Promise<void> {
   return enqueueGitOp(async () => {
-    if (commitInFlight) return;
-    commitInFlight = true;
     try {
-      // Check if this is a git repo
-      await runGit(workspaceRoot, ['rev-parse', '--git-dir']);
-
-      // Stage the .whim/ dir (event log) and all tracked/new files (space folders)
-      const storage = await import('./storage');
-      if (storage.isInitialized()) {
-        await storage.withStorageBarrier(() => stageWorkspace(workspaceRoot));
-      } else {
-        await stageWorkspace(workspaceRoot);
-      }
-
-      // Check if there's anything to commit
+      await refuseDuringMerge(workspaceRoot);
+      await stageWorkspace(workspaceRoot);
       try {
         await runGit(workspaceRoot, ['diff', '--cached', '--quiet']);
-        // No changes staged — nothing to commit
+        noteGitResult(workspaceRoot, 'save');
         return;
-      } catch {
-        // diff --quiet exits non-zero when there ARE changes — that's what we want
+      } catch (error) {
+        // It exits with 1 when there is something to commit.
+        if ((error as { code?: unknown }).code !== 1) throw error;
       }
-
-      const timestamp = new Date().toLocaleString('en-US', {
+      const time = new Date().toLocaleString('en-US', {
         month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
       });
-      await runGit(workspaceRoot, ['commit', '-m', `space: auto-save ${timestamp}`, '--no-verify']);
-      console.log(`[workspace] Auto-committed at ${timestamp}`);
-
+      await runGit(workspaceRoot, [...COMMIT_COMMAND, '-m', describe(time)]);
+      noteGitResult(workspaceRoot, 'save');
       // Notify renderer so history panel can refresh
       notifyAllWindows('workspace:committed');
-    } catch (err: any) {
-      // Silently skip if not a git repo or git not available
-      if (err?.message?.includes('not a git repository') || err?.code === 'ENOENT') {
-        return;
-      }
-      console.warn('[workspace] Auto-commit failed:', err?.message || err);
-      throw err;
-    } finally {
-      commitInFlight = false;
+    } catch (error) {
+      // A workspace doesn't have to be a Git repository, nor Git installed.
+      if (/not a git repository/.test(String(error)) || (error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      console.warn('[workspace] Commit failed:', error);
+      const problem = describeGitError(error);
+      noteGitResult(workspaceRoot, 'save', problem);
+      throw new UserFacingError(problem);
     }
   });
 }
@@ -525,223 +590,233 @@ async function doCommit(workspaceRoot: string): Promise<void> {
 /**
  * Schedule an auto-commit for the workspace. Debounced so rapid changes
  * (typing, canvas saves, multiple space updates) coalesce into one commit.
+ * A failure shows up in the sync status.
  */
 export function scheduleAutoCommit(workspaceRoot: string): void {
   if (commitTimer) clearTimeout(commitTimer);
   commitTimer = setTimeout(() => {
     commitTimer = null;
-    void doCommit(workspaceRoot).catch(error => console.error('[workspace] Scheduled commit failed:', error));
+    void doCommit(workspaceRoot).catch(() => {});
   }, COMMIT_DEBOUNCE_MS);
 }
 
-/**
- * Immediately commit all pending changes (non-debounced).
- * Cancels any pending debounced commit. Use before archiving a folder
- * so that all canvas/attachment changes are captured in git history first.
- */
-export async function commitNow(workspaceRoot: string): Promise<void> {
+/** Commit all pending changes now. Rejects, in words for the user, if they could not be saved. */
+export async function commitNow(workspaceRoot: string, describe?: (time: string) => string): Promise<void> {
   if (commitTimer) {
     clearTimeout(commitTimer);
     commitTimer = null;
   }
-  await doCommit(workspaceRoot);
+  await doCommit(workspaceRoot, describe);
 }
 
 // ── Git sync ────────────────────────────────────────────
 
-const UNAVAILABLE: GitSyncStatus = { available: false, branch: null, ahead: 0, behind: 0 };
-
 /** Get sync status relative to the upstream tracking branch. */
 export async function getGitSyncStatus(workspaceRoot: string): Promise<GitSyncStatus> {
-    try {
-      // Check if git repo
-      await runGit(workspaceRoot, ['rev-parse', '--git-dir']);
-    } catch (err: any) {
-      if (err?.code === 'ENOENT') return { ...UNAVAILABLE, unavailableReason: 'git-not-found' };
-      return { ...UNAVAILABLE, unavailableReason: 'not-a-repo' };
-    }
+  const { save, remote } = gitProblems.get(workspaceRoot) ?? {};
+  const unavailable = (unavailableReason: GitSyncStatus['unavailableReason'], branch: string | null = null): GitSyncStatus =>
+    ({ available: false, unavailableReason, branch, ahead: 0, behind: 0, ...(save ? { problem: save } : {}) });
 
-    try {
-      // Get branch name
-      const branch = (await runGitOutput(workspaceRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
-      if (branch === 'HEAD') {
-        return { ...UNAVAILABLE, unavailableReason: 'detached-head' };
-      }
+  try {
+    await runGit(workspaceRoot, ['rev-parse', '--git-dir']);
+  } catch (error) {
+    return unavailable((error as NodeJS.ErrnoException).code === 'ENOENT' ? 'git-not-found' : 'not-a-repo');
+  }
 
-      // Check if upstream is configured
-      try {
-        await runGitOutput(workspaceRoot, ['rev-parse', '--abbrev-ref', `${branch}@{upstream}`]);
-      } catch {
-        return { ...UNAVAILABLE, unavailableReason: 'no-upstream', branch };
-      }
-
-      // Get ahead/behind counts
-      const refs = (await runGitOutput(workspaceRoot, ['rev-parse', 'HEAD', `${branch}@{upstream}`])).trim().split(/\s+/);
-      const output = (await runGitOutput(workspaceRoot, ['rev-list', '--count', '--left-right', `${refs[0]}...${refs[1]}`])).trim();
-      const [aheadStr, behindStr] = output.split(/\s+/);
-      const ahead = parseInt(aheadStr, 10) || 0;
-      const behind = parseInt(behindStr, 10) || 0;
-
-      return { available: true, branch, ahead, behind };
-    } catch {
-      return { ...UNAVAILABLE, unavailableReason: 'not-a-repo' };
-    }
+  let branch: string;
+  try {
+    // Unlike rev-parse, this also works before the first commit.
+    branch = (await runGitOutput(workspaceRoot, ['symbolic-ref', '--quiet', '--short', 'HEAD'])).trim();
+  } catch {
+    return unavailable('detached-head');
+  }
+  try {
+    const counts = await runGitOutput(workspaceRoot, ['rev-list', '--count', '--left-right', `HEAD...${branch}@{upstream}`]);
+    const [ahead, behind] = counts.trim().split(/\s+/).map(Number);
+    const problem = save ?? remote;
+    return { available: true, branch, ahead: ahead || 0, behind: behind || 0, ...(problem ? { problem } : {}) };
+  } catch {
+    return unavailable('no-upstream', branch);
+  }
 }
 
 /** Fetch from origin. */
 export async function gitFetchOrigin(workspaceRoot: string, background = false): Promise<void> {
   return gitQueue.enqueue(async signal => {
-    await runGitNetwork(workspaceRoot, ['fetch', 'origin', '--quiet'], signal);
+    try {
+      await runGitNetwork(workspaceRoot, ['fetch', 'origin', '--quiet'], signal);
+      noteGitResult(workspaceRoot, 'remote');
+    } catch (error) {
+      if (!signal.aborted) noteGitResult(workspaceRoot, 'remote', describeGitError(error));
+      throw error;
+    }
   }, background);
 }
 
+const currentBranch = async (workspaceRoot: string) =>
+  (await runGitOutput(workspaceRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
+
 /** Push current branch to origin. Flushes pending auto-commit first. */
 export async function gitPush(workspaceRoot: string): Promise<{ ok: true } | { error: string }> {
-  // Flush pending auto-commit before pushing
-  await commitNow(workspaceRoot);
-
-  return enqueueGitOp(async () => {
-    try {
-      const branch = (await runGitOutput(workspaceRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
-      await runGitNetwork(workspaceRoot, ['push', 'origin', branch]);
-      return { ok: true as const };
-    } catch (err: any) {
-      const msg = err?.message || 'Push failed';
-      if (msg.includes('rejected') || msg.includes('non-fast-forward')) {
-        return { error: 'Remote has new changes. Pull first, then push.' };
-      }
-      return { error: msg };
-    }
-  });
-}
-
-/** Pull from origin using fast-forward only. Returns conflict flag if diverged. */
-export async function gitPull(workspaceRoot: string): Promise<{ ok: true } | { error: string; conflict?: boolean }> {
-  // Flush pending auto-commit before pulling
-  await commitNow(workspaceRoot);
-
-  return enqueueGitOp(async () => {
-    try {
-      const branch = (await runGitOutput(workspaceRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
-      const { withStorageBarrier, applyIncomingChanges, syncCanvasContent, getStorageGeneration } = await import('./storage');
-      const generation = getStorageGeneration();
-      await runGitNetwork(workspaceRoot, ['fetch', 'origin', branch]);
-      if (generation !== getStorageGeneration()) throw new Error('Workspace changed during fetch');
-      await withStorageBarrier(async () => {
-        const endReconcile = startTiming('git.reconcile');
-        try {
-        await runGit(workspaceRoot, ['merge', '--ff-only', 'FETCH_HEAD']);
-        await applyIncomingChanges();
-        await syncCanvasContent(workspaceRoot);
-        const { syncAllSkills } = await import('./skill-watcher');
-        await syncAllSkills(workspaceRoot);
-        const { refreshWatchedCanvases } = await import('./canvas-watcher');
-        await refreshWatchedCanvases();
-        endReconcile();
-        } catch (error) { endReconcile(false); throw error; }
-      });
-
-      // Notify renderer so history/canvas can refresh
-      notifyAllWindows('workspace:committed');
-      return { ok: true as const };
-    } catch (err: any) {
-      const msg = err?.message || 'Pull failed';
-      if (msg.includes('Not possible to fast-forward') || msg.includes('divergent')) {
-        return { error: 'Branches have diverged. Resolve conflicts to continue.', conflict: true };
-      }
-      if (msg.includes('uncommitted changes') || msg.includes('overwritten by merge')) {
-        return { error: 'You have uncommitted changes. Commit or stash them first.' };
-      }
-      return { error: msg };
-    }
-  });
-}
-
-// ── Git history ─────────────────────────────────────────
-
-export interface FolderCommit {
-  sha: string;
-  shortSha: string;
-  message: string;
-  date: string;       // ISO 8601
-  relativeDate: string;
-  filesChanged: string[];
-}
-
-/** Get git commit history for an space folder. */
-export async function getSpaceHistory(workspaceRoot: string, folder: string, limit = 50): Promise<FolderCommit[]> {
   try {
-    const SEPARATOR = '---COMMIT---';
-    // Search both live and archive paths so history survives archiving
-    const archivePath = path.join(WHIM_DIR, ARCHIVE_DIR, folder).replace(/\\/g, '/');
-    const raw = await runGitOutput(workspaceRoot, [
-      'log', `--max-count=${limit}`,
-      `--format=${SEPARATOR}%n%H%n%h%n%s%n%aI%n%ar`,
-      '--name-only',
-      '--', `${folder}/`, `${archivePath}/`,
-    ]);
+    await commitNow(workspaceRoot);
+    await enqueueGitOp(async () => runGitNetwork(workspaceRoot, ['push', 'origin', await currentBranch(workspaceRoot)]));
+    noteGitResult(workspaceRoot, 'remote');
+    return { ok: true };
+  } catch (error) {
+    console.warn('[workspace] Push failed:', error);
+    return { error: describeGitError(error) };
+  }
+}
 
-    if (!raw.trim()) return [];
-
-    const commits: FolderCommit[] = [];
-    const blocks = raw.split(SEPARATOR).filter(b => b.trim());
-
-    for (const block of blocks) {
-      const lines = block.split('\n').filter(l => l !== '');
-      if (lines.length < 5) continue;
-
-      const [sha, shortSha, message, date, relativeDate, ...fileLines] = lines;
-      commits.push({
-        sha,
-        shortSha,
-        message,
-        date,
-        relativeDate,
-        filesChanged: fileLines.filter(f => {
-          // git always uses forward slashes in output, normalize folder to match
-          const prefix = folder.replace(/\\/g, '/') + '/';
-          return f.startsWith(prefix) || f.startsWith(archivePath + '/');
-        }),
-      });
+/**
+ * Bring in the commits from origin. When both sides have new ones, Git combines
+ * them. If they changed the same text, everything stays as it was and `conflict`
+ * is set.
+ */
+export async function gitPull(workspaceRoot: string): Promise<{ ok: true } | { error: string; conflict?: boolean }> {
+  try {
+    const storage = await import('./storage');
+    await commitNow(workspaceRoot);
+    const merged = await enqueueGitOp(async () => {
+      const generation = storage.getStorageGeneration();
+      await runGitNetwork(workspaceRoot, ['fetch', 'origin', await currentBranch(workspaceRoot)]);
+      if (generation !== storage.getStorageGeneration()) throw new UserFacingError('You switched workspaces during the pull. Try again.');
+      const endReconcile = startTiming('git.reconcile');
+      try {
+        const result = await storage.withStorageBarrier(() => mergeFetchedCommits(workspaceRoot));
+        endReconcile();
+        return result;
+      } catch (error) { endReconcile(false); throw error; }
+    });
+    noteGitResult(workspaceRoot, 'remote');
+    if (!merged) {
+      return { error: 'The same text was changed here and on another computer, so Git needs help combining them.', conflict: true };
     }
+    // After the barrier: these wait for storage, which the barrier holds back.
+    await storage.applyIncomingChanges().catch(error => {
+      console.error('[workspace] Could not read the pulled changes:', error);
+      throw new UserFacingError("The changes were pulled, but whim couldn't read them. Restart whim to see them.");
+    });
+    await refreshAfterPull(workspaceRoot);
+    notifyAllWindows('workspace:committed');
+    return { ok: true };
+  } catch (error) {
+    console.warn('[workspace] Pull failed:', error);
+    return { error: describeGitError(error) };
+  }
+}
 
-    return commits;
+/** The files are here and the log has been read, so what fails now catches up on the next start. */
+async function refreshAfterPull(workspaceRoot: string): Promise<void> {
+  const { syncCanvasContent } = await import('./storage');
+  const { syncAllSkills } = await import('./skill-watcher');
+  const { refreshOpenDocuments } = await import('./canvas-watcher');
+  for (const refresh of [
+    () => syncCanvasContent(workspaceRoot),
+    () => syncAllSkills(workspaceRoot),
+    refreshOpenDocuments,
+  ]) {
+    try { await refresh(); }
+    catch (error) { console.error('[workspace] Could not refresh everything after a pull:', error); }
+  }
+}
+
+async function mergeFetchedCommits(workspaceRoot: string): Promise<boolean> {
+  try {
+    await runGit(workspaceRoot, ['merge', '--quiet', '--ff-only', 'FETCH_HEAD']);
+    return true;
+  } catch (error) {
+    if (!/fast-forward|diverg/i.test(String(error))) throw error;
+  }
+  try {
+    await runGit(workspaceRoot, ['-c', 'commit.gpgsign=false', 'merge', '--quiet', '--no-ff', '--no-verify', '-m', 'space: merge changes from another computer', 'FETCH_HEAD']);
+    return true;
+  } catch (error) {
+    const isConflict = /conflict/i.test(String(error));
+    if (isConflict && await settleOwnConflicts(workspaceRoot).catch(reason => {
+      console.warn('[workspace] Could not settle a merge conflict:', reason);
+      return false;
+    })) return true;
+    // It fails if the merge never got as far as changing anything.
+    const aborted = await runGit(workspaceRoot, ['merge', '--abort']).then(() => true, () => false);
+    if (isConflict && aborted) return false;
+    throw error;
+  }
+}
+
+/** Finish a merge that only conflicts in files whim writes itself. */
+async function settleOwnConflicts(workspaceRoot: string): Promise<boolean> {
+  const conflicts: string[] = [];
+  await runGit(workspaceRoot, ['diff', '--name-only', '--relative', '--diff-filter=U', '-z'], async file => { conflicts.push(file); });
+  for (const file of conflicts) {
+    // This is the other computer's. Ours is written when the cache closes.
+    if (file === FINGERPRINT_FILE) await runGit(workspaceRoot, ['rm', '--force', '--quiet', '--', file]);
+    else if (file === `${EVENTS_PATH}/${SNAPSHOT_FILENAME}`) await mergeSnapshots(workspaceRoot, file);
+    // One side folded this segment into its snapshot while the other still added to it.
+    else if (/^\.whim\/events\/\d{4}-\d{2}\/events-\d+\.jsonl$/.test(file)) await runGit(workspaceRoot, ['add', '--', file]);
+    else return false;
+  }
+  await runGit(workspaceRoot, [...COMMIT_COMMAND, '--no-edit']);
+  return true;
+}
+
+/**
+ * Two computers folded old segments away separately. If one snapshot stands for
+ * everything the other does, it is enough. Otherwise keep both: reading the log
+ * takes the newest version of each entry and writes one snapshot again.
+ */
+async function mergeSnapshots(workspaceRoot: string, file: string): Promise<void> {
+  const [ours, theirs] = await Promise.all([2, 3].map(stage => runGitOutput(workspaceRoot, ['show', `:${stage}:./${file}`])));
+  const covers = (text: string) => new Set(parseManifest(JSON.parse(text.slice(0, text.indexOf('\n'))).data).covered
+    .map(segment => `${segment.path} ${segment.sha256}`));
+  const [oursCovers, theirsCovers] = [covers(ours), covers(theirs)];
+  const includes = (all: Set<string>, some: Set<string>) => [...some].every(segment => all.has(segment));
+  const content = includes(oursCovers, theirsCovers) ? ours : includes(theirsCovers, oursCovers) ? theirs : ours + theirs;
+  fs.writeFileSync(path.join(workspaceRoot, file), content);
+  await runGit(workspaceRoot, ['add', '--', file]);
+
+  // Git deletes a chunk that only one side stopped using.
+  for (const [, chunk] of content.matchAll(/"op":"snapshot\.chunk","data":\{"path":"(snapshots\/[a-f0-9]{64}\.jsonl)"/g)) {
+    const chunkFile = `${EVENTS_PATH}/${chunk}`;
+    if (fs.existsSync(path.join(workspaceRoot, chunkFile))) continue;
+    await runGit(workspaceRoot, ['checkout', 'HEAD', '--', chunkFile])
+      .catch(() => runGit(workspaceRoot, ['checkout', 'MERGE_HEAD', '--', chunkFile]));
+  }
+}
+
+// ── Version history ─────────────────────────────────────
+
+/** Commits that changed a document, newest first. */
+export async function getDocumentHistory(workspaceRoot: string, filePath: string, limit = 50): Promise<CanvasCommit[]> {
+  const SEPARATOR = '---COMMIT---';
+  let raw: string;
+  try {
+    raw = await runGitOutput(workspaceRoot, [
+      '-c', 'core.quotepath=off', 'log', `--max-count=${limit}`, '--name-status', '-M100%',
+      `--format=${SEPARATOR}%n%H%n%h%n%s%n%aI%n%ar`,
+      '--', ...bothPlaces(workspaceRoot, filePath).map(file => `:(literal)${file}`),
+    ]);
   } catch {
     return [];
   }
+  return raw.split(`${SEPARATOR}\n`).flatMap(block => {
+    const [sha, shortSha, message, date, relativeDate, ...rest] = block.split('\n');
+    const changes = rest.filter(line => line !== '');
+    // Moving to or from the archive isn't a new version.
+    if (!changes.length || changes.every(change => change.startsWith('R100'))) return [];
+    return [{ sha, shortSha, message, date, relativeDate, filesChanged: changes.map(change => change.split('\t').pop()!) }];
+  });
 }
 
-/** Restore an space folder to a specific commit's state. */
-export async function restoreSpaceVersion(workspaceRoot: string, folder: string, sha: string): Promise<{ success: boolean; error?: string }> {
-  return enqueueGitOp(async () => {
-  try {
-    // Validate sha looks legit
-    if (!/^[0-9a-f]{7,40}$/.test(sha)) {
-      return { success: false, error: 'Invalid commit SHA' };
+/** A document's text at a commit. */
+export async function getDocumentVersion(workspaceRoot: string, filePath: string, sha: string): Promise<string> {
+  if (/^[0-9a-f]{7,64}$/.test(sha)) {
+    for (const file of bothPlaces(workspaceRoot, filePath)) {
+      try { return await runGitOutput(workspaceRoot, ['show', `${sha}:./${file}`]); } catch { /* it was in the other place */ }
     }
-
-    // Checkout the folder contents from that commit
-    await runGit(workspaceRoot, ['checkout', sha, '--', `${folder}/`]);
-
-    // Auto-commit the restoration
-    await stageWorkspace(workspaceRoot);
-    try {
-      await runGit(workspaceRoot, ['diff', '--cached', '--quiet']);
-      // No changes — already at this version
-      return { success: true };
-    } catch {
-      // Has changes — commit the restore
-    }
-
-    const timestamp = new Date().toLocaleString('en-US', {
-      month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
-    });
-    await runGit(workspaceRoot, ['commit', '-m', `space: restore to ${sha.slice(0, 7)} (${timestamp})`, '--no-verify']);
-    return { success: true };
-  } catch (err: any) {
-    return { success: false, error: err?.message || 'Restore failed' };
   }
-  });
+  throw new UserFacingError("This version couldn't be read from Git.");
 }
 
 // ── Attachment handling ─────────────────────────────────
@@ -782,40 +857,21 @@ export interface SaveAttachmentResult {
   error?: string;
 }
 
-/** Save a pasted file into the space's attachments folder. */
-export function saveAttachment(
-  workspaceRoot: string,
-  folder: string,
-  filename: string,
-  data: Buffer
-): SaveAttachmentResult {
+/** Save a file next to a document, in the uploads folder of `directory`. */
+export function saveAttachment(workspaceRoot: string, directory: string, filename: string, data: Uint8Array): SaveAttachmentResult {
   if (data.length > MAX_ATTACHMENT_SIZE) {
-    return { success: false, error: `File too large (max ${MAX_ATTACHMENT_SIZE / 1024 / 1024}MB)` };
+    return { success: false, error: `This file is larger than ${MAX_ATTACHMENT_SIZE / 1024 / 1024} MB, so it can't be added.` };
   }
+  // Not created here: if a space was completed in the meantime, a new folder in
+  // its old place would hide the one in the archive.
+  if (!fs.existsSync(directory)) return { success: false, error: 'This canvas has just moved. Try adding the file again.' };
 
-  const sanitized = sanitizeFilename(filename);
-  const attachDir = path.join(workspaceRoot, folder, ATTACHMENTS_DIR);
-
-  if (!fs.existsSync(attachDir)) {
-    fs.mkdirSync(attachDir, { recursive: true });
-  }
-
-  const finalName = deduplicateFilename(attachDir, sanitized);
-  const filePath = path.join(attachDir, finalName);
-
-  // Verify resolved path is within the space folder
-  const resolved = path.resolve(filePath);
-  const folderRoot = path.resolve(path.join(workspaceRoot, folder));
-  if (!isPathInside(folderRoot, resolved)) {
-    return { success: false, error: 'Invalid file path' };
-  }
-
-  fs.writeFileSync(filePath, data);
-  return {
-    success: true,
-    relativePath: `${ATTACHMENTS_DIR}/${finalName}`,
-    filename: finalName,
-  };
+  const uploads = path.join(directory, ATTACHMENTS_DIR);
+  if (!isPathInside(workspaceRoot, uploads)) return { success: false, error: "Files can't be added outside the workspace." };
+  fs.mkdirSync(uploads, { recursive: true });
+  const name = deduplicateFilename(uploads, sanitizeFilename(filename));
+  fs.writeFileSync(path.join(uploads, name), data);
+  return { success: true, relativePath: `${ATTACHMENTS_DIR}/${name}`, filename: name };
 }
 
 /**
@@ -867,37 +923,19 @@ function realpathOrSelf(target: string): string {
  * the same symlink-aware guard rather than its own approximation of one.
  */
 export function resolveFileInDir(root: string, relativePath: string): string | null {
-  const resolved = path.resolve(path.join(root, relativePath));
-  if (!isPathInside(root, resolved)) return null;
-  if (!fs.existsSync(resolved)) return null;
-  return resolved;
-}
-
-/** Resolve an attachment path to an absolute path (with security check). */
-export function resolveAttachmentPath(
-  workspaceRoot: string,
-  folder: string,
-  relativePath: string
-): string | null {
-  return resolveFileInDir(resolveSpaceFolder(workspaceRoot, folder), relativePath);
+  let decoded = relativePath;
+  // Markdown links escape spaces and other characters that file names contain.
+  try { decoded = decodeURIComponent(relativePath); } catch { /* a plain % in the name */ }
+  for (const candidate of [relativePath, decoded]) {
+    const resolved = path.resolve(root, `.${path.sep}${candidate}`);
+    if (isPathInside(root, resolved) && fs.existsSync(resolved)) return resolved;
+  }
+  return null;
 }
 
 /** True when `candidate` is contained by `root` (symlinks resolved). */
 export function isPathContainedBy(root: string, candidate: string): boolean {
   return isPathInside(root, candidate);
-}
-
-/** Read a file from an space folder and return its raw bytes + MIME type. */
-export function readSpaceFile(
-  workspaceRoot: string,
-  folder: string,
-  relativePath: string
-): { data: Buffer; mimeType: string } | null {
-  const resolved = resolveAttachmentPath(workspaceRoot, folder, relativePath);
-  if (!resolved) return null;
-  const data = fs.readFileSync(resolved);
-  const mimeType = getMimeType(resolved);
-  return { data, mimeType };
 }
 
 /** Get MIME type from file extension. */
@@ -981,28 +1019,17 @@ export function readPage(workspaceRoot: string, folder: string, pageName: string
   return { content: fs.readFileSync(pagePath, 'utf-8') };
 }
 
+/** The file of a page. Agents and other apps name files as they like, so an exact name comes first. */
 export function resolvePagePath(workspaceRoot: string, folder: string, pageName: string): { path: string } | { error: string } {
-  const slug = sanitizePageName(pageName);
-  if (!slug) return { error: 'Invalid page name' };
-
   const folderRoot = resolveSpaceFolder(workspaceRoot, folder);
-  const pagePath = path.join(folderRoot, `${slug}.md`);
-
-  const resolved = path.resolve(pagePath);
-  if (!isPathInside(folderRoot, resolved)) {
-    return { error: 'Invalid page path' };
-  }
-
-  return { path: pagePath };
-}
-
-/** Write content to a child page. */
-export function writePage(workspaceRoot: string, folder: string, pageName: string, content: string): { success: boolean } | { error: string } {
-  const resolvedPage = resolvePagePath(workspaceRoot, folder, pageName);
-  if ('error' in resolvedPage) return resolvedPage;
-
-  fs.writeFileSync(resolvedPage.path, content, 'utf-8');
-  return { success: true };
+  const isPlainName = !/[/\\:]/.test(pageName) && !pageName.includes('\0');
+  const slug = sanitizePageName(pageName);
+  const names = [
+    ...(isPlainName && !RESERVED_PAGE_NAMES.has(pageName.toLowerCase()) ? [pageName] : []),
+    ...(slug ? [slug] : []),
+  ].map(name => path.join(folderRoot, `${name}.md`)).filter(file => isPathInside(folderRoot, file));
+  const pagePath = names.find(file => fs.existsSync(file)) ?? (slug ? names[names.length - 1] : undefined);
+  return pagePath ? { path: pagePath } : { error: 'Invalid page name' };
 }
 
 /** List all child pages in a space folder (all .md files except canvas.md). */
@@ -1011,9 +1038,9 @@ export function listPages(workspaceRoot: string, folder: string): string[] {
   if (!fs.existsSync(folderRoot)) return [];
 
   try {
-    return fs.readdirSync(folderRoot)
-      .filter(f => f.endsWith('.md') && f !== 'canvas.md')
-      .map(f => f.replace(/\.md$/, ''))
+    return fs.readdirSync(folderRoot, { withFileTypes: true })
+      .filter(entry => entry.isFile() && entry.name.endsWith('.md') && entry.name.toLowerCase() !== CANVAS_FILE)
+      .map(entry => entry.name.slice(0, -'.md'.length))
       .sort();
   } catch {
     return [];

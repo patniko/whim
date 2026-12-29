@@ -7,13 +7,7 @@ vi.mock('electron', () => ({
   app: { getPath: () => '/mock/electron-path' },
 }));
 
-vi.mock('./workspace', () => ({
-  readCanvas: vi.fn(() => ''),
-  slugify: vi.fn((text: string, spaceId: string) => {
-    const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'space';
-    return `${slug}-${spaceId.replace(/-/g, '').slice(0, 4)}`;
-  }),
-}));
+vi.mock('fs', async original => ({ ...await original<typeof import('fs')>() }));
 
 import {
   initDatabase,
@@ -32,6 +26,8 @@ import {
   writeFingerprint,
 } from './db-fingerprint';
 import { listLogFiles } from './log-store';
+import { compactOldSegments } from './compaction';
+import { removeFolder } from './fixtures/real-workers.mjs';
 
 let testDir: string;
 let dbPath: string;
@@ -39,8 +35,9 @@ let logRoot: string;
 
 function fresh() {
   testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'init-fingerprint-int-'));
-  dbPath = path.join(testDir, 'spaces.db');
-  logRoot = path.join(testDir, 'events');
+  dbPath = path.join(testDir, '.whim', 'spaces.db');
+  logRoot = path.join(testDir, '.whim', 'events');
+  fs.mkdirSync(path.dirname(dbPath));
 }
 
 beforeEach(() => {
@@ -50,8 +47,16 @@ beforeEach(() => {
 
 afterEach(() => {
   closeDatabase();
-  try { fs.rmSync(testDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  removeFolder(testDir);
 });
+
+/** As when Git brings in what another computer added. */
+function appendRemote(id: string): void {
+  const ts = new Date().toISOString();
+  fs.appendFileSync(listLogFiles(logRoot).at(-1)!, JSON.stringify({
+    ts, op: 'space.create', data: { id, description: id, created_at: ts, updated_at: ts },
+  }) + '\n');
+}
 
 describe('initDatabase fingerprint fast path', () => {
   it('upgrades schema-4 history containing the baseline writer\'s missing-row space updates', () => {
@@ -64,8 +69,8 @@ describe('initDatabase fingerprint fast path', () => {
 
     initDatabase(dbPath, logRoot);
     expect(listSpaces()).toMatchObject([{ id: 'legacy-retained', description: 'Retained space' }]);
-    expect(readFingerprint(fingerprintPathFor(dbPath))?.schemaVersion).toBe(SCHEMA_VERSION);
     closeDatabase();
+    expect(readFingerprint(fingerprintPathFor(dbPath))?.schemaVersion).toBe(SCHEMA_VERSION);
     initDatabase(dbPath, logRoot);
     expect(listSpaces().map(space => space.id)).toEqual(['legacy-retained']);
   });
@@ -91,8 +96,8 @@ describe('initDatabase fingerprint fast path', () => {
     initDatabase(dbPath, logRoot);
     createSpace({ body: 'Local' });
     closeDatabase();
-    initDatabase(dbPath, logRoot);
     const before = readFingerprint(fingerprintPathFor(dbPath))!;
+    initDatabase(dbPath, logRoot);
     const file = listLogFiles(logRoot).slice(-1)[0]!;
     const ts = new Date().toISOString();
     fs.appendFileSync(file, JSON.stringify({
@@ -106,25 +111,30 @@ describe('initDatabase fingerprint fast path', () => {
     expect(listSpaces().some(space => space.id === 'remote')).toBe(true);
   });
 
-  it('preserves the last usable cache and fingerprint when a rebuild fails', () => {
+  it('keeps the last usable cache when a rebuild fails, and builds it on the next start', () => {
+    initDatabase(dbPath, logRoot);
+    createSpace({ body: 'Saved' });
+    closeDatabase();
+    const originalDb = fs.readFileSync(dbPath);
+    appendRemote('remote');
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw new Error('File is in use'); });
+    try { expect(() => initDatabase(dbPath, logRoot)).toThrow('File is in use'); } finally { rename.mockRestore(); }
+    expect(isInitialized()).toBe(false);
+    expect(fs.readFileSync(dbPath)).toEqual(originalDb);
+    expect(fs.readdirSync(path.dirname(dbPath)).filter(file => file.includes('.rebuild-'))).toEqual([]);
+    initDatabase(dbPath, logRoot);
+    expect(listSpaces()).toHaveLength(2);
+  });
+
+  it('does not trust the cache after a crash, because it is written without waiting for the disk', async () => {
     initDatabase(dbPath, logRoot);
     createSpace({ body: 'Saved' });
     closeDatabase();
     initDatabase(dbPath, logRoot);
-    closeDatabase();
-    const originalDb = fs.readFileSync(dbPath);
-    const sidecar = fingerprintPathFor(dbPath);
-    const originalFingerprint = fs.readFileSync(sidecar);
-    const file = listLogFiles(logRoot).slice(-1)[0]!;
-    fs.appendFileSync(file, JSON.stringify({
-      ts: new Date().toISOString(), op: 'future.durable_change', data: {},
-    }) + '\n');
-    expect(() => initDatabase(dbPath, logRoot)).toThrow('Unsupported durable event');
-    expect(isInitialized()).toBe(false);
-    closeDatabase();
-    expect(fs.readFileSync(dbPath)).toEqual(originalDb);
-    expect(fs.readFileSync(sidecar)).toEqual(originalFingerprint);
-    expect(fs.readdirSync(testDir).filter(file => file.includes('.rebuild-'))).toEqual([]);
+    getDatabase().exec("UPDATE spaces SET description = 'Half written'");
+    // Closes the file as the end of a process would, without the bookkeeping of a clean exit.
+    initDatabase(dbPath, logRoot);
+    expect(listSpaces()).toMatchObject([{ description: 'Saved' }]);
   });
 
   it('never fingerprints a failed local apply as successfully materialized', () => {
@@ -245,9 +255,9 @@ describe('initDatabase fingerprint fast path', () => {
     expect(listSpaces().some((s) => s.id === 'third-id')).toBe(true);
 
     // A fresh sidecar should reflect the new state.
+    closeDatabase();
     const fpAfter = readFingerprint(sidecar)!;
     expect(fpAfter.logFiles[0].sha256).not.toBe(fpBefore.logFiles[0].sha256);
-    closeDatabase();
   });
 
   it('falls back to rebuild when the DB file is replaced externally', () => {
@@ -288,5 +298,63 @@ describe('initDatabase fingerprint fast path', () => {
     const reloaded = listSpaces().find((s) => s.id === space.id)!;
     expect(reloaded.description).toBe('V2');
     closeDatabase();
+  });
+});
+
+describe('opening a log that is not as whim wrote it', () => {
+  /** Opens it, and again after closing: what is wrong gets reported, and repaired, only once. */
+  function openTwice() {
+    const problems = initDatabase(dbPath, logRoot);
+    const ids = listSpaces().map(space => space.id).sort();
+    closeDatabase();
+    fs.rmSync(fingerprintPathFor(dbPath));
+    expect(initDatabase(dbPath, logRoot)).toBeNull();
+    expect(listSpaces().map(space => space.id).sort()).toEqual(ids);
+    return { problems, ids };
+  }
+  let segment: string;
+  let first: string;
+  beforeEach(() => {
+    initDatabase(dbPath, logRoot);
+    first = createSpace({ body: 'First' }).id;
+    closeDatabase();
+    segment = listLogFiles(logRoot)[0]!;
+  });
+
+  it('skips damaged entries, keeps the original and says so', () => {
+    const damaged = '{"ts":"now","op":"space.cr\u0000\u0000\n';
+    fs.appendFileSync(segment, damaged);
+    appendRemote('after');
+    const original = fs.readFileSync(segment, 'utf8');
+    const { problems, ids } = openTwice();
+    expect(ids).toEqual([first, 'after'].sort());
+    expect(problems).toMatchObject({ newerVersion: false, damagedCopies: [expect.stringContaining('.damaged-')] });
+    expect(fs.readFileSync(problems!.damagedCopies[0]!, 'utf8')).toBe(original);
+    expect(fs.readFileSync(segment, 'utf8')).toBe(original.replace(damaged, ''));
+  });
+
+  it('settles a conflict that Git left in it, without bothering anyone', () => {
+    const [mine] = fs.readFileSync(segment, 'utf8').split('\n');
+    appendRemote('theirs');
+    const theirs = fs.readFileSync(segment, 'utf8').split('\n')[1];
+    fs.writeFileSync(segment, `<<<<<<< HEAD\n${mine}\n=======\n${theirs}\n>>>>>>> origin/main\n`);
+    expect(openTwice()).toEqual({ problems: null, ids: [first, 'theirs'].sort() });
+    expect(fs.readFileSync(segment, 'utf8')).toBe(`${mine}\n${theirs}\n`);
+  });
+
+  it('puts back the line endings that Git for Windows changed', () => {
+    const original = fs.readFileSync(segment, 'utf8');
+    fs.writeFileSync(segment, original.replaceAll('\n', '\r\n'));
+    expect(openTwice()).toEqual({ problems: null, ids: [first] });
+    expect(fs.readFileSync(segment, 'utf8')).toBe(original);
+  });
+
+  it('keeps what only a newer version of whim can read', () => {
+    fs.appendFileSync(segment, JSON.stringify({ ts: 'now', op: 'space.teleport', data: { id: first, to: 'Mars' } }) + '\n');
+    const original = fs.readFileSync(segment, 'utf8');
+    expect(initDatabase(dbPath, logRoot)).toEqual({ damagedCopies: [], missingFiles: [], newerVersion: true });
+    expect(listSpaces().map(space => space.id)).toEqual([first]);
+    expect(compactOldSegments(logRoot, { now: new Date(Date.now() + 90 * 86_400_000) }).ran).toBe(false);
+    expect(fs.readFileSync(segment, 'utf8')).toBe(original);
   });
 });

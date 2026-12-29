@@ -2,22 +2,21 @@
  * DB fingerprint sidecar — skip the rebuild-from-log when nothing changed.
  *
  * The SQLite cache at `<whim>/spaces.db` is a derived view of the rotated
- * event log under `<whim>/events/`. Rebuilding it on every startup
- * (delete + replay every event) dominates cold-start time once a heavy
- * user has accumulated thousands of events.
+ * event log under `<whim>/events/`. Rebuilding it dominates cold-start time
+ * once a heavy user has accumulated thousands of events.
  *
- * This module records, after each successful rebuild, a fingerprint of
- * the inputs:
+ * On a clean close, this module records what the cache was built from:
  *   • Schema version of the materialised DB.
  *   • Size + mtime + sha256 of every log file the replay consumed.
  *   • Size + mtime of the DB file itself (so external tampering forces a
  *     rebuild instead of silently trusting the old data).
  *
- * On the next startup, if the on-disk fingerprint still matches the
- * current state of those files, we open the existing DB directly. If
- * anything moved (new events appended, a new segment rolled, schema
- * bumped, DB file replaced), we fall back to the safe path: delete the
- * DB and replay.
+ * If the files still match on the next startup, the existing DB is opened as it
+ * is. If anything moved, or whim didn't close cleanly, a new one is built
+ * beside it from the log and takes its place.
+ *
+ * The record is per machine and must never be synced: it changes on every run,
+ * so tracking it made every pull look like a conflict.
  *
  * Sha256 is only recomputed for files whose size or mtime differ from
  * the previous fingerprint — the steady-state fast path is stat-only.
@@ -27,8 +26,8 @@ import * as path from 'path';
 import { listLogFiles } from './log-store';
 import { hashFile, snapshotChunkFiles } from './persistence-snapshot';
 
-/** Bump this when the DB schema in initDatabase changes. Mismatches force a rebuild. */
-export const SCHEMA_VERSION = 6;
+/** Bump this when the DB schema or the way events are applied changes. Mismatches force a rebuild. */
+export const SCHEMA_VERSION = 7;
 
 /** Sibling filename next to spaces.db. */
 export const FINGERPRINT_FILENAME = 'db.fingerprint.json';
@@ -96,6 +95,16 @@ export function writeFingerprint(sidecarPath: string, fp: Fingerprint): void {
     console.warn('[db-fingerprint] Failed to write sidecar:', err);
     try { fs.unlinkSync(tmp); } catch { /* may not exist */ }
   }
+}
+
+/**
+ * Stop trusting the cache until it is closed cleanly. It is written without
+ * waiting for the disk, so a power failure can leave it half updated.
+ */
+export function invalidateFingerprint(sidecarPath: string): void {
+  if (!fs.existsSync(sidecarPath)) return;
+  const fd = fs.openSync(sidecarPath, 'w');
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
 
 /**

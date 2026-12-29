@@ -30,18 +30,18 @@ vi.mock('../storage', async () => ({
   ...(await import('../workspace')),
   ...(await import('./skill-schedule-store')),
   ...(await import('../canvas/artifact-store')),
-  documentMatches: (await import('../storage-documents')).documentMatches,
   readDocument: (await import('../storage-documents')).readDocument,
   writeDocument: (await import('../storage-documents')).writeDocument,
   getStorageGeneration: () => 0,
   withWorkspaceContext: (run: () => unknown) => run(),
   withStorageGeneration: (_generation: number, run: () => unknown) => run(),
   updateCanvasContent: (await import('../database')).updateCanvasContent,
+  getOpenWorkspace: () => workspaceRoot,
+  prepareSpaceFolder: () => 'follow-ups',
   getSkill: async () => ({ name: 'Follow-ups' }),
   getSpace: async (id: string) => ({ id, folder: 'follow-ups', description: 'Follow-ups space' }),
 }));
 vi.mock('../database', () => ({ updateCanvasContent: vi.fn(() => ({ title: 'Follow-ups', titleChanged: false })) }));
-vi.mock('../canvas-watcher', () => ({ markSelfWrite: vi.fn(), clearSelfWrite: vi.fn() }));
 vi.mock('../notify', () => ({ notifyAllWindows: vi.fn() }));
 vi.mock('../workspace', async importOriginal => ({
   ...(await importOriginal<typeof import('../workspace')>()), scheduleAutoCommit: vi.fn(),

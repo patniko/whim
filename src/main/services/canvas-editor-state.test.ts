@@ -1,251 +1,294 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { merge3 } from '../../shared/text-merge';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { execFileSync } from 'child_process';
 
-const files = vi.hoisted(() => ({ stream: vi.fn() }));
-vi.mock('fs', () => {
-  const readFileSync = vi.fn();
-  let bytes: Buffer;
-  let offset = 0;
-  return {
-    readFileSync,
-    createReadStream: files.stream,
-    openSync: vi.fn(() => { bytes = Buffer.from(readFileSync()); offset = 0; return 1; }),
-    readSync: vi.fn((_fd, buffer: Buffer, start: number, length: number) => {
-      const count = bytes.copy(buffer, start, offset, offset + length);
-      offset += count;
-      return count;
-    }),
-    closeSync: vi.fn(),
-  };
+const app = vi.hoisted(() => ({ workspace: '', sent: [] as [channel: string, ...args: any[]][] }));
+vi.mock('worker_threads', async original =>
+  (await import('../fixtures/real-workers.mjs')).withRealWorkers(await original()));
+vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() }, shell: { openPath: vi.fn(), openExternal: vi.fn() } }));
+vi.mock('../notify', () => ({ notifyAllWindows: (...event: [string, ...any[]]) => { app.sent.push(event); } }));
+vi.mock('../config', () => ({ getConfigValue: (key: string) => ({ workspace: app.workspace, sessions: {} })[key] }));
+vi.mock('../window-manager', () => ({ openFileInNewWindow: vi.fn(), isWorkspaceMdFile: () => true }));
+
+import { removeFolder } from '../fixtures/real-workers.mjs';
+import { stopAllWatchers } from '../canvas-watcher';
+import { registerCanvasHandlers } from '../ipc/canvas-handlers';
+import { callRegisteredHandler } from '../ipc/registry';
+import { closeDatabase, createSpace, getSpaceSummary, indexSkills, initDatabase } from '../storage';
+import { commitNow, drainGitOperations, getDbPath, getLogRoot, initWorkspace } from '../workspace';
+import { completeSpace, reopenSpace } from './space-status';
+import { editDocument, resolveDocument } from './canvas-editor-state';
+import type { Space } from '../../shared/types';
+import { joinComments, splitCanvasDocument } from '../../shared/canvas-document';
+
+registerCanvasHandlers();
+const call = (channel: string, ...args: unknown[]) => callRegisteredHandler(channel, args) as Promise<any>;
+const git = (...args: string[]) => execFileSync('git', args, { cwd: app.workspace, encoding: 'utf8' });
+const fileOf = async (documentId: string) => (await resolveDocument(documentId)).filePath;
+const textOf = async (documentId: string) => fs.readFileSync(await fileOf(documentId), 'utf8');
+const updatesOf = (documentId: string) => app.sent
+  .filter(([channel, update]) => channel === 'canvas:content-updated' && update.spaceId === documentId)
+  .map(([, update]) => update.content);
+
+let space: Space;
+beforeEach(async () => {
+  app.workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'whim-documents-'));
+  git('init', '--quiet', '--initial-branch=main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.com');
+  initWorkspace(app.workspace);
+  await initDatabase(getDbPath(app.workspace), getLogRoot(app.workspace));
+  space = await createSpace({ body: '# Plan\n\nFirst\n\nSecond\n' });
+  app.sent.length = 0;
+});
+afterEach(async () => {
+  stopAllWatchers();
+  await drainGitOperations();
+  await closeDatabase();
+  removeFolder(app.workspace);
 });
 
-vi.mock('../../shared/text-merge-node', () => ({
-  merge3Async: vi.fn(),
-}));
+/** One document of each kind, holding the same text. */
+const kinds: [kind: string, create: () => Promise<string>][] = [
+  ['a space', async () => space.id],
+  ['a page', async () => {
+    const { page } = await call('canvas:create-page', space.id, 'Notes');
+    const id = `__page__${space.id}/${page}`;
+    fs.writeFileSync(await fileOf(id), '# Plan\n\nFirst\n\nSecond\n');
+    return id;
+  }],
+  ['a workspace file', async () => {
+    const file = path.join(app.workspace, 'docs', 'my notes.md');
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, '# Plan\n\nFirst\n\nSecond\n');
+    return `__file__${encodeURIComponent(file)}`;
+  }],
+  ['a skill', async () => {
+    const folder = path.join(app.workspace, '.agents', 'skills', 'review');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, 'SKILL.md'), '# Plan\n\nFirst\n\nSecond\n');
+    await indexSkills(app.workspace);
+    return '__skill__review';
+  }],
+];
 
-vi.mock('../storage', async () => ({
-  ...(await import('../workspace')),
-  ...(await import('./skill-schedule-store')),
-  ...(await import('../canvas/artifact-store')),
-  documentMatches: (await import('../storage-documents')).documentMatches,
-  writeDocument: async (input: import('../storage-documents').DocumentWrite) => {
-    (await import('../workspace')).writeCanvas(input.root, input.filePath.split('/').slice(-2)[0]!, input.content);
-    return (await import('../storage')).updateCanvasContent(input.spaceId!, input.content);
-  },
-  getStorageGeneration: () => 0,
-  withWorkspaceContext: (run: () => unknown) => run(),
-  withStorageGeneration: (_generation: number, run: () => unknown) => run(),
+describe.each(kinds)('two clients with %s open', (_kind, create) => {
+  it('keeps what both of them wrote', async () => {
+    const id = await create();
+    const { content: base } = await call('canvas:read', id);
+    expect(await call('canvas:read', id)).toEqual({ content: base });
+    app.sent.length = 0;
 
-  updateCanvasContent: vi.fn(),
-}));
+    const edited = base.replace('Second', 'Second, by B');
+    expect(await call('canvas:write', id, edited, base)).toEqual({ success: true });
+    expect(updatesOf(id)).toEqual([edited]);
 
-vi.mock('../notify', () => ({
-  notifyAllWindows: vi.fn(),
-}));
+    expect(await call('canvas:close', id, null)).toEqual({ success: true });
+    expect(await call('canvas:close', id, base, base)).toEqual({ success: true, content: edited });
+    expect(await textOf(id)).toBe(edited);
 
-vi.mock('../canvas-watcher', () => ({
-  clearSelfWrite: vi.fn(),
-  markSelfWrite: vi.fn(),
-}));
-
-vi.mock('../workspace', () => ({
-  resolveSpaceFolder: vi.fn((workspace: string, folder: string) => `${workspace}/${folder}`),
-  writeCanvas: vi.fn(),
-}));
-
-import * as fs from 'fs';
-import { updateCanvasContent } from '../storage';
-import { clearSelfWrite, markSelfWrite } from '../canvas-watcher';
-import { notifyAllWindows } from '../notify';
-import { writeCanvas } from '../workspace';
-import { merge3Async } from '../../shared/text-merge-node';
-import { forgetCanvasEditorContent, rememberCanvasEditorContent, writeEditorFileWithMerge, writeMainCanvasWithMerge, writeEditorFileWithMergeAsync, writeMainCanvasWithMergeAsync } from './canvas-editor-state';
-
-describe('canvas editor write state', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    files.stream.mockImplementation(() => ({
-      async *[Symbol.asyncIterator]() { yield fs.readFileSync('/fixture', 'utf8'); },
-    }));
-    vi.mocked(merge3Async).mockImplementation(async (b, o, t) => merge3(b, o, t));
-    vi.mocked(updateCanvasContent).mockResolvedValue({ title: 'title', titleChanged: false });
+    const both = edited.replace('First', 'First, by A');
+    expect(await call('canvas:write', id, base.replace('First', 'First, by A'), base)).toEqual({ success: true, content: both });
+    expect(await textOf(id)).toBe(both);
+    expect(updatesOf(id)).toEqual([edited, both]);
   });
 
-  describe('asynchronous canvas merge revisions', () => {
-    const base = 'base\nbody';
-    const local = 'local\nbody';
-    const disk = 'base\nremote';
+  it('still tells the other one about changes after one of them closes', async () => {
+    const id = await create();
+    await call('canvas:read', id);
+    await call('canvas:read', id);
+    await call('canvas:close', id, null);
+    app.sent.length = 0;
 
-    beforeEach(() => {
-      vi.clearAllMocks();
-      rememberCanvasEditorContent('async', base);
-      files.stream.mockImplementation(() => ({
-        async *[Symbol.asyncIterator]() { yield disk; },
-      }));
-      vi.mocked(fs.readFileSync).mockReturnValue(disk);
-      vi.mocked(merge3Async).mockImplementation(async (b, o, t) => merge3(b, o, t));
-    });
+    fs.writeFileSync(await fileOf(id), '# Plan\n\nFrom another app\n');
+    await vi.waitFor(() => expect(updatesOf(id)).toEqual(['# Plan\n\nFrom another app\n']), 5000);
+  });
+});
 
-    it('awaits the merge before marking or committing any content', async () => {
-      let complete!: (result: ReturnType<typeof merge3>) => void;
-      vi.mocked(merge3Async).mockReturnValue(new Promise(resolve => { complete = resolve; }));
-      const pending = writeMainCanvasWithMergeAsync('/workspace', 'async', 'folder', local);
-      await vi.waitFor(() => expect(merge3Async).toHaveBeenCalled());
-      expect(writeCanvas).not.toHaveBeenCalled();
-      expect(markSelfWrite).not.toHaveBeenCalled();
-      complete(merge3(base, local, disk));
-      expect(await pending).toEqual({ success: true, content: 'local\nremote' });
-      expect(writeCanvas).toHaveBeenCalledWith('/workspace', 'folder', 'local\nremote');
-    });
-
-    it('refuses a stale disk revision instead of overwriting the newer version', async () => {
-      vi.mocked(fs.readFileSync).mockReturnValue('newest disk version');
-      const write = vi.fn();
-      expect(await writeEditorFileWithMergeAsync('async', '/fixture.md', local, write))
-        .toMatchObject({ success: false, error: expect.stringContaining('merge_stale') });
-      expect(write).not.toHaveBeenCalled();
-      expect(markSelfWrite).not.toHaveBeenCalled();
-    });
-
-    it('cancels pending work when the editor is reopened or forgotten', async () => {
-      const write = vi.fn();
-      vi.mocked(merge3Async).mockImplementation(async (_b, _o, _t, signal) => {
-        forgetCanvasEditorContent('async');
-        expect(signal?.aborted).toBe(true);
-        return merge3(base, local, disk);
-      });
-      expect(await writeEditorFileWithMergeAsync('async', '/fixture.md', local, write))
-        .toMatchObject({ success: false, error: expect.stringContaining('merge_stale') });
-      expect(write).not.toHaveBeenCalled();
-    });
-
-    it('bounds concurrent saves by file path, including synchronous callers', async () => {
-      let complete!: (result: ReturnType<typeof merge3>) => void;
-      vi.mocked(merge3Async).mockReturnValue(new Promise(resolve => { complete = resolve; }));
-      const write = vi.fn();
-      const first = writeEditorFileWithMergeAsync('async', '/fixture.md', local, write);
-      await vi.waitFor(() => expect(merge3Async).toHaveBeenCalled());
-      expect(await writeEditorFileWithMergeAsync('alias', '/fixture.md', 'new local', write))
-        .toEqual({ success: false, error: 'merge_busy' });
-      expect(writeEditorFileWithMerge('alias', '/fixture.md', 'new local', write))
-        .toEqual({ success: false, error: 'merge_busy' });
-      complete(merge3(base, local, disk));
-      expect((await first).success).toBe(true);
-      expect(write).toHaveBeenCalledTimes(1);
-    });
-
-    it('preserves both versions and propagates worker resource failures', async () => {
-      vi.mocked(merge3Async).mockRejectedValue(new Error('merge_resource_limit'));
-      const write = vi.fn();
-      expect(await writeEditorFileWithMergeAsync('async', '/fixture.md', local, write))
-        .toEqual({ success: false, error: 'merge_resource_limit' });
-      expect(write).not.toHaveBeenCalled();
-      expect(markSelfWrite).not.toHaveBeenCalled();
-    });
-
-    it('bounds file reads and pending saves across different documents', async () => {
-      const completions: Array<(result: ReturnType<typeof merge3>) => void> = [];
-      vi.mocked(merge3Async).mockImplementation(() => new Promise(resolve => completions.push(resolve)));
-      const writes = Array.from({ length: 8 }, async (_, index) => {
-        rememberCanvasEditorContent(`bounded-${index}`, base);
-        return (await writeEditorFileWithMergeAsync(`bounded-${index}`, `/fixture-${index}.md`, local, vi.fn()));
-      });
-      await vi.waitFor(() => expect(completions).toHaveLength(8));
-      expect(await writeEditorFileWithMergeAsync('async', '/overflow.md', local, vi.fn()))
-        .toEqual({ success: false, error: 'merge_busy' });
-      expect(files.stream).toHaveBeenCalledTimes(8);
-      for (const complete of completions) complete(merge3(base, local, disk));
-      expect((await Promise.all(writes)).every(result => result.success)).toBe(true);
-      for (let index = 0; index < 8; index++) forgetCanvasEditorContent(`bounded-${index}`);
-    });
-
-    it('requires async execution for large merges from legacy synchronous callers', () => {
-      const largeBase = 'base\n'.repeat(1000);
-      rememberCanvasEditorContent('async', largeBase);
-      vi.mocked(fs.readFileSync).mockReturnValue(largeBase + 'remote');
-      const write = vi.fn();
-      expect(writeEditorFileWithMerge('async', '/fixture.md', 'local\n' + largeBase, write))
-        .toMatchObject({ success: false, error: expect.stringContaining('merge_requires_async') });
-      expect(write).not.toHaveBeenCalled();
-    });
+describe('saving', () => {
+  it('stores the text exactly as it was sent', async () => {
+    const [, createSkill] = kinds[3]!;
+    const id = await createSkill();
+    const text = '---\r\nname: "review"   # keep\r\n---\r\n\r\n\r\n* one\r\n*  two  \r\n';
+    expect(await call('canvas:write', id, text, (await call('canvas:read', id)).content)).toEqual({ success: true });
+    expect(await textOf(id)).toBe(text);
   });
 
-  it('merges external disk changes with editor changes before writing', async () => {
-    const base = 'title\nbody\n';
-    const editor = 'title edited\nbody\n';
-    const disk = 'title\nbody from agent\n';
-    const expected = merge3(base, editor, disk).merged;
+  it('never replaces newer text for a caller that does not say what it started from', async () => {
+    const file = await fileOf(space.id);
+    const text = '# Plan\n\nNobody has read this\n\nSecond\n';
+    fs.writeFileSync(file, text);
+    expect(await call('canvas:write', space.id, '# Plan\n\nMine\n')).toMatchObject({ success: false, error: expect.stringContaining('changed') });
+    expect(fs.readFileSync(file, 'utf8')).toBe(text);
 
-    rememberCanvasEditorContent('space-1', base);
-    vi.mocked(fs.readFileSync).mockReturnValue(disk);
-
-    const result = (await writeMainCanvasWithMerge('/workspace', 'space-1', 'space-folder', editor));
-
-    expect(result).toEqual({ success: true, content: expected });
-    expect(markSelfWrite).toHaveBeenCalledWith('space-1', expected);
-    expect(writeCanvas).toHaveBeenCalledWith('/workspace', 'space-folder', expected);
-    expect(vi.mocked(markSelfWrite).mock.invocationCallOrder[0])
-      .toBeLessThan(vi.mocked(writeCanvas).mock.invocationCallOrder[0]);
-    expect(updateCanvasContent).toHaveBeenCalledWith('space-1', expected);
+    await call('canvas:read', space.id);
+    fs.writeFileSync(file, text.replace('Second', 'Second, by an agent'));
+    // Browsers send null for an argument they leave out.
+    await call('canvas:write', space.id, text.replace('Nobody has', 'I have'), null);
+    expect(fs.readFileSync(file, 'utf8')).toBe('# Plan\n\nI have read this\n\nSecond, by an agent\n');
   });
 
-  it('writes editor content directly when no editor snapshot exists', async () => {
-    vi.mocked(fs.readFileSync).mockReturnValue('disk changed');
+  it("keeps an agent's reply and what the user typed meanwhile", async () => {
+    const thread = { id: 'a', quote: 'First', anchor: {}, comments: [{ body: 'Why?', updatedAt: '2026-01-01' }] };
+    const base = joinComments('# Plan\n\nFirst\n\nSecond\n', [thread]);
+    fs.writeFileSync(await fileOf(space.id), base);
+    await call('canvas:read', space.id);
 
-    const result = (await writeMainCanvasWithMerge('/workspace', 'space-2', 'space-folder', 'editor'));
-
-    expect(result).toEqual({ success: true, content: undefined });
-    expect(writeCanvas).toHaveBeenCalledWith('/workspace', 'space-folder', 'editor');
+    const answered = { ...thread, comments: [...thread.comments, { body: 'Because.', updatedAt: '2026-01-02' }] };
+    expect(await editDocument({ documentId: space.id }, text => joinComments(splitCanvasDocument(text).body, [answered]))).toBe(true);
+    const { content } = await call('canvas:write', space.id, base.replace('Second', 'Second, typed'), base);
+    expect(splitCanvasDocument(content)).toMatchObject({ body: '# Plan\n\nFirst\n\nSecond, typed', threads: [answered] });
+    expect(await textOf(space.id)).toBe(content);
   });
 
-  it('notifies renderers when a write changes the derived title', async () => {
-    vi.mocked(fs.readFileSync).mockReturnValue('editor');
-    vi.mocked(updateCanvasContent).mockResolvedValueOnce({ title: 'New Title', titleChanged: true });
-
-    (await writeMainCanvasWithMerge('/workspace', 'space-3', 'space-folder', '# New Title\n'));
-
-    expect(notifyAllWindows).toHaveBeenCalledWith('space:title-updated', {
-      spaceId: 'space-3',
-      title: 'New Title',
-    });
+  it('merges long texts in a worker', async () => {
+    const lines = Array.from({ length: 4000 }, (_, i) => `Line ${i} 😀`);
+    const base = lines.join('\n');
+    fs.writeFileSync(await fileOf(space.id), base.replace('Line 10 ', 'Line ten '));
+    const { content } = await call('canvas:write', space.id, base.replace('Line 3990 ', 'Line last '), base);
+    expect(content).toBe(base.replace('Line 10 ', 'Line ten ').replace('Line 3990 ', 'Line last '));
   });
 
-  it('merges external changes for any editor-backed markdown file', () => {
-    const write = vi.fn();
-    rememberCanvasEditorContent('__page__space-1/notes', 'base\n');
-    vi.mocked(fs.readFileSync).mockReturnValueOnce('base\nexternal\n');
-
-    const result = writeEditorFileWithMerge(
-      '__page__space-1/notes',
-      '/workspace/space/notes.md',
-      'local\n',
-      write,
-    );
-
-    const expected = merge3('base\n', 'local\n', 'base\nexternal\n').merged;
-    expect(result).toEqual({ success: true, content: expected });
-    expect(markSelfWrite).toHaveBeenCalledWith('__page__space-1/notes', expected);
-    expect(write).toHaveBeenCalledWith(expected);
+  it('follows a space into the archive while it is open', async () => {
+    const { content: base } = await call('canvas:read', space.id);
+    await completeSpace(space, {});
+    const edited = base.replace('Second', 'Written after it was completed');
+    expect(await call('canvas:close', space.id, edited, base)).toEqual({ success: true });
+    expect(fs.existsSync(path.join(app.workspace, space.folder!))).toBe(false);
+    expect(fs.readFileSync(path.join(app.workspace, '.whim', 'archive', space.folder!, 'canvas.md'), 'utf8')).toBe(edited);
   });
 
-  it('refuses to overwrite when the current disk content cannot be read', () => {
-    const error = Object.assign(new Error('denied'), { code: 'EACCES' });
-    vi.mocked(fs.readFileSync).mockImplementationOnce(() => { throw error; });
-    const write = vi.fn();
-
-    expect(writeEditorFileWithMerge('file', '/workspace/file.md', 'editor', write))
-      .toEqual({ success: false, error: 'read_failed' });
-    expect(write).not.toHaveBeenCalled();
+  it('updates the title in the list', async () => {
+    const { content } = await call('canvas:read', space.id);
+    await call('canvas:write', space.id, content.replace('# Plan', '# Better plan'), content);
+    expect(app.sent).toContainEqual(['space:title-updated', { spaceId: space.id, title: 'Better plan' }]);
+    expect(await getSpaceSummary(space.id)).toMatchObject({ description: 'Better plan' });
   });
 
-  it('returns a structured failure when the file write fails', () => {
-    vi.mocked(fs.readFileSync).mockReturnValueOnce('base');
+  it('only opens Markdown files inside the workspace', async () => {
+    const outside = path.join(path.dirname(app.workspace), 'outside.md');
+    for (const file of [outside, path.join(app.workspace, '..', 'outside.md'), path.join(app.workspace, 'data.json'), 'docs/notes.md']) {
+      const id = `__file__${encodeURIComponent(file)}`;
+      expect(await call('canvas:read', id)).toEqual({ content: '', error: expect.stringContaining('Only Markdown files') });
+      expect(await call('canvas:write', id, 'text')).toMatchObject({ success: false });
+    }
+    expect(fs.existsSync(outside)).toBe(false);
+  });
+});
 
-    const result = writeEditorFileWithMerge('file', '/workspace/file.md', 'editor', () => {
-      throw new Error('disk full');
-    });
+describe('noticing changes made elsewhere', () => {
+  it('reports each of them once, and its own saves only when they happen', async () => {
+    const { content } = await call('canvas:read', space.id);
+    const file = await fileOf(space.id);
+    const saved = `${content}\nSaved here\n`;
+    await call('canvas:write', space.id, saved, content);
+    // Many editors replace a file instead of writing into it.
+    fs.writeFileSync(`${file}.tmp`, '# Renamed\n');
+    fs.renameSync(`${file}.tmp`, file);
+    await vi.waitFor(() => expect(app.sent).toContainEqual(['space:title-updated', { spaceId: space.id, title: 'Renamed' }]), 5000);
+    expect(updatesOf(space.id)).toEqual([saved, '# Renamed\n']);
+  });
 
-    expect(result).toEqual({ success: false, error: 'write_failed' });
-    expect(clearSelfWrite).toHaveBeenCalledWith('file');
+  it('follows a space into the archive and back', async () => {
+    await call('canvas:read', space.id);
+    const completed = (await completeSpace(space, {}))!;
+    fs.writeFileSync(await fileOf(space.id), 'Archived\n');
+    await vi.waitFor(() => expect(updatesOf(space.id)).toEqual(['Archived\n']), 5000);
+    await reopenSpace(completed, {}, 'unarchived');
+    fs.writeFileSync(await fileOf(space.id), 'Open again\n');
+    await vi.waitFor(() => expect(updatesOf(space.id)).toEqual(['Archived\n', 'Open again\n']), 5000);
+  });
+
+  it('catches up when a workspace switch is cancelled', async () => {
+    await call('canvas:read', space.id);
+    const resume = stopAllWatchers();
+    fs.writeFileSync(await fileOf(space.id), 'Missed\n');
+    await resume();
+    expect(updatesOf(space.id)).toEqual(['Missed\n']);
+    fs.writeFileSync(await fileOf(space.id), 'Noticed\n');
+    await vi.waitFor(() => expect(updatesOf(space.id)).toEqual(['Missed\n', 'Noticed\n']), 5000);
+  });
+});
+
+describe('version history', () => {
+  it.each(kinds.slice(0, 2))('restores %s without losing what was typed since the last commit', async (_kind, create) => {
+    const id = await create();
+    const original = await textOf(id);
+    await commitNow(app.workspace);
+    fs.writeFileSync(await fileOf(id), original.replace('Second', 'Typed a moment ago'));
+    const { commits: [oldest] } = await call('canvas:history', id);
+    app.sent.length = 0;
+
+    expect(await call('canvas:restore', id, oldest.sha)).toEqual({ success: true });
+    expect(await textOf(id)).toBe(original);
+    expect(updatesOf(id)).toEqual([original]);
+
+    const { commits } = await call('canvas:history', id);
+    expect(commits).toHaveLength(3);
+    expect(await call('canvas:preview-version', id, commits[1].sha)).toEqual({ content: original.replace('Second', 'Typed a moment ago') });
+  });
+
+  it('keeps the current text when it could not be saved first', async () => {
+    await call('canvas:read', space.id);
+    await commitNow(app.workspace);
+    const { commits: [oldest] } = await call('canvas:history', space.id);
+    fs.writeFileSync(await fileOf(space.id), 'Only here\n');
+    fs.writeFileSync(path.join(app.workspace, '.git', 'index.lock'), '');
+
+    const result = await call('canvas:restore', space.id, oldest.sha);
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining('nothing was restored') });
+    expect(await textOf(space.id)).toBe('Only here\n');
+  });
+
+  it.each(kinds.slice(0, 2))('reaches versions of %s from before and during its time in the archive', async (_kind, create) => {
+    const id = await create();
+    const original = await textOf(id);
+    await commitNow(app.workspace);
+    const completed = (await completeSpace(space, {}))!;
+    const archived = original.replace('Second', 'Changed while completed');
+    await call('canvas:close', id, archived, original);
+    await commitNow(app.workspace);
+    await reopenSpace(completed, {}, 'unarchived');
+    await commitNow(app.workspace);
+
+    const { commits } = await call('canvas:history', id);
+    expect(await Promise.all(commits.map(async ({ sha }: { sha: string }) => (await call('canvas:preview-version', id, sha)).content)))
+      .toEqual([archived, original]);
+    expect(await call('canvas:restore', id, commits[1].sha)).toEqual({ success: true });
+    expect(await textOf(id)).toBe(original);
+  });
+});
+
+describe('adding files', () => {
+  const upload = (id: string, bytes = 3) => call('canvas:paste-file', id, 'a photo.png', new Uint8Array(bytes).fill(7));
+
+  it.each(kinds.slice(0, 3))('puts them next to %s', async (_kind, create) => {
+    const id = await create();
+    expect(await upload(id)).toMatchObject({ relativePath: 'uploads/a photo.png' });
+    expect(await call('canvas:read-file', id, 'uploads/a%20photo.png')).toEqual({ data: [7, 7, 7], mimeType: 'image/png' });
+    expect(await upload(id)).toMatchObject({ relativePath: 'uploads/a photo (1).png' });
+  });
+
+  it('leaves a completed space in the archive, with its canvas', async () => {
+    const text = (await call('canvas:read', space.id)).content;
+    const completed = (await completeSpace(space, {}))!;
+    expect(await upload(space.id)).toMatchObject({ relativePath: 'uploads/a photo.png' });
+    expect(fs.existsSync(path.join(app.workspace, space.folder!))).toBe(false);
+    expect(await call('canvas:read', space.id)).toEqual({ content: text });
+
+    await reopenSpace(completed, {}, 'unarchived');
+    expect(await call('canvas:read', space.id)).toEqual({ content: text });
+    expect(await call('canvas:read-file', space.id, 'uploads/a photo.png')).toMatchObject({ data: [7, 7, 7] });
+  });
+
+  it('takes 25 MB, and says why it refuses more', async () => {
+    const size = 25 * 1024 * 1024;
+    await call('canvas:read', space.id);
+    expect(await upload(space.id, size)).toMatchObject({ relativePath: 'uploads/a photo.png' });
+    expect(fs.statSync(path.join(app.workspace, space.folder!, 'uploads', 'a photo.png')).size).toBe(size);
+    expect(await upload(space.id, size + 1)).toMatchObject({ error: expect.stringContaining('25 MB') });
+    expect(await upload('__skill__missing')).toMatchObject({ error: 'This skill no longer exists.' });
   });
 });

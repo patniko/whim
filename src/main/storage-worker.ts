@@ -2,9 +2,8 @@ import { parentPort, workerData } from 'worker_threads';
 import { performance } from 'perf_hooks';
 import * as database from './database';
 import { getActivityStats } from './activity-stats';
-import { initWorkspace, readCanvas, writeCanvas, initSpaceCanvas, ensureSpaceCanvas, materializeSpaceCanvas,
-  archiveSpaceFolder, unarchiveSpaceFolder, deleteSpaceFolder, saveAttachment,
-  readSpaceFile, createPage, readPage, writePage, listPages } from './workspace';
+import { initWorkspace, readCanvas, initSpaceCanvas, ensureSpaceCanvas, materializeSpaceCanvas,
+  moveSpaceFolder, deleteSpaceFolder, saveAttachment, createPage, readPage, listPages } from './workspace';
 import { getSkillSchedule, listSkillSchedules, importSkillSchedules, saveSkillSchedule,
   clearSkillSchedule, deleteSkillSchedule, claimScheduledRun,
   recordScheduledRunLaunch, completeScheduledRun, failScheduledRun } from './services/skill-schedule-store';
@@ -14,7 +13,7 @@ import { indexSkills, indexSkillsBatch } from './storage-index';
 import { resolveContent } from './subagent-content-store';
 import { compactOldSegments } from './compaction';
 import { setMaintenanceInterrupt } from './maintenance-interrupt';
-import { documentMatches, writeDocument, readDocument } from './storage-documents';
+import { writeDocument, readDocument, prepareSpaceFolder } from './storage-documents';
 import * as skills from './storage-skills';
 import { CanvasSearchWatch } from './canvas-search-watch';
 import type { StorageCommands, StorageReply, StorageRequest } from './storage-contract';
@@ -40,16 +39,15 @@ const commands: StorageCommands = {
     canvasSearch.start(root);
     return database.syncCanvasBatch(root, cursor);
   },
-  readCanvas, writeCanvas, initSpaceCanvas, ensureSpaceCanvas, materializeSpaceCanvas,
-  archiveSpaceFolder, unarchiveSpaceFolder, deleteSpaceFolder, saveAttachment,
-  readSpaceFile, createPage, readPage, writePage, listPages,
+  readCanvas, initSpaceCanvas, ensureSpaceCanvas, materializeSpaceCanvas,
+  moveSpaceFolder, deleteSpaceFolder, saveAttachment, createPage, readPage, listPages,
   getSkillSchedule, listSkillSchedules, importSkillSchedules, saveSkillSchedule,
   clearSkillSchedule, deleteSkillSchedule, claimScheduledRun,
   recordScheduledRunLaunch, completeScheduledRun, failScheduledRun,
   bindArtifact, publishArtifact, acknowledgeArtifactPublication, setArtifactStatus, getArtifact, listArtifacts,
   writeArtifactFile,
   getActivityStats, initWorkspace, indexSkills, indexSkillsBatch,
-  documentMatches, writeDocument, readDocument,
+  writeDocument, readDocument, prepareSpaceFolder,
   compactOldSegments(root, options) {
     setMaintenanceInterrupt(interrupt);
     try {

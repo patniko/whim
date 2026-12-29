@@ -7,14 +7,6 @@ vi.mock('electron', () => ({
   app: { getPath: () => '/mock/electron-path' },
 }));
 
-vi.mock('./workspace', () => ({
-  readCanvas: vi.fn(() => ''),
-  slugify: vi.fn((text: string, spaceId: string) => {
-    const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'space';
-    return `${slug}-${spaceId.replace(/-/g, '').slice(0, 4)}`;
-  }),
-}));
-
 import {
   initDatabase,
   closeDatabase,
@@ -31,11 +23,11 @@ import {
 } from './database';
 import {
   compactOldSegments,
-  KEEP_WINDOW_MS,
   LOCK_FILENAME,
 } from './compaction';
 import { SNAPSHOT_FILENAME, segmentFilename } from './log-store';
 import { INLINE_THRESHOLD } from './subagent-content-store';
+import { removeFolder } from './fixtures/real-workers.mjs';
 import type { CanvasAgent, AgentSession } from '../shared/types';
 
 let tmpDir: string;
@@ -44,8 +36,9 @@ let logRoot: string;
 
 function fresh() {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'compaction-test-'));
-  dbPath = path.join(tmpDir, 'spaces.db');
-  logRoot = path.join(tmpDir, 'events');
+  dbPath = path.join(tmpDir, '.whim', 'spaces.db');
+  logRoot = path.join(tmpDir, '.whim', 'events');
+  fs.mkdirSync(path.dirname(dbPath));
 }
 
 /** Seed a cold segment file directly (bypasses appendEvent) with a
@@ -65,7 +58,7 @@ beforeEach(() => {
 
 afterEach(() => {
   closeDatabase();
-  try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  removeFolder(tmpDir);
 });
 
 describe('compactOldSegments', () => {
@@ -299,7 +292,7 @@ describe('compactOldSegments', () => {
       turns_json: '[]',
       progress_json: '{}',
     });
-    const sideFile = path.join(tmpDir, 'subagent-content', listSubagentRecords('parent-gc')[0].streaming_content_path!);
+    const sideFile = path.join(tmpDir, '.whim', 'subagent-content', listSubagentRecords('parent-gc')[0].streaming_content_path!);
     expect(fs.existsSync(sideFile)).toBe(true);
     closeDatabase();
 

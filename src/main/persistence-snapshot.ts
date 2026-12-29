@@ -1,5 +1,5 @@
 import * as fs from 'fs';
-import { checkMaintenanceInterrupt } from './maintenance-interrupt';
+import { checkMaintenanceInterrupt, MaintenanceInterrupted } from './maintenance-interrupt';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { MAX_SEGMENT_BYTES, SNAPSHOT_FILENAME } from './log-store';
@@ -23,32 +23,69 @@ export interface SnapshotManifest {
   chunked?: true;
 }
 
+export interface ByteRange {
+  from: number;
+  to: number;
+}
+
+/** A line of a log file. The range includes its line ending, the text doesn't. */
+export interface LogLine extends ByteRange {
+  text: string;
+  terminated: boolean;
+}
+
 /** Memory is bounded by a single JSONL record, including for legacy large snapshots. */
-export function* readLines(file: string, start = 0): Generator<{ text: string; number: number; terminated: boolean }> {
+export function* readLines(file: string, start = 0): Generator<LogLine> {
   const fd = fs.openSync(file, 'r');
   try {
     const buffer = Buffer.allocUnsafe(64 * 1024);
     let position = start;
-    let number = 1;
+    let lineStart = start;
     let parts: Buffer[] = [];
     let bytes: number;
+    // Git may have checked the file out with CRLF.
+    const line = (terminated: boolean, to: number): LogLine => {
+      const result = { text: Buffer.concat(parts).toString('utf8').replace(/\r$/, ''), terminated, from: lineStart, to };
+      parts = [];
+      lineStart = to;
+      return result;
+    };
     while ((bytes = fs.readSync(fd, buffer, 0, buffer.length, position)) > 0) {
       checkMaintenanceInterrupt();
-      position += bytes;
       let from = 0;
       for (let i = 0; i < bytes; i++) {
         if (buffer[i] !== 10) continue;
         parts.push(Buffer.from(buffer.subarray(from, i)));
-        yield { text: Buffer.concat(parts).toString('utf8'), number: number++, terminated: true };
-        parts = [];
         from = i + 1;
+        yield line(true, position + from);
       }
       if (from < bytes) parts.push(Buffer.from(buffer.subarray(from, bytes)));
+      position += bytes;
     }
-    if (parts.length) yield { text: Buffer.concat(parts).toString('utf8'), number, terminated: false };
+    if (parts.length) yield line(false, position);
   } finally {
     fs.closeSync(fd);
   }
+}
+
+/** Take some bytes out of a file, given in order. Everything else stays exactly as it is. */
+export function removeRanges(file: string, ranges: readonly ByteRange[]): void {
+  const temporary = `${file}.tmp-${process.pid}-${crypto.randomUUID()}`;
+  const input = fs.readFileSync(file);
+  try {
+    const output = fs.openSync(temporary, 'wx');
+    try {
+      let position = 0;
+      for (const { from, to } of ranges) {
+        writeAll(output, input.subarray(position, from));
+        position = to;
+      }
+      writeAll(output, input.subarray(position));
+      fs.fsyncSync(output);
+    } finally { fs.closeSync(output); }
+    fs.renameSync(temporary, file);
+  } finally { fs.rmSync(temporary, { force: true }); }
+  syncDirectory(path.dirname(file));
 }
 
 export function hashFile(file: string, bytes = fs.statSync(file).size): string {
@@ -97,19 +134,19 @@ export function parseManifest(value: unknown): SnapshotManifest {
   return { version: 1, covered: manifest.covered, garbage: manifest.garbage, ...(manifest.chunked ? { chunked: true } : {}) };
 }
 
+/** Empty when there is no snapshot, or when it is a legacy or damaged one. Replaying it tells which. */
 export function readSnapshotManifest(logRoot: string): SnapshotManifest {
   const file = path.join(logRoot, SNAPSHOT_FILENAME);
   if (fs.existsSync(file)) {
     for (const line of readLines(file)) {
       if (!line.text.trim()) continue;
-      let event;
       try {
-        event = JSON.parse(line.text);
-      } catch {
-        throw new Error(`Corrupt event log at ${file}:${line.number}`);
+        const event = JSON.parse(line.text);
+        if (event.op === 'snapshot.begin') return parseManifest(event.data);
+      } catch (error) {
+        if (error instanceof MaintenanceInterrupted) throw error;
       }
-      if (event.op === 'snapshot.begin') return parseManifest(event.data);
-      break; // Legacy single-event snapshots have no coverage manifest.
+      break;
     }
   }
   return { version: 1, covered: [], garbage: [] };
@@ -128,12 +165,11 @@ export function parseSnapshotChunk(value: unknown): SnapshotChunk {
   return { path: chunk.path, bytes: chunk.bytes, sha256: chunk.sha256 };
 }
 
+/** The file of a chunk, after checking that it is the one the snapshot means. */
 export function resolveSnapshotChunk(logRoot: string, value: unknown): string {
   const chunk = parseSnapshotChunk(value);
   const file = path.join(logRoot, chunk.path);
-  if (fs.statSync(file).size !== chunk.bytes || hashFile(file) !== chunk.sha256) {
-    throw new Error(`Corrupt snapshot chunk: ${file}`);
-  }
+  if (matchingPrefix(file, chunk) !== fs.statSync(file).size) throw new Error(`Corrupt snapshot chunk: ${file}`);
   return file;
 }
 
@@ -144,14 +180,17 @@ export function snapshotChunkFiles(logRoot: string): string[] {
   const files = new Set<string>();
   if (fs.existsSync(root)) {
     for (const line of readLines(root)) {
-      if (!line.text.trim()) continue;
-      const event = JSON.parse(line.text);
-      if (event.op === 'snapshot.chunk') {
-        files.add(path.join(logRoot, parseSnapshotChunk(event.data).path));
+      if (!line.text.includes('"snapshot.chunk"')) continue;
+      try {
+        const event = JSON.parse(line.text);
+        if (event.op === 'snapshot.chunk') files.add(path.join(logRoot, parseSnapshotChunk(event.data).path));
+      } catch (error) {
+        // Replaying the snapshot reports what is wrong with it.
+        if (error instanceof MaintenanceInterrupted) throw error;
       }
     }
   }
-  return [...files];
+  return [...files].filter(file => fs.existsSync(file));
 }
 
 export function segmentCoverage(logRoot: string, file: string): CoveredSegment {
@@ -159,23 +198,35 @@ export function segmentCoverage(logRoot: string, file: string): CoveredSegment {
   return { path: path.relative(logRoot, file).split(path.sep).join('/'), bytes, sha256: hashFile(file, bytes) };
 }
 
-/** A synced/modified prefix is a conflict, never permission to silently discard events. */
-export function coveredOffset(file: string, entry?: CoveredSegment): number {
-  if (!entry) return 0;
-  if (fs.statSync(file).size < entry.bytes || hashFile(file, entry.bytes) !== entry.sha256) {
-    throw new Error(`Covered segment conflicts with snapshot: ${file}`);
+/**
+ * Where the first `bytes` of a file end, if they still have this hash. Git can
+ * convert line endings on checkout, which moves offsets but changes no event.
+ */
+function matchingPrefix(file: string, { bytes, sha256 }: { bytes: number; sha256: string }): number | null {
+  if (fs.statSync(file).size >= bytes && hashFile(file, bytes) === sha256) return bytes;
+  const hash = crypto.createHash('sha256');
+  let length = 0;
+  for (const line of readLines(file)) {
+    const text = line.text + '\n';
+    length += Buffer.byteLength(text);
+    if (length > bytes) return null;
+    hash.update(text);
+    if (length === bytes) return hash.digest('hex') === sha256 ? line.to : null;
   }
-  if (entry.bytes > 0) {
-    const fd = fs.openSync(file, 'r');
-    try {
-      const last = Buffer.alloc(1);
-      fs.readSync(fd, last, 0, 1, entry.bytes - 1);
-      if (last[0] !== 10) throw new Error(`Covered segment has an incomplete final line: ${file}`);
-    } finally {
-      fs.closeSync(fd);
-    }
-  }
-  return entry.bytes;
+  return null;
+}
+
+/**
+ * How far into a segment the snapshot already reaches. Null when it can't be
+ * told, so that only what is news may be applied: two machines can add different
+ * events to a segment before one compacts it, and a segment can arrive after
+ * later ones were folded away.
+ */
+export function coveredOffset(logRoot: string, file: string, covered: readonly CoveredSegment[]): number | null {
+  const segment = path.relative(logRoot, file).split(path.sep).join('/');
+  const entry = covered.find(other => other.path === segment);
+  if (entry) return matchingPrefix(file, entry);
+  return covered.some(other => other.path > segment) ? null : 0;
 }
 
 export function isContentFilename(value: string): boolean {

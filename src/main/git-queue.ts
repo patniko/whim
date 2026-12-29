@@ -12,10 +12,8 @@ interface Job<T = unknown> {
 export class GitQueue {
   private jobs: Job[] = [];
   private active: { controller: AbortController; background: boolean } | undefined;
-  private stopped = false;
 
   enqueue<T>(run: (signal: AbortSignal) => Promise<T>, background = false): Promise<T> {
-    if (this.stopped) return Promise.reject(new Error('Git scheduling stopped'));
     if (this.jobs.length >= 64) return Promise.reject(new Error('Git queue full'));
     if (!background && this.active?.background) this.active.controller.abort();
     return new Promise<T>((resolve, reject) => {

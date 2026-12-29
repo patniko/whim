@@ -1,196 +1,206 @@
-import * as fs from 'fs';
+/**
+ * Reading and changing canvases, whatever they are: a space's canvas, a page, a
+ * workspace file or a skill.
+ *
+ * Several windows and browsers can have the same document open while agents
+ * edit it. Nobody waits for anybody: each save says which text it started from,
+ * and if the file has moved on since, both sets of changes are merged.
+ */
 import * as path from 'path';
-import { documentMatches, readDocument, writeDocument } from '../storage';
-import { clearSelfWrite, markSelfWrite } from '../canvas-watcher';
-import { notifyAllWindows } from '../notify';
-import { resolveSpaceFolder } from '../workspace';
-import { merge3, needsMergeWorker, MergeLimitError } from '../../shared/text-merge';
+import type { CanvasSaveResult } from '../../shared/ipc-contract';
+import { mergeCanvasDocuments, type MergeText } from '../../shared/canvas-document';
 import { merge3Async } from '../../shared/text-merge-node';
+import { announceDocument, documentOpened, withDocumentFile, type DocumentFile } from '../canvas-watcher';
+import { notifyAllWindows } from '../notify';
+import { getOpenWorkspace, getSkill, prepareSpaceFolder, readDocument, writeDocument } from '../storage';
+import { commitNow, followMovedFile, getDocumentVersion, isPathContainedBy, resolvePagePath, resolveSpaceFolder, UserFacingError } from '../workspace';
+import { parseSyntheticPageId } from './comment-launch-target';
 
-const CANVAS_FILE = 'canvas.md';
+const FILE_PREFIX = '__file__';
+const SKILL_PREFIX = '__skill__';
+const MAX_CHARACTERS = 8 * 1024 * 1024;
+const MAX_ATTEMPTS = 5;
 
 /**
- * Last content an editor read or wrote, keyed by real space id. Used to merge
- * external agent edits instead of blindly overwriting disk content.
+ * What this process last gave out for a document. Only for a caller that
+ * doesn't say which text it started from; every client of whim does.
  */
-const lastEditorContent = new Map<string, string>();
-const pendingWrites = new Map<string, { editorId: string; controller: AbortController }>();
-const MAX_FILE_CHARACTERS = 8 * 1024 * 1024;
+const lastServed = new Map<string, string>();
+/** Two workspaces can have a skill with the same id. */
+const servedKey = (documentId: string) => `${getOpenWorkspace()}\n${documentId}`;
 
-async function readMergeInput(filePath: string, signal: AbortSignal): Promise<string> {
-  const stream = fs.createReadStream(filePath, { encoding: 'utf-8', highWaterMark: 64 * 1024, signal });
-  const chunks: string[] = [];
-  let length = 0;
-  for await (const chunk of stream) {
-    const text = String(chunk);
-    length += text.length;
-    if (length > MAX_FILE_CHARACTERS) throw new MergeLimitError();
-    chunks.push(text);
-  }
-  return chunks.join('');
+export function rememberCanvasEditorContent(documentId: string, content: string): void {
+  const key = servedKey(documentId);
+  lastServed.delete(key);
+  lastServed.set(key, content);
+  if (lastServed.size > 64) lastServed.delete(lastServed.keys().next().value!);
 }
 
-export function rememberCanvasEditorContent(editorId: string, content: string): void {
-  cancelEditorMerge(editorId);
-  lastEditorContent.set(editorId, content);
-}
+/** Find the file behind a document id. */
+export async function resolveDocument(documentId: string): Promise<DocumentFile> {
+  const workspace = getOpenWorkspace();
+  if (!workspace) throw new UserFacingError('Choose a workspace first.');
 
-export function forgetCanvasEditorContent(editorId: string): void {
-  cancelEditorMerge(editorId);
-  lastEditorContent.delete(editorId);
-}
-
-function cancelEditorMerge(editorId: string): void {
-  for (const pending of pendingWrites.values()) {
-    if (pending.editorId === editorId) pending.controller.abort();
-  }
-}
-
-export interface CanvasWriteResult {
-  success: boolean;
-  /** Present when disk/editor content was merged and differs from the caller's input. */
-  content?: string;
-  error?: string;
-}
-
-export function writeEditorFileWithMerge(
-  editorId: string,
-  filePath: string,
-  content: string,
-  write: (contentToWrite: string) => void,
-): CanvasWriteResult {
-  if (pendingWrites.has(path.resolve(filePath))) return { success: false, error: 'merge_busy' };
-  let contentToWrite = content;
-
-  try {
-    const diskContent = fs.readFileSync(filePath, 'utf-8');
-    const lastKnown = lastEditorContent.get(editorId);
-    if (lastKnown !== undefined && diskContent !== lastKnown && diskContent !== content) {
-      if (needsMergeWorker(lastKnown, content, diskContent)) {
-        return { success: false, error: 'merge_requires_async: Both versions are unchanged.' };
-      }
-      contentToWrite = merge3(lastKnown, content, diskContent).merged;
+  if (documentId.startsWith(FILE_PREFIX)) {
+    let filePath = '';
+    try { filePath = decodeURIComponent(documentId.slice(FILE_PREFIX.length)); } catch { /* refused below */ }
+    // The id can come from a browser, so it must not reach beyond the workspace.
+    if (!path.isAbsolute(filePath) || !/\.md$/i.test(filePath) || !isPathContainedBy(workspace, filePath)) {
+      throw new UserFacingError('Only Markdown files in this workspace can be opened as a canvas.');
     }
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      return { success: false, error: 'read_failed' };
-    }
+    filePath = followMovedFile(workspace, filePath);
+    return { documentId, workspace, filePath, folder: path.dirname(filePath) };
   }
 
-  try {
-    markSelfWrite(editorId, contentToWrite);
-    write(contentToWrite);
-    lastEditorContent.set(editorId, contentToWrite);
-    return { success: true, content: contentToWrite !== content ? contentToWrite : undefined };
-  } catch {
-    clearSelfWrite(editorId);
-    return { success: false, error: 'write_failed' };
+  if (documentId.startsWith(SKILL_PREFIX)) {
+    const skill = await getSkill(documentId.slice(SKILL_PREFIX.length));
+    if (!skill) throw new UserFacingError('This skill no longer exists.');
+    return { documentId, workspace, filePath: skill.filePath, folder: null };
   }
+
+  const page = parseSyntheticPageId(documentId);
+  const spaceId = page?.realSpaceId ?? documentId;
+  const name = await prepareSpaceFolder(workspace, spaceId);
+  if (!name) throw new UserFacingError('This space no longer exists.');
+  const folder = resolveSpaceFolder(workspace, name);
+  if (!page) return { documentId, workspace, filePath: path.join(folder, 'canvas.md'), folder, spaceId };
+  const pagePath = resolvePagePath(workspace, name, page.pageName);
+  if ('error' in pagePath) throw new UserFacingError("This page's name can't be used.");
+  return { documentId, workspace, filePath: pagePath.path, folder };
 }
 
-/** The revision remains valid only while the editor snapshot and disk agree. */
-export async function writeEditorFileWithMergeAsync(
-  editorId: string,
-  filePath: string,
-  content: string,
-  write: (contentToWrite: string, expected: string | undefined) => void | Promise<void>,
-  sourceBase?: string,
-): Promise<CanvasWriteResult> {
-  const key = path.resolve(filePath);
-  if (pendingWrites.has(key) || pendingWrites.size >= 8) return { success: false, error: 'merge_busy' };
-  if (content.length > MAX_FILE_CHARACTERS) return { success: false, error: new MergeLimitError().message };
-  const pending = { editorId, controller: new AbortController() };
-  pendingWrites.set(key, pending);
-  const editorBase = lastEditorContent.get(editorId);
-  const base = sourceBase ?? editorBase;
-  try {
-    let disk: string | undefined;
+/**
+ * Work on a document while nothing else in whim does. If the file changes
+ * underneath, or its space moves to the archive, `run` starts over with what is
+ * there then, so it must not have changed anything by that point.
+ */
+async function withDocument<T>(documentId: string, run: (document: DocumentFile) => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    const document = await resolveDocument(documentId);
     try {
-      disk = await readMergeInput(filePath, pending.controller.signal);
+      return await withDocumentFile(document.filePath, () => run(document));
     } catch (error) {
-      if (pending.controller.signal.aborted) return { success: false, error: 'merge_cancelled' };
-      if (error instanceof MergeLimitError) return { success: false, error: error.message };
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        return { success: false, error: 'read_failed' };
-      }
+      if (attempt >= MAX_ATTEMPTS || !/merge_stale|ENOENT/.test(String(error))) throw error;
     }
-    let merged = content;
-    if (base !== undefined && disk !== undefined && disk !== base && disk !== content) {
-      try {
-        merged = (await merge3Async(base, content, disk, pending.controller.signal)).merged;
-      } catch (error) {
-        return { success: false, error: error instanceof Error ? error.message : 'merge_failed' };
-      }
-    }
-    if (pending.controller.signal.aborted || lastEditorContent.get(editorId) !== editorBase) {
-      return { success: false, error: 'merge_stale: Editor changed; retry saving.' };
-    }
-    // The worker repeats this revision check immediately before publication.
-    try {
-      if (!await documentMatches(filePath, disk)) return { success: false, error: 'merge_stale: Disk changed; retry saving.' };
-    } catch {
-      return { success: false, error: 'read_failed' };
-    }
-    try {
-      markSelfWrite(editorId, merged);
-      if (pending.controller.signal.aborted || lastEditorContent.get(editorId) !== editorBase) {
-        return { success: false, error: 'merge_stale: Editor changed; retry saving.' };
-      }
-      await write(merged, disk);
-      if (lastEditorContent.get(editorId) === editorBase) lastEditorContent.set(editorId, merged);
-      return { success: true, content: merged !== content ? merged : undefined };
-    } catch (error) {
-      clearSelfWrite(editorId);
-      return { success: false, error: error instanceof Error ? error.message : 'write_failed' };
-    }
-  } finally {
-    pendingWrites.delete(key);
   }
 }
 
-export function writeMainCanvasWithMergeAsync(
-  workspace: string, spaceId: string, folder: string, content: string,
-  sourceBase?: string,
-): Promise<CanvasWriteResult> {
-  const canvasPath = path.join(resolveSpaceFolder(workspace, folder), CANVAS_FILE);
-  return writeEditorFileWithMergeAsync(spaceId, canvasPath, content, async (contentToWrite, expected) => {
-    const titleUpdate = await writeDocument({ filePath: canvasPath, root: workspace, content: contentToWrite, expected, spaceId });
-    if (titleUpdate?.titleChanged) {
-      notifyAllWindows('space:title-updated', { spaceId, title: titleUpdate.title });
-    }
-  }, sourceBase);
+async function readText({ filePath, workspace }: DocumentFile): Promise<string | undefined> {
+  try {
+    return await readDocument(filePath, workspace);
+  } catch (error) {
+    if (String(error).includes('ENOENT')) return undefined;
+    throw error;
+  }
 }
 
-export function writeMainCanvasWithMerge(
-  workspace: string,
-  spaceId: string,
-  folder: string,
-  content: string,
-): Promise<CanvasWriteResult> {
-  return writeMainCanvasWithMergeAsync(workspace, spaceId, folder, content);
+/** Replace a file, provided it still holds `expected`, and show the result wherever it is open. */
+async function writeText(document: DocumentFile, content: string, expected: string | undefined): Promise<void> {
+  const { filePath, workspace: root, spaceId } = document;
+  const { titleChanged, title } = await writeDocument({ filePath, root, content, expected, spaceId });
+  announceDocument(document, content);
+  if (titleChanged) notifyAllWindows('space:title-updated', { spaceId, title });
+}
+
+/** Long texts merge in a worker. Line endings that a checkout converted are not an edit. */
+const mergeText: MergeText = async (base, ours, theirs) => {
+  const [b, o, t] = [base, ours, theirs].map(text => text.replace(/\r\n/g, '\n'));
+  return (await merge3Async(b, o, t)).merged;
+};
+
+/** A document's text, for whim itself. Empty when the file doesn't exist. */
+export async function readDocumentText(documentId: string): Promise<string> {
+  return await readText(await resolveDocument(documentId)) ?? '';
+}
+
+/** Read a document for a client that will show it, and keep the client up to date. */
+export async function openDocument(documentId: string): Promise<string> {
+  return withDocument(documentId, async document => {
+    const content = await readText(document);
+    if (content === undefined) throw new UserFacingError('This file no longer exists.');
+    rememberCanvasEditorContent(documentId, content);
+    documentOpened(document, content);
+    return content;
+  });
+}
+
+/**
+ * Store what a client has now. `base` is the text it started from. The result
+ * has `content` when the stored text differs from what was sent.
+ */
+export async function saveDocument(documentId: string, content: string, base?: string): Promise<CanvasSaveResult> {
+  try {
+    if (content.length > MAX_CHARACTERS) throw new UserFacingError('This canvas is too long to save. Move part of it to a page.');
+    const stored = await withDocument(documentId, async document => {
+      const disk = await readText(document);
+      const start = base ?? lastServed.get(servedKey(documentId));
+      let merged = content;
+      if (disk !== undefined && disk !== content) {
+        if (start === undefined) throw new UserFacingError('This canvas was changed somewhere else. Copy your changes, then open it again.');
+        merged = await mergeCanvasDocuments(start, content, disk, mergeText);
+      }
+      if (merged !== disk) await writeText(document, merged, disk);
+      if (base === undefined) rememberCanvasEditorContent(documentId, merged);
+      return merged;
+    });
+    return stored === content ? { success: true } : { success: true, content: stored };
+  } catch (error) {
+    return { success: false, error: describeDocumentError(error, "This canvas couldn't be saved. Your text is still here; try again.") };
+  }
 }
 
 /**
  * Change a document from the main process, such as to add an agent's reply to
  * its comment thread, and show the result wherever it is open. Works whether or
- * not a window has the document, so nothing depends on one being there.
+ * not a window has the document. The id is enough to find the file, even when
+ * the space was completed while the agent worked. Returns whether it changed.
  */
 export async function editDocument(
-  document: { documentId: string; filePath: string; workspace: string },
+  { documentId }: { documentId: string; filePath?: string; workspace?: string },
   edit: (content: string) => string,
-): Promise<void> {
-  const { documentId, filePath, workspace } = document;
-  for (let attempt = 1; ; attempt++) {
-    const current = await readDocument(filePath, workspace);
+): Promise<boolean> {
+  return withDocument(documentId, async document => {
+    const current = await readText(document);
+    if (current === undefined) throw new Error(`${document.filePath} no longer exists`);
     const content = edit(current);
-    if (content === current) return;
-    try {
-      await writeDocument({ filePath, root: workspace, content, expected: current });
-      notifyAllWindows('canvas:content-updated', { spaceId: documentId, content });
-      return;
-    } catch (error) {
-      // Someone saved in between; apply the edit to what they wrote.
-      if (attempt >= 5 || !String(error).includes('merge_stale')) throw error;
-    }
+    if (content === current) return false;
+    await writeText(document, content, current);
+    return true;
+  });
+}
+
+/** Go back to an earlier version. The current one goes into the history first, so nothing is lost. */
+export async function restoreDocument(documentId: string, sha: string): Promise<{ success: boolean; error?: string }> {
+  try {
+    await withDocument(documentId, async document => {
+      const { workspace, filePath } = document;
+      const current = await readText(document);
+      try {
+        await commitNow(workspace);
+      } catch (error) {
+        throw new UserFacingError(`The current version couldn't be saved first, so nothing was restored. ${(error as Error).message}`);
+      }
+      const restored = await getDocumentVersion(workspace, filePath, sha);
+      if (restored === current) return;
+      await writeText(document, restored, current);
+      // The version is back either way; a failed commit shows in the sync status.
+      await commitNow(workspace, time => `space: restore to ${sha.slice(0, 7)} (${time})`).catch(() => {});
+    });
+    return { success: true };
+  } catch (error) {
+    return { success: false, error: describeDocumentError(error, "This version couldn't be restored. Try again.") };
   }
+}
+
+/** Say what went wrong in words the user can act on. */
+export function describeDocumentError(error: unknown, fallback: string): string {
+  if (error instanceof UserFacingError) return error.message;
+  console.error('[canvas]', error);
+  const text = String(error);
+  if (/ENOSPC/.test(text)) return 'Your disk is full. Free up some space and try again.';
+  if (/EACCES|EPERM|EROFS/.test(text)) return "whim isn't allowed to change this file.";
+  if (/merge_resource_limit|merge_timeout/.test(text)) {
+    return 'This canvas was changed somewhere else too, and it is too long to combine both versions. Copy your changes, then open it again.';
+  }
+  return fallback;
 }

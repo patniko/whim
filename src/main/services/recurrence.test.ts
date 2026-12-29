@@ -1,237 +1,91 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
-// ── Hoisted mocks ───────────────────────────────────────
-const { mockEvaluateRecurrence, mockUpdateIntentCAS, mockLogSpaceEvent, mockNotifyAllWindows } = vi.hoisted(() => ({
-  mockEvaluateRecurrence: vi.fn(),
-  mockUpdateIntentCAS: vi.fn(),
-  mockLogSpaceEvent: vi.fn(),
-  mockNotifyAllWindows: vi.fn(),
-}));
+const app = vi.hoisted(() => ({ workspace: '', sent: [] as unknown[][] }));
+vi.mock('worker_threads', async original =>
+  (await import('../fixtures/real-workers.mjs')).withRealWorkers(await original()));
+vi.mock('../ai', () => ({ evaluateRecurrence: vi.fn() }));
+vi.mock('../config', () => ({ getConfigValue: (key: string) => ({ workspace: app.workspace, sessions: {} })[key] }));
+vi.mock('../notify', () => ({ notifyAllWindows: (...event: unknown[]) => { app.sent.push(event); } }));
 
-vi.mock('../ai', () => ({
-  evaluateRecurrence: mockEvaluateRecurrence,
-}));
+import { evaluateRecurrence } from '../ai';
+import { removeFolder } from '../fixtures/real-workers.mjs';
+import { closeDatabase, createSpace, getSpace, initDatabase, listActivityPage, prepareSpaceFolder, updateSpace } from '../storage';
+import { drainGitOperations, getDbPath, getLogRoot, initWorkspace } from '../workspace';
+import { dismissRecurrence, handleRecurrence } from './recurrence';
+import { completeSpace } from './space-status';
+import type { Space } from '../../shared/types';
 
-vi.mock('../storage', async () => ({
-  ...(await import('../workspace')),
-  ...(await import('./skill-schedule-store')),
-  ...(await import('../canvas/artifact-store')),
-  documentMatches: (await import('../storage-documents')).documentMatches,
-  getStorageGeneration: () => 0,
-  withWorkspaceContext: (run: () => unknown) => run(),
-  withStorageGeneration: (_generation: number, run: () => unknown) => run(),
+const weekly = { should_recur: true, reasoning: 'Weekly', next_due: '2026-01-22', next_due_utc: '2026-01-22T00:00:00Z' };
+const openFolder = (space: Space) => path.join(app.workspace, space.folder!);
+const events = () => app.sent.filter(([channel]) => String(channel).startsWith('space:recurrence'));
+const completions = async () => (await listActivityPage({ dayStart: '2000-01-01T00:00:00.000Z', weekStart: '2000-01-01T00:00:00.000Z' })).closedCounts?.total;
 
-  updateSpaceCAS: mockUpdateIntentCAS,
-  logSpaceEvent: mockLogSpaceEvent,
-}));
+let completed: Space;
+beforeEach(async () => {
+  app.workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'whim-recurrence-'));
+  app.sent.length = 0;
+  initWorkspace(app.workspace);
+  await initDatabase(getDbPath(app.workspace), getLogRoot(app.workspace));
+  const { id } = await createSpace({ body: '# Water the plants' });
+  await prepareSpaceFolder(app.workspace, id);
+  const space = (await updateSpace(id, { due_at: '2026-01-15', due_at_utc: '2026-01-15T00:00:00Z' }))!;
+  completed = (await completeSpace(space, {}))!;
+  expect(fs.existsSync(openFolder(completed))).toBe(false);
+  vi.mocked(evaluateRecurrence).mockResolvedValue(weekly);
+});
+afterEach(async () => {
+  vi.useRealTimers();
+  await dismissRecurrence(completed.id);
+  await drainGitOperations();
+  await closeDatabase();
+  removeFolder(app.workspace);
+});
 
-vi.mock('../notify', () => ({
-  notifyAllWindows: mockNotifyAllWindows,
-}));
-
-import {
-  handleRecurrence,
-  applyRecurrence,
-  dismissRecurrence,
-  cancelPendingRecurrence,
-  hasPendingRecurrence,
-} from './recurrence';
-
-const sampleIntent = {
-  id: 'space-1',
-  description: 'Test space',
-  body: null,
-  raw_text: 'Buy groceries every week',
-  client: null,
-  due_at: '2024-01-15',
-  due_at_utc: '2024-01-15T00:00:00Z',
-  recurrence: null,
-  completed_at: '2024-01-15T12:00:00Z',
-  folder: null,
-  session_id: null,
-  source_skill_id: null,
-  attachments: [],
-  status: 'done' as const,
-  created_at: '2024-01-01',
-  updated_at: '2024-01-15',
-};
-
-describe('recurrence service', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.useFakeTimers();
+describe('a recurring space', () => {
+  it('comes back with its next date and its folder, even if whim quits right away', async () => {
+    await handleRecurrence(completed);
+    expect(events()).toEqual([['space:recurrence', completed.id, weekly]]);
+    await closeDatabase();
+    await initDatabase(getDbPath(app.workspace), getLogRoot(app.workspace));
+    expect(await getSpace(completed.id)).toMatchObject({
+      status: 'captured', due_at: '2026-01-22', due_at_utc: '2026-01-22T00:00:00Z', completed_at: null, recurrence: JSON.stringify(weekly),
+    });
+    expect(fs.existsSync(path.join(openFolder(completed), 'canvas.md'))).toBe(true);
+    expect(await completions()).toBe(1);
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
+  it('stays completed when the user takes that back', async () => {
+    await handleRecurrence(completed);
+    await dismissRecurrence(completed.id);
+    const { updated_at: _changed, ...asItWas } = completed;
+    expect(await getSpace(completed.id)).toMatchObject(asItWas);
+    expect(fs.existsSync(openFolder(completed))).toBe(false);
+    expect(await completions()).toBe(1);
+    expect(events().at(-1)).toEqual(['space:recurrence-applied', completed.id]);
   });
 
-  describe('handleRecurrence', () => {
-    it('notifies renderer when should_recur is false', async () => {
-      mockEvaluateRecurrence.mockResolvedValue({
-        should_recur: false,
-        reasoning: 'Not recurring',
-        next_due: null,
-        next_due_utc: null,
-      });
-
-      await handleRecurrence(sampleIntent, 'v1');
-
-      expect(mockNotifyAllWindows).toHaveBeenCalledWith('space:recurrence', 'space-1', expect.objectContaining({
-        should_recur: false,
-      }));
-    });
-
-    it('sets a pending timer when should_recur is true', async () => {
-      mockEvaluateRecurrence.mockResolvedValue({
-        should_recur: true,
-        reasoning: 'Weekly pattern',
-        next_due: '2024-01-22',
-        next_due_utc: '2024-01-22T00:00:00Z',
-      });
-
-      await handleRecurrence(sampleIntent, 'v1');
-
-      expect(hasPendingRecurrence('space-1')).toBe(true);
-      expect(mockNotifyAllWindows).toHaveBeenCalledWith('space:recurrence', 'space-1', expect.objectContaining({
-        should_recur: true,
-      }));
-    });
-
-    it('applies recurrence after 5-second timer', async () => {
-      mockEvaluateRecurrence.mockResolvedValue({
-        should_recur: true,
-        reasoning: 'Weekly pattern',
-        next_due: '2024-01-22',
-        next_due_utc: '2024-01-22T00:00:00Z',
-      });
-      mockUpdateIntentCAS.mockReturnValue(true);
-
-      await handleRecurrence(sampleIntent, 'v1');
-
-      // Timer hasn't fired yet
-      expect(mockUpdateIntentCAS).not.toHaveBeenCalled();
-
-      // Advance past the 5-second undo window
-      vi.advanceTimersByTime(5000);
-
-      expect(mockUpdateIntentCAS).toHaveBeenCalledWith('space-1', 'v1', expect.objectContaining({
-        status: 'captured',
-        due_at: '2024-01-22',
-        due_at_utc: '2024-01-22T00:00:00Z',
-      }));
-    });
-
-    it('handles AI evaluation failure gracefully', async () => {
-      mockEvaluateRecurrence.mockRejectedValue(new Error('AI error'));
-
-      // Should not throw
-      await handleRecurrence(sampleIntent, 'v1');
-
-      expect(hasPendingRecurrence('space-1')).toBe(false);
-    });
+  it('stops offering to undo it after a few seconds', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await handleRecurrence(completed);
+    await vi.advanceTimersByTimeAsync(4900);
+    expect(events()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(events().at(-1)).toEqual(['space:recurrence-applied', completed.id]);
+    await dismissRecurrence(completed.id);
+    expect(await getSpace(completed.id)).toMatchObject({ status: 'captured' });
   });
 
-  describe('applyRecurrence', () => {
-    it('updates space via CAS and logs event on success', async () => {
-      mockUpdateIntentCAS.mockReturnValue(true);
-
-      (await applyRecurrence('space-1', 'v1', {
-        should_recur: true,
-        reasoning: 'Weekly',
-        next_due: '2024-01-22',
-        next_due_utc: '2024-01-22T00:00:00Z',
-      }));
-
-      expect(mockUpdateIntentCAS).toHaveBeenCalledWith('space-1', 'v1', expect.objectContaining({
-        status: 'captured',
-        due_at: '2024-01-22',
-      }));
-      expect(mockLogSpaceEvent).toHaveBeenCalledWith('space-1', 'recycled', expect.any(Object));
-      expect(mockNotifyAllWindows).toHaveBeenCalledWith('space:recurrence-applied', 'space-1');
-    });
-
-    it('does not log event when CAS fails', async () => {
-      mockUpdateIntentCAS.mockReturnValue(false);
-
-      (await applyRecurrence('space-1', 'v1', {
-        should_recur: true,
-        reasoning: 'Weekly',
-        next_due: '2024-01-22',
-        next_due_utc: '2024-01-22T00:00:00Z',
-      }));
-
-      expect(mockLogSpaceEvent).not.toHaveBeenCalled();
-      expect(mockNotifyAllWindows).not.toHaveBeenCalledWith('space:recurrence-applied', 'space-1');
-    });
-  });
-
-  describe('dismissRecurrence', () => {
-    it('clears pending timer and removes from map', async () => {
-      mockEvaluateRecurrence.mockResolvedValue({
-        should_recur: true,
-        reasoning: 'Weekly',
-        next_due: '2024-01-22',
-        next_due_utc: '2024-01-22T00:00:00Z',
-      });
-
-      await handleRecurrence(sampleIntent, 'v1');
-      expect(hasPendingRecurrence('space-1')).toBe(true);
-
-      (await dismissRecurrence('space-1'));
-
-      expect(hasPendingRecurrence('space-1')).toBe(false);
-      expect(mockLogSpaceEvent).toHaveBeenCalledWith('space-1', 'recurrence_dismissed', expect.any(Object));
-
-      // Timer should not fire after dismiss
-      vi.advanceTimersByTime(5000);
-      expect(mockUpdateIntentCAS).not.toHaveBeenCalled();
-    });
-
-    it('is a no-op for non-pending space', async () => {
-      (await dismissRecurrence('unknown-space'));
-      expect(mockLogSpaceEvent).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('cancelPendingRecurrence', () => {
-    it('cancels timer without logging event', async () => {
-      mockEvaluateRecurrence.mockResolvedValue({
-        should_recur: true,
-        reasoning: 'Weekly',
-        next_due: '2024-01-22',
-        next_due_utc: '2024-01-22T00:00:00Z',
-      });
-
-      await handleRecurrence(sampleIntent, 'v1');
-      expect(hasPendingRecurrence('space-1')).toBe(true);
-
-      cancelPendingRecurrence('space-1');
-
-      expect(hasPendingRecurrence('space-1')).toBe(false);
-      expect(mockLogSpaceEvent).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('hasPendingRecurrence', () => {
-    it('returns false when no pending recurrence', () => {
-      expect(hasPendingRecurrence('nope')).toBe(false);
-    });
-
-    it('returns true when recurrence is pending', async () => {
-      mockEvaluateRecurrence.mockResolvedValue({
-        should_recur: true,
-        reasoning: 'Weekly',
-        next_due: '2024-01-22',
-        next_due_utc: '2024-01-22T00:00:00Z',
-      });
-
-      await handleRecurrence(sampleIntent, 'v1');
-
-      expect(hasPendingRecurrence('space-1')).toBe(true);
-
-      // Clean up
-      cancelPendingRecurrence('space-1');
-    });
+  it.each([
+    ['does not recur', async () => ({ ...weekly, should_recur: false, next_due: null, next_due_utc: null })],
+    ['was changed while the model was thinking', async () => { await updateSpace(completed.id, { client: 'Contoso' }); return weekly; }],
+    ['could not be judged', async () => { throw new Error('Offline'); }],
+  ])('is left alone when it %s', async (_why, answer) => {
+    vi.mocked(evaluateRecurrence).mockImplementation(answer);
+    await handleRecurrence(completed);
+    expect(await getSpace(completed.id)).toMatchObject({ status: 'done', due_at: '2026-01-15', completed_at: completed.completed_at });
+    expect(events()).toEqual([]);
   });
 });

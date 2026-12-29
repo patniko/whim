@@ -18,6 +18,7 @@ const MAX_PENDING_BYTES = 32 * 1024 * 1024;
 let worker: Worker | undefined;
 let sequence = 0;
 let initialized = false;
+let workspace: string | null = null;
 let closing = false;
 let closePromise: Promise<void> | undefined;
 let pendingBytes = 0;
@@ -28,16 +29,25 @@ let barrier: Promise<void> | undefined;
 let deferredBytes = 0;
 const deferred = new Set<() => void>();
 
-/** Pause admission across the short local Git mutation, never across network IO. */
+/**
+ * Hold storage still while `run` lets Git read or change the event log, then
+ * take in what changed. Everything else waits, so never do network IO in here,
+ * nor await anything that could itself be waiting for storage.
+ *
+ * Git also gets its turn when the cache can't be updated. The log is what has
+ * to be saved, and the cache is rebuilt from it at the latest on the next start.
+ */
 export async function withStorageBarrier<T>(run: () => Promise<T>): Promise<T> {
   if (barrier) throw new Error('Workspace mutation already in progress');
   let release!: () => void;
   barrier = new Promise<void>(resolve => { release = resolve; });
+  const takeInChanges = () => applyIncomingChanges()
+    .catch(error => console.error('[storage] Could not take in changes to the event log:', error));
   try {
     return await barrierContext.run(true, async () => {
-      await request('applyIncomingChanges', []);
-      await request('checkpointAppliedState', []);
-      return run();
+      await takeInChanges();
+      try { return await run(); }
+      finally { await takeInChanges(); }
     });
   } finally {
     barrier = undefined;
@@ -45,6 +55,34 @@ export async function withStorageBarrier<T>(run: () => Promise<T>): Promise<T> {
     for (const resume of deferred) resume();
   }
 }
+
+/** Bring the cache up to date after something other than whim changed the event log. */
+export async function applyIncomingChanges(): Promise<void> {
+  reportLogProblems(await request('applyIncomingChanges', []));
+}
+
+let toldAboutNewerVersion = false;
+
+/** Tell the user once. Damage has been repaired by now, so the next start finds nothing to report. */
+function reportLogProblems(problems: Database.LogProblems | null): void {
+  if (!problems) return;
+  const { damagedCopies, missingFiles } = problems;
+  const newerVersion = problems.newerVersion && !toldAboutNewerVersion;
+  if (!damagedCopies.length && !missingFiles.length && !newerVersion) return;
+  toldAboutNewerVersion ||= newerVersion;
+  void import('electron').then(({ dialog }) => dialog.showMessageBox({
+    type: 'warning',
+    message: damagedCopies.length ? "whim couldn't read part of this workspace's history"
+      : missingFiles.length ? "Part of this workspace's history is missing"
+        : 'This workspace was used with a newer version of whim',
+    detail: [
+      ...(damagedCopies.length ? [`The damaged entries were skipped and everything else is here. The original ${damagedCopies.length === 1 ? 'file is' : 'files are'} still at:\n${damagedCopies.join('\n')}`] : []),
+      ...(missingFiles.length ? [`Everything else is here. If another app is still syncing this folder, restart whim when it has finished. Missing:\n${missingFiles.join('\n')}`] : []),
+      ...(newerVersion ? ['Some entries can only be read by a newer version. They were kept. Update whim on this computer to see them.'] : []),
+    ].join('\n\n'),
+  })).catch(error => console.error('[storage] Could not show the history warning:', error));
+}
+
 const pending = new Map<number, {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
@@ -62,6 +100,8 @@ export function getStorageReadiness(): StorageReadiness {
   };
 }
 export function isInitialized(): boolean { return initialized; }
+/** The folder of the workspace that is open, or null while none is. */
+export function getOpenWorkspace(): string | null { return initialized ? workspace : null; }
 export function getStorageGeneration(): number { return generation; }
 
 function fail(error: Error): void {
@@ -113,11 +153,20 @@ function request<K extends StorageMethod>(
   const requestGeneration = workspaceContext.getStore() ?? generation;
   if (requestGeneration !== generation) return Promise.reject(new Error('Stale workspace operation'));
   // Bound admission before structured-cloning large documents into the worker.
-  const bytes = Buffer.byteLength(JSON.stringify(args));
-  if (!allowClosing && (pending.size + deferred.size >= MAX_PENDING || pendingBytes + deferredBytes + bytes > MAX_PENDING_BYTES)) {
+  // Binary data counts as its own size, not as the much longer JSON for it.
+  let bytes = 0;
+  bytes += Buffer.byteLength(JSON.stringify(args.map((arg: unknown) => {
+    if (!ArrayBuffer.isView(arg)) return arg;
+    bytes += arg.byteLength;
+    return null;
+  })));
+  // A full queue waits for the barrier, so the barrier can't wait for room in it.
+  const isBarrierWork = barrierContext.getStore() === true;
+  if (!allowClosing && !isBarrierWork &&
+      (pending.size + deferred.size >= MAX_PENDING || pendingBytes + deferredBytes + bytes > MAX_PENDING_BYTES)) {
     return Promise.reject(new Error('Storage busy: queue capacity exceeded; retry the operation'));
   }
-  if (barrier && !barrierContext.getStore()) {
+  if (barrier && !isBarrierWork) {
     deferredBytes += bytes;
     return new Promise((resolve, reject) => {
       const resume = () => {
@@ -158,11 +207,15 @@ export async function initDatabase(...args: Parameters<typeof Database.initDatab
   initialized = false;
   advanceWorkspaceGeneration();
   const current = generation;
-  try { await workspaceContext.run(generation, () => request('initDatabase', args)); }
+  let problems: Database.LogProblems | null;
+  try { problems = await workspaceContext.run(generation, () => request('initDatabase', args)); }
   catch (error) { end(false); throw error; }
   if (current !== generation) throw new Error('Workspace changed during initialization');
+  // The cache is at <workspace>/.whim/spaces.db.
+  workspace = path.dirname(path.dirname(args[0]));
   initialized = true;
   end();
+  reportLogProblems(problems);
 }
 
 /** Admission closes synchronously; the final message follows every admitted operation. */
@@ -200,6 +253,7 @@ export async function syncCanvasContent(workspace: string): Promise<void> {
   indexing = true;
   const current = generation;
   try {
+    await request('settleSpaceFolders', [workspace]);
     let cursor: string | undefined;
     do {
       if (generation !== current) throw new Error('Workspace changed during canvas indexing');
@@ -222,26 +276,25 @@ export async function indexSkills(workspace: string): Promise<void> {
 export const {
   openRuntimeHistory, appendRuntimeHistory, queryRuntimeHistory, removeRuntimeHistory,
   createSpace, getSpace, listSpaces, updateSpace, updateSpaceCAS,
-  listSpaceSummaries, 
+  listSpaceSummaries,
   listAgentSummaries,
   listAgentHistoryPage,
   listActivityPage,
   getSpaceSummary,
   assignSpaceFolder, logSpaceEvent, deleteSpace,
-  updateCanvasContent, getLatestSpaceForSkill, hasActiveAgentForSpace, 
+  updateCanvasContent, getLatestSpaceForSkill, hasActiveAgentForSpace,
   createCanvasAgent, updateCanvasAgentStatus, listAllRunningAgents,
   createAgentSession, updateAgentSessionStatus, updateAgentSessionCcaResult,
   updateAgentSessionYolo, getAgentSession, listAgentSessions, updateAgentSessionId,
-  deleteAgentSession, appendAgentChatEvent, listAgentChatEvents, 
+  deleteAgentSession, appendAgentChatEvent, listAgentChatEvents,
   upsertSkill, removeSkill, listSkills, getSkill, createSubagentRecord,
   updateSubagentRecord, listSubagentRecords, createSubagentToolCall,
   updateSubagentToolCall, listSubagentToolCalls, getActivityStats,
-  initWorkspace, applyIncomingChanges, checkpointAppliedState, 
-  documentMatches, writeDocument, readDocument,
+  initWorkspace,
+  writeDocument, readDocument, prepareSpaceFolder,
   createSkillDocument, deleteSkillDirectory, readSkillDocument, describeSkills,
-  readCanvas, writeCanvas, initSpaceCanvas, ensureSpaceCanvas, materializeSpaceCanvas,
-  archiveSpaceFolder, unarchiveSpaceFolder, deleteSpaceFolder, saveAttachment,
-  readSpaceFile, createPage, readPage, writePage, listPages,
+  readCanvas, initSpaceCanvas, ensureSpaceCanvas, materializeSpaceCanvas,
+  moveSpaceFolder, deleteSpaceFolder, saveAttachment, createPage, readPage, listPages,
   getSkillSchedule, listSkillSchedules, importSkillSchedules, saveSkillSchedule,
   clearSkillSchedule, deleteSkillSchedule, claimScheduledRun,
   recordScheduledRunLaunch, completeScheduledRun, failScheduledRun,

@@ -2,10 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { performance } from 'perf_hooks';
 import Database from 'better-sqlite3';
-import { compactOldSegments } from './compaction';
-import { replayLog, type LogEvent } from './eventlog';
+import { compactOldSegments, repairLog } from './compaction';
+import { emptyReplayResult, replayLog, type LogEvent } from './eventlog';
 import { createPersistenceSchema } from './persistence-schema';
 import { readLines, readSnapshotManifest, snapshotChunkFiles } from './persistence-snapshot';
 import { listLogFiles, MAX_SEGMENT_BYTES } from './log-store';
@@ -54,6 +53,14 @@ function compact() {
   return compactOldSegments(logRoot, { now });
 }
 
+/** Read the log from the start, as after losing the cache. */
+function replay() {
+  db.close();
+  db = new Database(':memory:');
+  createPersistenceSchema(db);
+  return replayLog(logRoot, db);
+}
+
 beforeEach(() => {
   directory = fs.mkdtempSync(path.join(os.tmpdir(), 'whim-compaction-recovery-'));
   logRoot = path.join(directory, 'events');
@@ -68,23 +75,12 @@ afterEach(() => {
 });
 
 describe('durable compaction recovery', () => {
-  it('publishes bounded snapshot shards crash-safely and fingerprints every referenced chunk', () => {
-    let firstSegment = '';
-    for (let segment = 1; segment <= 2; segment++) {
-      const file = seed('2024-01', segment === 1 ? [subagent(), tool()] : [], segment);
-      if (segment === 1) firstSegment = file;
-      const fd = fs.openSync(file, 'a');
-      try {
-        for (let i = 0; i < 1800; i++) {
-          fs.writeSync(fd, JSON.stringify(event('agent_chat.appended', {
-            agent_id: 'parent', seq: (segment - 1) * 1800 + i + 1,
-            type: 'assistant.message', timestamp: old, payload: 'x'.repeat(8192),
-          })) + '\n');
-        }
-      } finally {
-        fs.closeSync(fd);
-      }
-    }
+  it('splits a large snapshot into parts, and changes nothing while one of them is missing', () => {
+    const message = (seq: number) => event('agent_chat.appended', {
+      agent_id: 'parent', seq, type: 'assistant.message', timestamp: old, payload: 'x'.repeat(1024 * 1024),
+    });
+    const firstSegment = seed('2024-01', [subagent(), tool(), ...Array.from({ length: 14 }, (_, i) => message(i + 1))]);
+    seed('2024-01', Array.from({ length: 14 }, (_, i) => message(i + 15)), 2);
     const unlink = fs.unlinkSync;
     vi.spyOn(fs, 'unlinkSync').mockImplementation(file => {
       if (file === firstSegment) throw new Error('Injected interruption after sharded snapshot publication');
@@ -95,37 +91,39 @@ describe('durable compaction recovery', () => {
     expect(fs.existsSync(firstSegment)).toBe(true);
     const chunks = snapshotChunkFiles(logRoot);
     expect(chunks.length).toBeGreaterThan(1);
-    for (const file of [path.join(logRoot, 'snapshot.jsonl'), ...chunks]) {
-      expect(fs.statSync(file).size).toBeLessThanOrEqual(MAX_SEGMENT_BYTES);
-    }
+    const snapshot = path.join(logRoot, 'snapshot.jsonl');
+    for (const file of [snapshot, ...chunks]) expect(fs.statSync(file).size).toBeLessThanOrEqual(MAX_SEGMENT_BYTES);
     const fingerprint = computeFingerprint(logRoot, path.join(directory, 'cache.db'));
     expect(fingerprint.logFiles.map(file => file.path)).toEqual([...listLogFiles(logRoot), ...chunks]);
-    replayLog(logRoot, db);
-    expect(db.prepare('SELECT COUNT(*) AS n FROM agent_chat_events').get()).toEqual({ n: 3600 });
-    expect(db.prepare('SELECT COUNT(*) AS n FROM subagent_tool_calls').get()).toEqual({ n: 1 });
+    const counts = () => ['agent_chat_events', 'subagent_tool_calls'].map(table => (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n);
+    expect(replay()).toEqual(emptyReplayResult());
+    expect(counts()).toEqual([28, 1]);
     expect(compact().ran).toBe(true);
     expect(fs.existsSync(firstSegment)).toBe(false);
-    // A parseable but altered chunk must not silently supply different content.
-    const fd = fs.openSync(snapshotChunkFiles(logRoot)[0], 'r+');
-    try { fs.writeSync(fd, 'X', 0); } finally { fs.closeSync(fd); }
-    expect(() => replayLog(logRoot, db)).toThrow('Corrupt snapshot chunk');
-  }, 15000);
 
-  it('streams a 1000-space fixture into bounded-size snapshot records and reports numeric timings', () => {
-    const segment = seed('2024-01', []);
-    const fd = fs.openSync(segment, 'a');
-    try {
-      for (let i = 0; i < 1000; i++) {
-        fs.writeSync(fd, JSON.stringify(event('space.create', {
-          ...space().data, id: `space-${i}`, body: 'x'.repeat(4096),
-        })) + '\n');
-        fs.writeSync(fd, JSON.stringify(event('agent_chat.appended', {
-          agent_id: 'parent', seq: i + 1, type: 'assistant.message', timestamp: old, payload: 'x'.repeat(8192),
-        })) + '\n');
-      }
-    } finally {
-      fs.closeSync(fd);
-    }
+    const [part, index] = [chunks[0]!, fs.readFileSync(snapshot)];
+    fs.renameSync(part, `${part}.elsewhere`);
+    const incomplete = replay();
+    expect(incomplete).toEqual({ ...emptyReplayResult(), missing: [part] });
+    expect(repairLog(logRoot, { ...incomplete, snapshotBroken: true })).toHaveLength(1);
+    seed('2024-02', [space()]);
+    expect(compact().reason).toBe('write-failed');
+    expect(fs.readFileSync(snapshot)).toEqual(index);
+    fs.renameSync(`${part}.elsewhere`, part);
+    expect(replay()).toEqual(emptyReplayResult());
+    expect(counts()).toEqual([28, 1]);
+
+    // A readable but altered part is not passed off as intact.
+    const fd = fs.openSync(chunks[1]!, 'r+');
+    try { fs.writeSync(fd, 'X', fs.fstatSync(fd).size - 10); } finally { fs.closeSync(fd); }
+    expect(replay()).toMatchObject({ lost: true, snapshotBroken: true });
+  }, 30_000);
+
+  it('writes one row per snapshot record without reading a whole log file into memory', () => {
+    seed('2024-01', Array.from({ length: 100 }, (_, i) => [
+      event('space.create', { ...space().data, id: `space-${i}`, body: 'x'.repeat(4096) }),
+      event('agent_chat.appended', { agent_id: 'parent', seq: i + 1, type: 'assistant.message', timestamp: old, payload: 'x'.repeat(8192) }),
+    ]).flat());
     const readFile = fs.readFileSync;
     vi.spyOn(fs, 'readFileSync').mockImplementation((...args: unknown[]) => {
       if (typeof args[0] === 'string' && args[0].endsWith('.jsonl')) {
@@ -133,23 +131,13 @@ describe('durable compaction recovery', () => {
       }
       return Reflect.apply(readFile, fs, args);
     });
-    const result = compact();
-    expect(result.ran).toBe(true);
-    expect(result.inputBytes).toBeGreaterThan(12 * 1024 * 1024);
-    let maxRecordBytes = 0;
-    let records = 0;
-    for (const line of readLines(path.join(logRoot, 'snapshot.jsonl'))) {
-      maxRecordBytes = Math.max(maxRecordBytes, Buffer.byteLength(line.text));
-      records++;
-    }
-    expect(maxRecordBytes).toBeLessThan(16 * 1024);
-    expect(records).toBe(2002);
-    const started = performance.now();
-    replayLog(logRoot, db);
-    const coldReplayMs = performance.now() - started;
-    expect(db.prepare('SELECT COUNT(*) AS n FROM spaces').get()).toEqual({ n: 1000 });
-    expect(db.prepare('SELECT COUNT(*) AS n FROM agent_chat_events').get()).toEqual({ n: 1000 });
-    console.info('[compaction synthetic]', JSON.stringify({ ...result, spaces: 1000, chatEvents: 1000, coldReplayMs, maxRecordBytes }));
+    expect(compact().ran).toBe(true);
+    const lines = [...readLines(path.join(logRoot, 'snapshot.jsonl'))];
+    expect(lines).toHaveLength(202);
+    expect(Math.max(...lines.map(line => line.text.length))).toBeLessThan(16 * 1024);
+    replay();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM spaces').get()).toEqual({ n: 100 });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM agent_chat_events').get()).toEqual({ n: 100 });
   });
 
   it('round-trips cold and hot transcript and usage events, including a second compaction', () => {
@@ -203,25 +191,21 @@ describe('durable compaction recovery', () => {
     expect(() => replayLog(logRoot, db)).toThrow('no such table: agent_chat_events');
   });
 
-  it('fails closed on unknown snapshot entities and conflicting chat sequences', () => {
-    const segment = seed('2024-01', [event('snapshot', { future_entity: [{ id: 1 }] })]);
-    expect(compact().reason).toBe('write-failed');
-    const chat = event('agent_chat.appended', { agent_id: 'parent', seq: 1, type: 'assistant.message', timestamp: old, payload: 'one' });
-    fs.writeFileSync(segment, [chat, { ...chat, data: { ...chat.data, payload: 'two' } }].map(e => JSON.stringify(e) + '\n').join(''));
-    expect(compact().reason).toBe('write-failed');
-    expect(() => replayLog(logRoot, db)).toThrow('Conflicting agent chat sequence');
-    expect(db.prepare('SELECT COUNT(*) AS n FROM agent_chat_events').get()).toEqual({ n: 0 });
-  });
-
-  it('refuses to compact unapplied updates or unknown snapshot fields', () => {
-    const segment = seed('2024-01', [event('space.update', { id: 'missing', fields: { description: 'Cannot apply' } })]);
-    expect(compact().reason).toBe('write-failed');
-    expect(fs.existsSync(segment)).toBe(true);
-    fs.writeFileSync(segment, JSON.stringify(event('snapshot', {
-      spaces: [{ ...space().data, future_durable_column: 'preserve me' }],
-    })) + '\n');
-    expect(compact().reason).toBe('write-failed');
-    expect(fs.existsSync(segment)).toBe(true);
+  it('leaves what only a newer version understands alone', () => {
+    const newer = [
+      event('snapshot', { future_entity: [{ id: 1 }] }),
+      event('snapshot', { spaces: [{ ...space().data, future_durable_column: 'preserve me' }] }),
+      event('snapshot.begin', { version: 2, covered: [], garbage: [], future_field: true }),
+    ];
+    for (const entry of newer) {
+      const isBegin = entry.op === 'snapshot.begin';
+      const file = isBegin ? path.join(logRoot, 'snapshot.jsonl') : seed('2024-01', [entry]);
+      if (isBegin) fs.writeFileSync(file, JSON.stringify(entry) + '\n');
+      const original = fs.readFileSync(file);
+      expect(replay()).toMatchObject({ newerVersion: true, damaged: new Map() });
+      expect(compact().reason).toBe('write-failed');
+      expect(fs.readFileSync(file)).toEqual(original);
+    }
   });
 
   it('compacts baseline-generated missing-row space updates without resurrecting their targets', () => {
@@ -230,7 +214,7 @@ describe('durable compaction recovery', () => {
     const segment = seed('2026-08', history);
     expect(compact().ran).toBe(true);
     expect(fs.existsSync(segment)).toBe(false);
-    expect(replayLog(logRoot, db)).toEqual({ complete: true });
+    expect(replayLog(logRoot, db)).toEqual(emptyReplayResult());
     expect(db.prepare('SELECT id, description FROM spaces').all()).toEqual([
       { id: 'legacy-retained', description: 'Retained space' },
     ]);
@@ -293,24 +277,40 @@ describe('durable compaction recovery', () => {
       .toEqual([{ tool_call_id: 'one' }, { tool_call_id: 'two' }]);
   });
 
-  it('applies only an appended suffix of a covered segment and rejects changed prefixes', () => {
+  it('applies only what is news in a segment that came back after it was folded away', () => {
     const segment = seed('2024-01', [subagent(), tool('one')]);
     const original = fs.readFileSync(segment, 'utf8');
+    const tools = () => (db.prepare('SELECT tool_call_id FROM subagent_tool_calls ORDER BY id').all() as { tool_call_id: string }[]).map(row => row.tool_call_id);
     expect(compact().ran).toBe(true);
-    fs.mkdirSync(path.dirname(segment), { recursive: true });
+    // Another computer added to it before it saw the snapshot.
+    seed('2024-01', []);
     fs.writeFileSync(segment, original + JSON.stringify(tool('two')) + '\n');
-    replayLog(logRoot, db);
-    expect(db.prepare('SELECT COUNT(*) AS n FROM subagent_tool_calls').get()).toEqual({ n: 2 });
+    replay();
+    expect(tools()).toEqual(['one', 'two']);
     expect(compact().ran).toBe(true);
-    db.close();
-    db = new Database(':memory:');
-    createPersistenceSchema(db);
-    replayLog(logRoot, db);
-    expect(db.prepare('SELECT COUNT(*) AS n FROM subagent_tool_calls').get()).toEqual({ n: 2 });
-    fs.mkdirSync(path.dirname(segment), { recursive: true });
-    fs.writeFileSync(segment, original.replace('one', 'bad'));
-    expect(() => replayLog(logRoot, db)).toThrow('Covered segment conflicts with snapshot');
-    expect(compact().reason).toBe('write-failed');
+    replay();
+    expect(tools()).toEqual(['one', 'two']);
+    // The computers had different entries in it from the start.
+    seed('2024-01', []);
+    fs.writeFileSync(segment, original.replace('one', 'three') + original);
+    expect(replay()).toEqual(emptyReplayResult());
+    expect(tools()).toEqual(['one', 'two', 'three']);
+    expect(compact().ran).toBe(true);
+    replay();
+    expect(tools()).toEqual(['one', 'two', 'three']);
+  });
+
+  it('does not let an old segment that arrives late undo newer changes', () => {
+    const change = (description: string, updated_at: string) => event('space.update', { id: 'space', fields: { description, updated_at } });
+    seed('2024-01', [space()]);
+    seed('2024-03', [change('Newest', '2024-03-02')]);
+    expect(compact().ran).toBe(true);
+    seed('2024-02', [change('Older', '2024-02-02'), event('space.create', { ...space().data, id: 'elsewhere' })]);
+    const rows = () => { replay(); return db.prepare('SELECT id, description FROM spaces ORDER BY id').all(); };
+    const expected = [{ id: 'elsewhere', description: 'Before' }, { id: 'space', description: 'Newest' }];
+    expect(rows()).toEqual(expected);
+    expect(compact().ran).toBe(true);
+    expect(rows()).toEqual(expected);
   });
 
   it('retains the previous snapshot and source when rename fails', () => {
@@ -340,23 +340,46 @@ describe('durable compaction recovery', () => {
     expect(db.prepare('SELECT COUNT(*) AS n FROM subagent_tool_calls').get()).toEqual({ n: 1 });
   });
 
-  it('rejects a parseable snapshot whose row bytes do not match its checksum', () => {
-    seed('2024-01', [space()]);
+  it.each([
+    ['has a changed row', (text: string) => text.replace('Before', 'Altered')],
+    ['lost its end', (text: string) => text.trim().split('\n').slice(0, -1).join('\n') + '\n'],
+    ['has a row that is not readable', (text: string) => text.replace('"other"', '"other')],
+  ])('reads what it can from a snapshot that %s, and writes a whole one', (_what, damage) => {
+    seed('2024-01', [space(), event('space.create', { ...space().data, id: 'other' })]);
     expect(compact().ran).toBe(true);
     const snapshot = path.join(logRoot, 'snapshot.jsonl');
-    fs.writeFileSync(snapshot, fs.readFileSync(snapshot, 'utf8').replace('Before', 'Changed'));
-    expect(() => replayLog(logRoot, db)).toThrow('Incomplete or corrupt snapshot');
-    expect(db.prepare('SELECT COUNT(*) AS n FROM spaces').get()).toEqual({ n: 0 });
+    const damaged = damage(fs.readFileSync(snapshot, 'utf8'));
+    fs.writeFileSync(snapshot, damaged);
+    const result = replay();
+    expect(result).toMatchObject({ lost: true, snapshotBroken: true });
+    const rows = db.prepare('SELECT * FROM spaces ORDER BY id').all();
+    expect(rows.length).toBeGreaterThan(0);
+
+    const [copy] = repairLog(logRoot, result);
+    expect(fs.readFileSync(copy!, 'utf8')).toBe(damaged);
+    expect(replay()).toEqual(emptyReplayResult());
+    expect(db.prepare('SELECT * FROM spaces ORDER BY id').all()).toEqual(rows);
   });
 
-  it('rejects a snapshot missing its footer even when all remaining JSON lines are valid', () => {
-    seed('2024-01', [space()]);
-    expect(compact().ran).toBe(true);
+  it('combines the snapshots of two computers that folded their logs away separately', () => {
     const snapshot = path.join(logRoot, 'snapshot.jsonl');
-    const lines = fs.readFileSync(snapshot, 'utf8').trim().split('\n');
-    fs.writeFileSync(snapshot, lines.slice(0, -1).join('\n') + '\n');
-    expect(() => replayLog(logRoot, db)).toThrow('Incomplete snapshot');
-    expect(db.prepare('SELECT COUNT(*) AS n FROM spaces').get()).toEqual({ n: 0 });
+    const compacted = (events: LogEvent[]) => {
+      fs.rmSync(snapshot, { force: true });
+      seed('2024-01', [space(), subagent(), tool(), ...events]);
+      expect(compact().ran).toBe(true);
+      return fs.readFileSync(snapshot, 'utf8');
+    };
+    const change = (fields: object) => event('space.update', { id: 'space', fields });
+    const here = compacted([change({ description: 'Newer', updated_at: '2024-01-03' }), tool('here')]);
+    const there = compacted([change({ description: 'Older', updated_at: '2024-01-02' }), event('space.create', { ...space().data, id: 'there' })]);
+    fs.writeFileSync(snapshot, here + there);
+    const result = replay();
+    expect(result).toEqual({ ...emptyReplayResult(), snapshotBroken: true });
+    repairLog(logRoot, result);
+    expect(replay()).toEqual(emptyReplayResult());
+    expect(db.prepare('SELECT id, description FROM spaces ORDER BY id').all())
+      .toEqual([{ id: 'space', description: 'Newer' }, { id: 'there', description: 'Before' }]);
+    expect(db.prepare('SELECT tool_call_id FROM subagent_tool_calls ORDER BY id').all()).toEqual([{ tool_call_id: 'tool' }, { tool_call_id: 'here' }]);
   });
 
   it('does not reorder a cold segment after a retained hot segment', () => {

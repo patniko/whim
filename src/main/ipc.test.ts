@@ -38,29 +38,16 @@ vi.mock('fs', async () => {
   const actual = await vi.importActual<typeof import('fs')>('fs');
   return {
     ...actual, existsSync: vi.fn(() => true), writeFileSync: vi.fn(),
-    createReadStream: vi.fn(() => ({
-      async *[Symbol.asyncIterator]() { yield 'canvas content'; },
-    })),
   };
 });
-vi.mock('./canvas-watcher', () => ({
-  startWatching: vi.fn(), stopWatching: vi.fn(), stopAllWatchers: vi.fn(),
-  markSelfWrite: vi.fn(), clearSelfWrite: vi.fn(),
-}));
-
 vi.mock('./storage', async () => ({
   ...(await import('./workspace')),
   ...(await import('./services/skill-schedule-store')),
   ...(await import('./canvas/artifact-store')),
-  documentMatches: vi.fn(() => true),
   readDocument: async (filePath: string) => (await import('fs')).readFileSync(filePath, 'utf8'),
   writeDocument: async (input: import('./storage-documents').DocumentWrite) => {
-    if (!input.spaceId) {
-      (await import('fs')).writeFileSync(input.filePath, input.content, 'utf8');
-      return {};
-    }
-    (await import('./workspace')).writeCanvas(input.root, 'test-folder', input.content);
-    return (await import('./storage')).updateCanvasContent(input.spaceId!, input.content);
+    (await import('fs')).writeFileSync(input.filePath, input.content, 'utf8');
+    return {};
   },
   getStorageGeneration: () => 0,
   withWorkspaceContext: (run: () => unknown) => run(),
@@ -149,17 +136,12 @@ vi.mock('./workspace', () => ({
   materializeSpaceCanvas: vi.fn(async () => {}),
   ensureSpaceCanvas: vi.fn(),
   readCanvas: vi.fn(() => 'canvas content'),
-  writeCanvas: vi.fn(),
   resolveSpaceFolder: vi.fn((workspace: string, folder: string) => `${workspace}/${folder}`),
   scheduleAutoCommit: vi.fn(),
   commitNow: vi.fn(async () => {}),
-  archiveSpaceFolder: vi.fn(),
   deleteSpaceFolder: vi.fn(),
   saveAttachment: vi.fn(() => ({ path: 'attachments/test.png' })),
-  resolveAttachmentPath: vi.fn(() => '/abs/path/test.png'),
   getMimeType: vi.fn(() => 'image/png'),
-  getSpaceHistory: vi.fn(async () => []),
-  restoreSpaceVersion: vi.fn(async () => ({ success: true })),
 }));
 
 vi.mock('./config', async (importOriginal) => {
@@ -261,13 +243,12 @@ vi.mock('uuid', () => ({
 
 // ── Import after mocks ─────────────────────────────────────────────
 import { registerIpcHandlers } from './ipc';
-import { isInitialized, createSpace, updateSpace, deleteSpace, getSpace, getSkill, logSpaceEvent, assignSpaceFolder, updateCanvasContent } from './storage';
-import { setAIModel, evaluateRecurrence } from './ai';
-import { initSpaceCanvas, materializeSpaceCanvas, readCanvas, writeCanvas, scheduleAutoCommit, commitNow, archiveSpaceFolder, deleteSpaceFolder } from './workspace';
+import { isInitialized, createSpace } from './storage';
+import { setAIModel } from './ai';
+import { materializeSpaceCanvas } from './workspace';
 import { getConfigValue, setConfigValue, storeConfig } from './config';
 import { listDiscoveredMcpServers } from './mcp';
 import { validateMcpServers, validateCliTools } from './validators';
-import { notifyAllWindows } from './notify';
 
 const fakeEvent = { sender: { id: 1 } } as any;
 
@@ -305,57 +286,6 @@ describe('IPC handlers', () => {
       vi.mocked(isInitialized).mockReturnValueOnce(false);
       const result = await invoke('space:create', { body: 'test' });
       expect(result).toEqual({ error: 'no_workspace' });
-    });
-  });
-
-  describe('space:update', () => {
-    it('calls updateSpace with updates', async () => {
-      const result = await invoke('space:update', 'space-1', { description: 'updated' });
-      expect(updateSpace).toHaveBeenCalledWith('space-1', { description: 'updated' });
-      expect(result).toMatchObject({ id: 'space-1', description: 'updated' });
-    });
-
-    it('handles status transition to done — completion + recurrence', async () => {
-      vi.mocked(getSpace).mockResolvedValueOnce({
-        id: 'space-1',
-        status: 'active',
-        due_at: '2024-06-01',
-        due_at_utc: '2024-06-01T00:00:00Z',
-      } as any);
-      vi.mocked(updateSpace).mockResolvedValueOnce({
-        id: 'space-1',
-        status: 'done',
-        due_at: '2024-06-01',
-        due_at_utc: '2024-06-01T00:00:00Z',
-        updated_at: '2024-01-02',
-      } as any);
-
-      const result = await invoke('space:update', 'space-1', { status: 'done' });
-      expect(result).toMatchObject({ id: 'space-1', status: 'done' });
-      expect(logSpaceEvent).toHaveBeenCalledWith(
-        'space-1',
-        'completed',
-        expect.objectContaining({ due_at: '2024-06-01' }),
-      );
-      // evaluateRecurrence is called async via handleRecurrence
-      await vi.waitFor(() => {
-        expect(evaluateRecurrence).toHaveBeenCalled();
-      });
-    });
-  });
-
-  describe('space:delete', () => {
-    it('calls deleteSpace and schedules auto-commit', async () => {
-      const result = await invoke('space:delete', 'space-1');
-      expect(deleteSpace).toHaveBeenCalledWith('space-1');
-      expect(result).toBe(true);
-      expect(deleteSpaceFolder).toHaveBeenCalledWith('/mock/workspace', 'test-folder');
-      expect(scheduleAutoCommit).toHaveBeenCalled();
-    });
-
-    it('broadcasts space:deleted so an open canvas can discard its draft', async () => {
-      await invoke('space:delete', 'space-1');
-      expect(notifyAllWindows).toHaveBeenCalledWith('space:deleted', { spaceId: 'space-1' });
     });
   });
 
@@ -455,65 +385,6 @@ describe('IPC handlers', () => {
       savedHotkeys({ toggleWindow: 'Control+Alt+K', openSubmit: 'Control+O' });
       expect(await invoke('hotkeys:reset')).toEqual({ error: expect.stringContaining('yours was kept') });
       expect(vi.mocked(storeConfig).mock.calls).toEqual([[{ hotkeys: { toggleWindow: 'Control+Alt+K' } }]]);
-    });
-  });
-
-  // ── Canvas ──────────────────────────────────────────────────────
-
-  describe('canvas:read', () => {
-    it('returns content for valid space', async () => {
-      const result = await invoke('canvas:read', 'space-1');
-      expect(result).toEqual({ content: 'canvas content' });
-      expect(readCanvas).toHaveBeenCalled();
-    });
-
-    it('returns error when no workspace', async () => {
-      vi.mocked(getConfigValue).mockReturnValueOnce(null as any);
-      const result = await invoke('canvas:read', 'space-1');
-      expect(result).toMatchObject({ error: 'no_workspace' });
-    });
-  });
-
-  describe('canvas:write', () => {
-    it('writes content and updates DB', async () => {
-      const result = await invoke('canvas:write', 'space-1', 'new content');
-      expect(writeCanvas).toHaveBeenCalledWith('/mock/workspace', 'test-folder', 'new content');
-      expect(updateCanvasContent).toHaveBeenCalledWith('space-1', 'new content');
-      expect(result).toEqual({ success: true });
-    });
-
-    it('routes __skill__ prefix to skill file write', async () => {
-      vi.clearAllMocks();
-      const result = await invoke('canvas:write', '__skill__my-skill', '---\nname: Test\n---\nBody text');
-      expect(getSkill).toHaveBeenCalledWith('my-skill');
-      // Should NOT call writeCanvas (that's for spaces)
-      expect(writeCanvas).not.toHaveBeenCalled();
-      expect(result).toEqual({ success: true });
-    });
-
-    it('returns not_found for unknown skill', async () => {
-      vi.mocked(getSkill).mockResolvedValueOnce(undefined as any);
-      const result = await invoke('canvas:write', '__skill__unknown', 'content');
-      expect(result).toEqual({ success: false, error: 'not_found' });
-    });
-  });
-
-  describe('canvas:close', () => {
-    it('lets go of a document without writing it', async () => {
-      const { stopWatching } = await import('./canvas-watcher');
-      expect(await invoke('canvas:close', 'space-1', null)).toEqual({ success: true });
-      expect(stopWatching).toHaveBeenCalledWith('space-1');
-      expect(writeCanvas).not.toHaveBeenCalled();
-    });
-
-    it('writes and schedules auto-commit', async () => {
-      const { forgetCanvasEditorContent } = await import('./services/canvas-editor-state');
-      forgetCanvasEditorContent('space-1');
-      const result = await invoke('canvas:close', 'space-1', 'final content');
-      expect(writeCanvas).toHaveBeenCalled();
-      expect(updateCanvasContent).toHaveBeenCalled();
-      expect(scheduleAutoCommit).toHaveBeenCalledWith('/mock/workspace');
-      expect(result).toEqual({ success: true, content: undefined });
     });
   });
 

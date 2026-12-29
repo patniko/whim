@@ -23,9 +23,11 @@ vi.mock('./storage', async () => ({
   ...(await import('./workspace')),
   ...(await import('./services/skill-schedule-store')),
   ...(await import('./canvas/artifact-store')),
-  documentMatches: (await import('./storage-documents')).documentMatches,
   readDocument: (await import('./storage-documents')).readDocument,
-  writeDocument: (await import('./storage-documents')).writeDocument,
+  writeDocument: async (input: import('./storage-documents').DocumentWrite) =>
+    (await import('./storage-documents')).writeDocument({ ...input, spaceId: undefined }),
+  getOpenWorkspace: () => workspace,
+  prepareSpaceFolder: (_root: string, id: string) => spaces.find(space => space.id === id)?.folder ?? null,
   readSkillDocument: (await import('./storage-skills')).readSkillDocument,
   getStorageGeneration: () => 0,
   withWorkspaceContext: (run: () => unknown) => run(),

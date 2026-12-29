@@ -23,26 +23,25 @@ afterEach(() => {
 describe('streamed persistence IO', () => {
   it('preserves UTF-8 crossing buffer boundaries and distinguishes a torn final line', () => {
     const text = 'x'.repeat(64 * 1024 - 1) + '\u20ac';
-    fs.writeFileSync(file, text + '\n' + 'last');
-    expect([...readLines(file)]).toEqual([
-      { text, number: 1, terminated: true },
-      { text: 'last', number: 2, terminated: false },
-    ]);
-    expect([...readLines(file, Buffer.byteLength(text + '\n'))]).toEqual([
-      { text: 'last', number: 1, terminated: false },
-    ]);
+    fs.writeFileSync(file, text + '\r\n' + 'last');
+    const end = Buffer.byteLength(text) + 2;
+    const last = { text: 'last', terminated: false, from: end, to: end + 4 };
+    expect([...readLines(file)]).toEqual([{ text, terminated: true, from: 0, to: end }, last]);
+    expect([...readLines(file, end)]).toEqual([last]);
   });
 
-  it('hashes only covered bytes and rejects truncated or non-newline coverage', () => {
-    fs.writeFileSync(file, 'old\nnew\n');
+  it('finds where covered lines end, whatever line endings Git gave them', () => {
     const sha256 = crypto.createHash('sha256').update('old\n').digest('hex');
+    const covered = [{ path: 'fixture.jsonl', bytes: 4, sha256 }];
+    fs.writeFileSync(file, 'old\nnew\n');
     expect(hashFile(file, 4)).toBe(sha256);
-    expect(coveredOffset(file, { path: '2024-01/events-001.jsonl', bytes: 4, sha256 })).toBe(4);
-    expect(() => coveredOffset(file, {
-      path: '2024-01/events-001.jsonl', bytes: 3, sha256: hashFile(file, 3),
-    })).toThrow('incomplete final line');
-    fs.writeFileSync(file, 'old');
-    expect(() => coveredOffset(file, { path: '2024-01/events-001.jsonl', bytes: 4, sha256 })).toThrow('conflicts');
+    expect(coveredOffset(directory, file, covered)).toBe(4);
+    fs.writeFileSync(file, 'old\r\nnew\r\n');
+    expect(coveredOffset(directory, file, covered)).toBe(5);
+    for (const other of ['ol', 'odd\nnew\n', 'older\n']) {
+      fs.writeFileSync(file, other);
+      expect(coveredOffset(directory, file, covered)).toBeNull();
+    }
   });
 
   it('handles short writes without losing UTF-8 bytes', () => {

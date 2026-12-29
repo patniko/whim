@@ -106,6 +106,8 @@ export interface GitSyncStatus {
   ahead: number;
   /** Commits behind upstream (available to pull) */
   behind: number;
+  /** What Git last couldn't do here, in words for the user. */
+  problem?: string;
 }
 
 // Types currently only in src/main/config.ts — duplicated here so both

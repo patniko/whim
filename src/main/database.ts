@@ -2,17 +2,17 @@ import * as fs from 'fs';
 import * as path from 'path';
 import Database from 'better-sqlite3';
 import { v4 as uuidv4 } from 'uuid';
-import { Space, Attachment, CanvasAgent, AgentSession, AgentChatEvent, CreateSpaceInput, Skill, SkillFrontmatter } from '../shared/types';
-import { appendEvent as appendLogEvent, replayLog, recoverLogTails, type AppendReceipt } from './eventlog';
+import { Space, Attachment, CanvasAgent, AgentSession, AgentChatEvent, CreateSpaceInput, Skill } from '../shared/types';
+import { appendEvent as appendLogEvent, prepareSegments, replayLog, type AppendReceipt, type ReplayResult } from './eventlog';
+import { repairLog } from './compaction';
 import { createPersistenceSchema } from './persistence-schema';
 import { createQueryIndexes, verifySearchCapabilities } from './query-index';
 import { querySpacePage, queryAgentPage, queryActivityPage } from './paged-queries';
 import type { SpacePageRequest, PageRequest, AgentPageRequest } from '../shared/paging';
 import { queryChatHistoryPage } from './chat-history-page';
-import { syncDirectory } from './persistence-snapshot';
-import { hashFile } from './persistence-snapshot';
+import { hashFile, syncDirectory } from './persistence-snapshot';
 import { listLogFiles, SNAPSHOT_FILENAME } from './log-store';
-import { readCanvas, slugify, resolveSpaceFolder } from './workspace';
+import { moveSpaceFolder, newSpaceFolder, readCanvas, resolveSpaceFolder } from './workspace';
 import { deriveMarkdownTitle, ensureMarkdownH1Title } from '../shared/markdown-title';
 import { initContentStore, closeContentStore, storeContent, type ContentRef } from './subagent-content-store';
 import { indexSkills } from './storage-index';
@@ -20,6 +20,7 @@ import {
   canSkipReplay,
   computeFingerprint,
   fingerprintPathFor,
+  invalidateFingerprint,
   readFingerprint,
   sameLogState,
   writeFingerprint,
@@ -85,6 +86,8 @@ export function closeDatabase(): void {
       try {
         const sidecar = fingerprintPathFor(dbFilePath);
         if (appliedFingerprint) {
+          const file = fs.openSync(dbFilePath, 'r+');
+          try { fs.fsyncSync(file); } finally { fs.closeSync(file); }
           const current = computeFingerprint(logRoot, dbFilePath, appliedFingerprint);
           const matchesAcknowledged = fingerprintEligible && !pendingAppend &&
             current.logFiles.length === expectedLogFiles.size &&
@@ -116,25 +119,33 @@ export function getDatabase(): Database.Database {
   return db;
 }
 
-/** Capture only state already acknowledged by SQLite, before a sync mutates files. */
-export function checkpointAppliedState(): void {
-  if (!appliedFingerprint || !fingerprintEligible || pendingAppend) {
-    throw new Error('Storage requires recovery before synchronization');
-  }
-  const current = computeFingerprint(logRoot, dbFilePath);
-  if (current.logFiles.length !== expectedLogFiles.size || current.logFiles.some(file => {
-    const expected = expectedLogFiles.get(file.path);
-    return expected?.size !== file.size || expected.mtimeMs !== file.mtimeMs;
-  })) throw new Error('Unapplied external log changes; recover before synchronization');
-  rememberAppliedInputs(current);
+/** Something the user should hear about after the log was read. */
+export interface LogProblems {
+  /** The files that held entries whim couldn't read, as they were. */
+  damagedCopies: string[];
+  /** Parts of the history that aren't here, perhaps because another app is still syncing them. */
+  missingFiles: string[];
+  /** Some entries were written by a newer version of whim. */
+  newerVersion: boolean;
 }
 
-/** Only append-only suffixes after the last applied segment may replay incrementally. */
-export function applyIncomingChanges(): void {
+/**
+ * Bring the cache up to date with log changes made outside this process, such
+ * as by a pull, and remember the result as the state the cache was built from.
+ * Only append-only suffixes after the last applied segment replay incrementally.
+ */
+export function applyIncomingChanges(): LogProblems | null {
   const previous = appliedFingerprint;
-  const current = computeFingerprint(logRoot, dbFilePath);
+  const current = computeFingerprint(logRoot, dbFilePath, previous);
+  const currentFiles = new Map(current.logFiles.map(file => [file.path, file]));
   const files = listLogFiles(logRoot);
   const previousFiles = previous?.logFiles.filter(file => !file.path.includes(`${path.sep}snapshots${path.sep}`)) ?? [];
+  /** Whether the part of a file that was already applied is still what it was. */
+  const isIntact = (prior: Fingerprint['logFiles'][number]) => {
+    const now = currentFiles.get(prior.path);
+    if (!now || now.size < prior.size) return false;
+    return (now.size === prior.size ? now.sha256 : hashFile(prior.path, prior.size)) === prior.sha256;
+  };
   const offsets = new Map<string, number>();
   let incremental = !!previous && fingerprintEligible && !pendingAppend;
   // Local SQL acknowledgements may be newer than the last hashed checkpoint.
@@ -147,16 +158,14 @@ export function applyIncomingChanges(): void {
       current.logFiles.length === expectedLogFiles.size && current.logFiles.every(file => {
         const expected = expectedLogFiles.get(file.path);
         return expected?.size === file.size && expected.mtimeMs === file.mtimeMs;
-      }) && previous.logFiles.every(file => hashFile(file.path, file.size) === file.sha256);
-    if (matches) { rememberAppliedInputs(current); return; }
+      }) && previous.logFiles.every(isIntact);
+    if (matches) { rememberAppliedInputs(current); return null; }
     incremental = false;
   }
   for (let i = 0; i < previousFiles.length && incremental; i++) {
     const prior = previousFiles[i];
-    const next = current.logFiles.find(file => file.path === prior.path);
-    if (files[i] !== prior.path || !next || next.size < prior.size) { incremental = false; break; }
     const mayAppend = i === previousFiles.length - 1 && path.basename(prior.path) !== SNAPSHOT_FILENAME;
-    if ((!mayAppend && next.size !== prior.size) || hashFile(prior.path, prior.size) !== prior.sha256) {
+    if (files[i] !== prior.path || !isIntact(prior) || (!mayAppend && currentFiles.get(prior.path)!.size !== prior.size)) {
       incremental = false;
       break;
     }
@@ -172,32 +181,30 @@ export function applyIncomingChanges(): void {
   }
   // Immutable shard replacements require the fully validating rebuild path.
   if (previous?.logFiles.some(prior => prior.path.includes(`${path.sep}snapshots${path.sep}`) &&
-      !current.logFiles.some(next => next.path === prior.path && next.sha256 === prior.sha256))) incremental = false;
+      currentFiles.get(prior.path)?.sha256 !== prior.sha256)) incremental = false;
   if (incremental) {
     const result = replayLog(logRoot, db, offsets);
-    const after = computeFingerprint(logRoot, dbFilePath);
-    if (!result.complete || !sameLogState(current, after)) {
-      fingerprintEligible = false;
-      throw new Error('Event log changed or was incomplete during synchronization');
+    const after = computeFingerprint(logRoot, dbFilePath, current);
+    // A rebuild repairs what a replay could not read.
+    if (!result.damaged.size && !result.unterminated && sameLogState(current, after)) {
+      rememberAppliedInputs(after);
+      canvasMetadata.clear();
+      return result.newerVersion ? { damagedCopies: [], missingFiles: [], newerVersion: true } : null;
     }
-    rememberAppliedInputs(after);
-    canvasMetadata.clear();
-    return;
   }
   const location: [string, string] = [dbFilePath, logRoot];
   const workspaceRoot = path.dirname(path.dirname(dbFilePath));
   const acknowledgedFiles = new Map(expectedLogFiles);
   try {
-    initializeDatabase(...location, () => {
+    return initializeDatabase(...location, () => {
       syncCanvasContent(workspaceRoot);
-      indexSkills(workspaceRoot);
+      try { indexSkills(workspaceRoot); }
+      catch (error) { console.warn('[database] Could not read every skill:', error); }
     });
   } catch (error) {
     // The replacement is published only after all projections succeed. Keep
     // the last usable cache available, but force a validating rebuild on retry.
-    db = new Database(location[0]);
-    db.pragma('journal_mode = DELETE');
-    db.pragma('recursive_triggers = ON');
+    db = openCache(location[0]);
     initContentStore(path.join(path.dirname(location[0]), 'subagent-content'));
     appliedFingerprint = previous;
     expectedLogFiles = acknowledgedFiles;
@@ -208,23 +215,35 @@ export function applyIncomingChanges(): void {
 }
 
 /**
- * Initialize the SQLite cache at `dbPath`, replaying the rotated event
- * log under `eventLogRoot` to materialise it.
- *
- * Fast path: if a `db.fingerprint.json` sidecar shows the log files and
- * the DB file haven't changed since the last successful build (and the
- * schema version still matches), reuse the existing DB without
- * touching the log at all. This is the common case on a hot restart.
- *
- * Slow path (changed log, missing fingerprint, schema bump, tampered DB
- * file): build a replacement cache, replay every event, then atomically
- * publish it with a fresh fingerprint sidecar.
+ * The cache can always be rebuilt from the log, so it doesn't wait for the
+ * disk: only the log's own writes have to survive a power failure.
  */
-export function initDatabase(dbPath: string, eventLogRoot: string): void {
-  initializeDatabase(dbPath, eventLogRoot);
+function openCache(file: string): Database.Database {
+  const cache = new Database(file);
+  cache.pragma('journal_mode = MEMORY');
+  cache.pragma('synchronous = OFF');
+  cache.pragma('recursive_triggers = ON');
+  verifySearchCapabilities(cache);
+  return cache;
 }
 
-function initializeDatabase(dbPath: string, eventLogRoot: string, restoreProjections?: () => void): void {
+/**
+ * Initialize the SQLite cache at `dbPath` from the rotated event log under
+ * `eventLogRoot`.
+ *
+ * Fast path: if the `db.fingerprint.json` sidecar shows that the log files and
+ * the DB file haven't changed since whim last closed cleanly (and the schema
+ * version still matches), reuse the existing DB without touching the log.
+ *
+ * Slow path (changed log, missing fingerprint, schema bump, tampered DB file,
+ * crash): build a replacement cache from every event, then atomically publish
+ * it. Returns what the user should know about entries that couldn't be read.
+ */
+export function initDatabase(dbPath: string, eventLogRoot: string): LogProblems | null {
+  return initializeDatabase(dbPath, eventLogRoot);
+}
+
+function initializeDatabase(dbPath: string, eventLogRoot: string, restoreProjections?: () => void): LogProblems | null {
   canvasMetadata.clear();
   if (db?.open) {
     db.close();
@@ -243,78 +262,62 @@ function initializeDatabase(dbPath: string, eventLogRoot: string, restoreProject
   // handler can read paths that pre-existing events reference.
   initContentStore(path.join(path.dirname(dbPath), 'subagent-content'));
 
-  recoverLogTails(eventLogRoot);
+  prepareSegments(eventLogRoot);
   const sidecarPath = fingerprintPathFor(dbPath);
   const previous = readFingerprint(sidecarPath);
-  const current = computeFingerprint(eventLogRoot, dbPath, previous);
+  let current = computeFingerprint(eventLogRoot, dbPath, previous);
 
   const reuseCache = !restoreProjections && fs.existsSync(dbPath) && canSkipReplay(previous, current);
   if (process.env.WHIM_PERF === '1') console.info('[perf:storage-open]', {
     reuseCache, logFiles: current.logFiles.length,
   });
   if (reuseCache) {
-    // Hot restart — the cache is still in sync with the log. Open the
-    // existing DB and write a refreshed fingerprint: opening SQLite
-    // touches the file (journal_mode pragma), so the recorded mtime
-    // needs to track that or every subsequent startup would think the
-    // DB had been tampered with.
-    db = new Database(dbPath);
-    db.pragma('journal_mode = DELETE');
-    db.pragma('recursive_triggers = ON');
-    verifySearchCapabilities(db);
-    const refreshed = computeFingerprint(eventLogRoot, dbPath, previous);
-    if (sameLogState(current, refreshed)) {
-      rememberAppliedInputs(refreshed);
-      writeFingerprint(sidecarPath, refreshed);
-    } else {
-      db.close();
-      db = undefined as any;
-      throw new Error('Event log changed while opening the cache; retry initialization');
-    }
-    return;
+    invalidateFingerprint(sidecarPath);
+    db = openCache(dbPath);
+    rememberAppliedInputs(current);
+    return null;
   }
 
-  // Build beside the existing cache. Unsupported/corrupt logs must not destroy
-  // the last usable database, nor publish a success-shaped fingerprint.
+  // Build beside the existing cache, so a failure leaves the last usable one.
   const temporaryPath = `${dbPath}.rebuild-${process.pid}-${uuidv4()}`;
+  const problems: LogProblems = { damagedCopies: [], missingFiles: [], newerVersion: false };
   try {
-    db = new Database(temporaryPath);
-    db.pragma('journal_mode = DELETE');
-    createSchema(db);
-    const replayResult = replayLog(eventLogRoot, db);
-    createQueryIndexes(db);
-    if (restoreProjections) {
-      if (!replayResult.complete) throw new Error('Incomplete event log during synchronization');
-      restoreProjections();
+    let lost = false;
+    let repaired = false;
+    for (let attempt = 1; ; attempt++) {
+      const replay = buildCache(temporaryPath, restoreProjections);
+      const afterReplay = computeFingerprint(eventLogRoot, temporaryPath, current);
+      const changed = !sameLogState(current, afterReplay);
+      if (changed && attempt >= 5) throw new Error('The event log keeps changing while it is being read');
+      if (!changed) {
+        problems.newerVersion = replay.newerVersion;
+        problems.missingFiles = replay.missing;
+        lost ||= replay.lost;
+        if (repaired || !(replay.damaged.size || replay.snapshotBroken)) break;
+        repaired = true;
+        try {
+          const copies = repairLog(eventLogRoot, replay);
+          if (lost) problems.damagedCopies = copies;
+        } catch (error) {
+          console.error('[database] Could not take the unreadable entries out of the event log:', error);
+          if (lost) problems.damagedCopies = [...replay.damaged.keys()];
+          break;
+        }
+      }
+      fs.unlinkSync(temporaryPath);
+      current = computeFingerprint(eventLogRoot, temporaryPath, afterReplay);
     }
-    db.close();
-    db = undefined as any;
-    const afterReplay = computeFingerprint(eventLogRoot, temporaryPath, current);
-    if (!sameLogState(current, afterReplay)) {
-      throw new Error('Event log changed during replay; retry initialization');
-    }
+
+    invalidateFingerprint(sidecarPath);
+    // The old cache may still hold what the log has lost.
+    if (lost && fs.existsSync(dbPath)) fs.copyFileSync(dbPath, `${dbPath}.before-repair`);
     fs.renameSync(temporaryPath, dbPath);
     // Journals belong to the replaced derived cache, never to the new DB.
-    for (const suffix of ['-journal', '-wal', '-shm']) {
-      const file = dbPath + suffix;
-      if (fs.existsSync(file)) fs.unlinkSync(file);
-    }
+    for (const suffix of ['-journal', '-wal', '-shm']) fs.rmSync(dbPath + suffix, { force: true });
     syncDirectory(path.dirname(dbPath));
-    db = new Database(dbPath);
-    db.pragma('journal_mode = DELETE');
-    db.pragma('recursive_triggers = ON');
-    verifySearchCapabilities(db);
-    const stat = fs.statSync(dbPath);
-    if (replayResult?.complete !== false) {
-      const fingerprint = {
-        ...afterReplay,
-        db: { path: dbPath, size: stat.size, mtimeMs: stat.mtimeMs },
-      };
-      rememberAppliedInputs(fingerprint);
-      writeFingerprint(sidecarPath, fingerprint);
-    } else if (fs.existsSync(sidecarPath)) {
-      fs.unlinkSync(sidecarPath);
-    }
+    db = openCache(dbPath);
+    rememberAppliedInputs(current);
+    return problems.damagedCopies.length || problems.missingFiles.length || problems.newerVersion ? problems : null;
   } catch (err) {
     if (db?.open) db.close();
     db = undefined as any;
@@ -322,10 +325,24 @@ function initializeDatabase(dbPath: string, eventLogRoot: string, restoreProject
     closeContentStore();
     throw err;
   } finally {
-    for (const file of [temporaryPath, `${temporaryPath}-journal`]) {
-      if (fs.existsSync(file)) fs.unlinkSync(file);
-    }
+    fs.rmSync(temporaryPath, { force: true });
   }
+}
+
+function buildCache(file: string, restoreProjections?: () => void): ReplayResult {
+  db = openCache(file);
+  // Off for the whole build: the log can name a child before its parent.
+  db.pragma('foreign_keys = OFF');
+  const replay = db.transaction(() => {
+    createSchema(db);
+    const result = replayLog(logRoot, db);
+    createQueryIndexes(db);
+    restoreProjections?.();
+    return result;
+  })();
+  db.close();
+  db = undefined as any;
+  return replay;
 }
 
 /** Log-backed schema plus the separately file-backed skills cache. */
@@ -361,9 +378,10 @@ export function createSpace(input: CreateSpaceInput, sourceSkillId?: string): Sp
   const id = uuidv4();
   const normalizedCanvas = ensureMarkdownH1Title(input.body);
   const title = deriveMarkdownTitle(normalizedCanvas.content);
-  // Folder slug is deterministic from id + description, so we can record it in
-  // the create event up front and defer the actual on-disk folder creation.
-  const folder = slugify(title, id);
+  // Naming the folder now records it in the create event, and lets capture
+  // return before the folder itself is written.
+  const folder = newSpaceFolder(path.dirname(path.dirname(dbFilePath)), id, title, name =>
+    !!db.prepare('SELECT 1 FROM spaces WHERE folder = ? COLLATE NOCASE').get(name));
 
   const space: Space = {
     id,
@@ -532,6 +550,24 @@ export function deleteSpace(id: string): boolean {
   return result.changes > 0;
 }
 
+/**
+ * Completed spaces keep their folder in the archive, open ones outside it. A
+ * sync, an interrupted move, a worker that was still busy or an older version of
+ * whim can leave a folder in the other place, or in both.
+ */
+export function settleSpaceFolders(workspaceRoot: string): void {
+  const names = (directory: string) => new Set(fs.existsSync(directory) ? fs.readdirSync(directory) : []);
+  const archived = names(path.join(workspaceRoot, '.whim', 'archive'));
+  const live = names(workspaceRoot);
+  const rows = db.prepare('SELECT id, folder, status FROM spaces WHERE folder IS NOT NULL').all() as { id: string; folder: string; status: string }[];
+  for (const { id, folder, status } of rows) {
+    const isDone = status === 'done';
+    if (isDone ? !live.has(folder) || hasActiveAgentForSpace(id) : !archived.has(folder)) continue;
+    try { moveSpaceFolder(workspaceRoot, folder, isDone); }
+    catch (error) { console.warn(`[database] Could not move ${folder} to where it belongs:`, error); }
+  }
+}
+
 /** Read all canvas files from disk and populate the canvas_content column. */
 export function syncCanvasContent(workspaceRoot: string): void {
   let cursor: string | undefined;
@@ -547,31 +583,35 @@ export function syncCanvasBatch(workspaceRoot: string, cursor = ''): { cursor?: 
   // it again, so scans never stopped. One commit per batch keeps churn small.
   const stmt = db.prepare('UPDATE spaces SET canvas_content = ? WHERE id = ? AND canvas_content IS NOT ?');
   const scanned = new Map<string, { size: number; mtimeMs: number } | null>();
-  let failure: unknown;
   db.transaction(() => {
     for (const row of rows) {
       const file = path.join(resolveSpaceFolder(workspaceRoot, row.folder), 'canvas.md');
+      let content = '';
+      let metadata: { size: number; mtimeMs: number } | null = null;
       try {
-        const stat = fs.statSync(file);
+        const { size, mtimeMs } = fs.statSync(file);
         const previous = canvasMetadata.get(file);
-        if (previous?.size === stat.size && previous.mtimeMs === stat.mtimeMs) continue;
-        const content = readCanvas(workspaceRoot, row.folder);
-        stmt.run(content, row.id, content);
-        if (content.trim()) syncDerivedSpaceTitle(row.id, content);
-        scanned.set(file, { size: stat.size, mtimeMs: stat.mtimeMs });
+        if (previous?.size === size && previous.mtimeMs === mtimeMs) continue;
+        content = readCanvas(workspaceRoot, row.folder);
+        metadata = { size, mtimeMs };
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { failure = error; return; }
-        scanned.set(file, null);
-        stmt.run('', row.id, '');
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          // One such file must not keep whim from starting. The next scan tries again.
+          console.warn(`[database] Could not read ${file}:`, error);
+          scanned.set(file, null);
+          continue;
+        }
       }
+      scanned.set(file, metadata);
+      stmt.run(content, row.id, content);
+      if (content.trim()) syncDerivedSpaceTitle(row.id, content);
     }
   })();
-  // Cache only committed rows; rows before a failure stay synced, as before.
+  // Only what was committed counts as read.
   for (const [file, metadata] of scanned) {
     if (metadata) canvasMetadata.set(file, metadata);
     else canvasMetadata.delete(file);
   }
-  if (failure !== undefined) throw failure;
   return rows.length === 16 ? { cursor: rows[rows.length - 1].id } : {};
 }
 
@@ -607,13 +647,13 @@ export function getLatestSpaceForSkill(skillId: string): Space | null {
   return { ...row, attachments: parseAttachments(row.attachments) };
 }
 
-/** Whether a space has an agent session that is still working. */
+/** Whether an agent is still working in a space, or on one of its pages. */
 export function hasActiveAgentForSpace(spaceId: string): boolean {
   const row = db.prepare(
     `SELECT 1 FROM agent_sessions
-     WHERE space_id = ? AND status IN ('running', 'waiting-approval')
+     WHERE (space_id = ? OR (space_id >= ? AND space_id < ?)) AND status IN ('running', 'waiting-approval')
      LIMIT 1`
-  ).get(spaceId);
+  ).get(spaceId, `__page__${spaceId}/`, `__page__${spaceId}0`);
   return !!row;
 }
 
@@ -964,7 +1004,7 @@ export interface SubagentToolCallRow {
  * file and the payload carries only the relative path + digest snippet.
  *
  * The shape returned by `dbFields` matches the schema; the shape returned
- * by `eventPayload` is what gets appended to events.jsonl.
+ * by `eventPayload` is what gets appended to the event log.
  */
 function offloadSubagentContent(
   subagentId: string,
@@ -1013,6 +1053,11 @@ function refDigest(ref: ContentRef): ContentRef['digest'] | null {
   return ref.path ? ref.digest : null;
 }
 
+/** JSON leaves out `undefined`, so a field cleared that way would come back after a rebuild. */
+function clearUndefined<T extends object>(updates: T): T {
+  return Object.fromEntries(Object.entries(updates).map(([key, value]) => [key, value ?? null])) as T;
+}
+
 export function createSubagentRecord(record: Omit<SubagentRecordRow, 'created_at' | 'updated_at' | 'streaming_content_path' | 'turns_path'>): void {
   const now = new Date().toISOString();
   const off = offloadSubagentContent(record.id, record.streaming_content, record.turns_json);
@@ -1048,6 +1093,7 @@ export function updateSubagentRecord(
   updates: Partial<Pick<SubagentRecordRow, 'status' | 'completed_at' | 'duration_ms' | 'model' | 'total_tokens' | 'total_tool_calls' | 'error' | 'streaming_content' | 'turns_json' | 'progress_json'>>,
 ): void {
   requireUpdateTarget('subagent_records', id);
+  updates = clearUndefined(updates);
   const now = new Date().toISOString();
 
   // Off-load heavy fields when they're being updated.
@@ -1135,6 +1181,7 @@ export function updateSubagentToolCall(
   if (!db.prepare('SELECT 1 FROM subagent_tool_calls WHERE subagent_id = ? AND tool_call_id = ?').get(subagentId, toolCallId)) {
     throw new Error('Cannot durably update missing subagent tool call');
   }
+  updates = clearUndefined(updates);
   const sets: string[] = [];
   const values: any[] = [];
 

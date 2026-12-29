@@ -3,8 +3,12 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import Database from 'better-sqlite3';
 import { resolveActiveSegment, listLogFiles, SNAPSHOT_FILENAME } from './log-store';
-import { SNAPSHOT_COLUMNS, SNAPSHOT_OPERATIONS, type SnapshotTable } from './persistence-schema';
-import { coveredOffset, parseManifest, readLines, readSnapshotManifest, resolveSnapshotChunk, syncDirectory, writeAll } from './persistence-snapshot';
+import { MaintenanceInterrupted } from './maintenance-interrupt';
+import { isSpaceFolderName, SNAPSHOT_COLUMNS, SNAPSHOT_OPERATIONS, type SnapshotTable } from './persistence-schema';
+import {
+  coveredOffset, parseManifest, parseSnapshotChunk, readLines, readSnapshotManifest, removeRanges, resolveSnapshotChunk, syncDirectory, writeAll,
+  type ByteRange, type CoveredSegment, type LogLine,
+} from './persistence-snapshot';
 
 export interface LogEvent {
   ts: string;
@@ -64,16 +68,24 @@ const EVENT_FIELDS: Record<string, readonly string[]> = {
   'subagent_tool.updated': ['subagent_id', 'tool_call_id', 'success', 'error', 'completed_at', 'result', 'result_path', 'result_digest'],
 };
 
-/** Validation is shared by replay and retained-reference scanning before GC. */
-export function validateDurableEvent(event: LogEvent): void {
+/** Well formed, but this version of whim doesn't know what it means. A newer one does. */
+class UnsupportedEvent extends Error {}
+
+export function parseEvent(text: string): LogEvent {
+  const event = JSON.parse(text) as LogEvent;
   if (!event || typeof event.op !== 'string' || !event.data || typeof event.data !== 'object' || Array.isArray(event.data)) {
     throw new Error('Invalid durable event');
   }
+  return event;
+}
+
+/** Whether this version understands all of an event. Compaction refuses to fold one it doesn't. */
+export function validateDurableEvent(event: LogEvent): void {
   const op = event.op.replace(/^intent\./, 'space.');
   if (op === 'snapshot') {
     for (const [key, rows] of Object.entries(event.data)) {
       const table = key === 'intents' ? 'spaces' : key === 'intent_events' ? 'space_events' : key;
-      if (!Object.prototype.hasOwnProperty.call(SNAPSHOT_COLUMNS, table)) throw new Error(`Unsupported snapshot entity: ${key}`);
+      if (!Object.prototype.hasOwnProperty.call(SNAPSHOT_COLUMNS, table)) throw new UnsupportedEvent(`Unsupported snapshot entity: ${key}`);
       if (!Array.isArray(rows)) throw new Error(`Invalid snapshot entity: ${key}`);
       const columns = SNAPSHOT_COLUMNS[table as keyof typeof SNAPSHOT_COLUMNS].split(', ');
       for (const row of rows) {
@@ -83,7 +95,7 @@ export function validateDurableEvent(event: LogEvent): void {
           if (!columns.includes(field) && field !== 'id' &&
               !(table === 'spaces' && ['session_id', 'canvas_content'].includes(field)) &&
               !(table === 'space_events' && field === 'intent_id')) {
-            throw new Error(`Unsupported snapshot field: ${key}.${field}`);
+            throw new UnsupportedEvent(`Unsupported snapshot field: ${key}.${field}`);
           }
         }
       }
@@ -91,10 +103,10 @@ export function validateDurableEvent(event: LogEvent): void {
     return;
   }
   const allowed = EVENT_FIELDS[op];
-  if (!allowed) throw new Error(`Unsupported durable event op: ${event.op}`);
+  if (!allowed) throw new UnsupportedEvent(`Unsupported durable event op: ${event.op}`);
   for (const field of Object.keys(event.data)) {
     if (!allowed.includes(field) && field !== 'intent_id') {
-      throw new Error(`Unsupported durable event field: ${op}.${field}`);
+      throw new UnsupportedEvent(`Unsupported durable event field: ${op}.${field}`);
     }
   }
   if (op === 'space.update') {
@@ -102,7 +114,7 @@ export function validateDurableEvent(event: LogEvent): void {
       throw new Error('Invalid space update fields');
     }
     for (const field of Object.keys(event.data.fields)) {
-      if (!ALLOWED_SPACE_FIELDS.has(field)) throw new Error(`Unsupported space update field: ${field}`);
+      if (!ALLOWED_SPACE_FIELDS.has(field)) throw new UnsupportedEvent(`Unsupported space update field: ${field}`);
     }
   }
 }
@@ -124,15 +136,9 @@ export function appendEvent(logRoot: string, op: string, data: Record<string, an
   const rootExisted = fs.existsSync(logRoot);
   const target = resolveActiveSegment(logRoot);
   const fileExisted = fs.existsSync(target);
+  // A sync can leave a file without its final newline; joining two events there would damage both.
+  if (fileExisted) recoverLogTail(target);
   const before = fileExisted ? fs.statSync(target) : null;
-  if (before?.size) {
-    const input = fs.openSync(target, 'r');
-    try {
-      const last = Buffer.alloc(1);
-      fs.readSync(input, last, 0, 1, before.size - 1);
-      if (last[0] !== 10) throw new Error('Incomplete event log tail; recover before writing');
-    } finally { fs.closeSync(input); }
-  }
   const fd = fs.openSync(target, 'a');
   try {
     writeAll(fd, line);
@@ -154,98 +160,140 @@ export function appendEvent(logRoot: string, op: string, data: Record<string, an
   };
 }
 
-/** Repair append boundaries before opening storage, preserving damaged bytes. */
-export function recoverLogTails(logRoot: string): void {
+/** Make every segment safe to append to before opening storage, preserving damaged bytes. */
+export function prepareSegments(logRoot: string): void {
   for (const file of listLogFiles(logRoot)) {
     if (path.basename(file) === SNAPSHOT_FILENAME) continue;
-    const fd = fs.openSync(file, 'r+');
-    try {
-      const size = fs.fstatSync(fd).size;
-      if (!size) continue;
-      const block = Buffer.allocUnsafe(64 * 1024);
-      let end = size;
-      let boundary = 0;
-      while (end > 0) {
-        const start = Math.max(0, end - block.length);
-        const count = fs.readSync(fd, block, 0, end - start, start);
-        const newline = block.subarray(0, count).lastIndexOf(10);
-        if (newline >= 0) { boundary = start + newline + 1; break; }
-        end = start;
-      }
-      if (boundary === size) continue;
-      // Preserve the entire tail on disk before either fixing its delimiter or
-      // truncating it. Stream the copy; a malformed legacy record may be huge.
-      const quarantine = `${file}.torn-${crypto.randomUUID()}`;
-      const output = fs.openSync(quarantine, 'wx', 0o600);
-      try {
-        for (let position = boundary; position < size;) {
-          const count = fs.readSync(fd, block, 0, Math.min(block.length, size - position), position);
-          if (!count) throw new Error('Event log changed during tail recovery');
-          writeAll(output, block.subarray(0, count));
-          position += count;
-        }
-        fs.fsyncSync(output);
-      } finally { fs.closeSync(output); }
-      syncDirectory(path.dirname(file));
-      // Preserve valid unterminated JSON as a real event. Invalid JSON was
-      // never acknowledged; retain its quarantined bytes for recovery.
-      let valid = false;
-      if (size - boundary > 25 * 1024 * 1024) {
-        throw new Error('Oversized incomplete event retained for manual recovery; storage not opened');
-      }
-      if (size - boundary <= 25 * 1024 * 1024) {
-        try { JSON.parse(fs.readFileSync(quarantine, 'utf8')); valid = true; }
-        catch (error) { if (!(error instanceof SyntaxError)) throw error; }
-      }
-      if (valid) fs.writeSync(fd, '\n', size, 'utf8');
-      else fs.ftruncateSync(fd, boundary);
-      fs.fsyncSync(fd);
-      console.warn('[eventlog] Recovered incomplete append boundary', { bytes: size - boundary, retainedEvent: valid });
-    } finally { fs.closeSync(fd); }
+    restoreLineEndings(file);
+    recoverLogTail(file);
   }
 }
 
 /**
- * Replay every event under `logRoot` into `db`. Files are loaded in
- * chronological order (snapshot first, then segments by date) so the
- * resulting state matches what the live writers produced.
- *
- * Segments are streamed in their historical file order. Snapshot coverage
- * skips already-folded prefixes even if a crash left the source files behind.
+ * Git for Windows can convert line endings on checkout. Committed like that,
+ * every entry would look changed to other computers and be merged twice.
  */
-export function replayLog(logRoot: string, db: Database.Database, appliedOffsets?: ReadonlyMap<string, number>): { complete: boolean } {
-  const files = listLogFiles(logRoot);
-  if (files.length === 0) return { complete: true };
+function restoreLineEndings(file: string): void {
+  let isConverted = false;
+  for (const { text, from, to, terminated } of readLines(file)) {
+    isConverted = terminated && to - from === Buffer.byteLength(text) + 2;
+    break;
+  }
+  if (!isConverted) return;
+  const input = fs.readFileSync(file);
+  const returns: ByteRange[] = [];
+  for (let at = input.indexOf('\r\n'); at !== -1; at = input.indexOf('\r\n', at + 2)) returns.push({ from: at, to: at + 1 });
+  removeRanges(file, returns);
+}
 
-  // Foreign keys are enforced on the live database, but replay is a different
-  // situation: the log is a chronological record, and a snapshot written by an
-  // older schema can legitimately contain child rows whose parent has since
-  // been deleted. Enforcing constraints mid-replay turns that recoverable junk
-  // into a fatal startup failure that empties the user's entire space list.
-  //
-  // So rebuild with enforcement off, then drop the unreachable rows to restore
-  // the invariant the constraints describe. The pragma is a no-op inside a
+function recoverLogTail(file: string): void {
+  const fd = fs.openSync(file, 'r+');
+  try {
+    const size = fs.fstatSync(fd).size;
+    if (!size) return;
+    const block = Buffer.allocUnsafe(64 * 1024);
+    fs.readSync(fd, block, 0, 1, size - 1);
+    if (block[0] === 10) return;
+    let end = size;
+    let boundary = 0;
+    while (end > 0) {
+      const start = Math.max(0, end - block.length);
+      const count = fs.readSync(fd, block, 0, end - start, start);
+      const newline = block.subarray(0, count).lastIndexOf(10);
+      if (newline >= 0) { boundary = start + newline + 1; break; }
+      end = start;
+    }
+    // Preserve the entire tail on disk before either fixing its delimiter or
+    // truncating it. Stream the copy; a malformed legacy record may be huge.
+    const quarantine = `${file}.torn-${crypto.randomUUID()}`;
+    const output = fs.openSync(quarantine, 'wx', 0o600);
+    try {
+      for (let position = boundary; position < size;) {
+        const count = fs.readSync(fd, block, 0, Math.min(block.length, size - position), position);
+        if (!count) throw new Error('Event log changed during tail recovery');
+        writeAll(output, block.subarray(0, count));
+        position += count;
+      }
+      fs.fsyncSync(output);
+    } finally { fs.closeSync(output); }
+    syncDirectory(path.dirname(file));
+    // Preserve valid unterminated JSON as a real event. Anything else was never
+    // acknowledged; its quarantined bytes are kept for recovery.
+    let valid = true;
+    try { JSON.parse(fs.readFileSync(quarantine, 'utf8')); } catch { valid = false; }
+    if (valid) fs.writeSync(fd, '\n', size, 'utf8');
+    else fs.ftruncateSync(fd, boundary);
+    fs.fsyncSync(fd);
+    console.warn('[eventlog] Recovered incomplete append boundary', { bytes: size - boundary, retainedEvent: valid });
+  } finally { fs.closeSync(fd); }
+}
+
+/** What a replay could not use. Everything else was applied. */
+export interface ReplayResult {
+  /** Lines that could not be read, by file. */
+  damaged: Map<string, LogLine[]>;
+  /** Entries are gone for good. Leftover Git conflict markers alone cost nothing. */
+  lost: boolean;
+  /** The snapshot has to be written anew: it is damaged, or two of them were merged. */
+  snapshotBroken: boolean;
+  /** Parts of the snapshot that aren't here. They may still arrive, so nothing may be built on their absence. */
+  missing: string[];
+  /** Some entries were written by a newer version of whim. They stay in the log for it. */
+  newerVersion: boolean;
+  /** The last line has no line ending yet, so more may follow. */
+  unterminated: boolean;
+}
+
+export function emptyReplayResult(): ReplayResult {
+  return { damaged: new Map(), lost: false, snapshotBroken: false, missing: [], newerVersion: false, unterminated: false };
+}
+
+const CONFLICT_MARKER = /^(?:<{7}|\|{7}|={7}|>{7})(?: |$)/;
+
+function markDamaged(result: ReplayResult, file: string, line: LogLine, error: unknown): void {
+  const lines = result.damaged.get(file) ?? [];
+  if (!lines.length) console.warn(`[eventlog] Skipping unreadable entries in ${file}, first at byte ${line.from}:`, error);
+  lines.push({ ...line, text: '' });
+  result.damaged.set(file, lines);
+  if (!CONFLICT_MARKER.test(line.text)) result.lost = true;
+}
+
+/**
+ * Replay every event under `logRoot` into `db`: the snapshot first, then the
+ * segments by date, so the result matches what the live writers produced.
+ *
+ * Nothing in the log's content makes this fail. A merge, a checkout with other
+ * line endings or a damaged disk must cost the entries they touched, not the
+ * whole workspace. `appliedOffsets` skips what this database already holds.
+ */
+export function replayLog(logRoot: string, db: Database.Database, appliedOffsets?: ReadonlyMap<string, number>): ReplayResult {
+  const result = emptyReplayResult();
+  const files = listLogFiles(logRoot);
+  if (files.length === 0) return result;
+
+  // Foreign keys are enforced on the live database, but the log is a
+  // chronological record: a snapshot written by an older schema can contain
+  // child rows whose parent has since been deleted. So rebuild with enforcement
+  // off, then drop the unreachable rows. The pragma is a no-op inside a
   // transaction, hence the toggle out here.
   const fkEnforced = db.pragma('foreign_keys', { simple: true }) === 1;
   if (fkEnforced) db.pragma('foreign_keys = OFF');
 
   try {
-    const replay = db.transaction(() => {
-      const manifest = readSnapshotManifest(logRoot);
-      const covered = new Map(manifest.covered.map(entry => [entry.path, entry]));
-      let complete = true;
+    db.transaction(() => {
+      let covered = readSnapshotManifest(logRoot).covered;
       for (const file of files) {
-        const relative = path.relative(logRoot, file).split(path.sep).join('/');
-        const coveredStart = coveredOffset(file, covered.get(relative));
-        const start = Math.max(coveredStart, appliedOffsets?.get(file) ?? 0);
-        if (start === fs.statSync(file).size) continue;
-        if (!replayOneFile(file, db, { start })) complete = false;
+        const applied = appliedOffsets?.get(file);
+        if (path.basename(file) === SNAPSHOT_FILENAME) {
+          if (applied === undefined) covered = replaySnapshot(file, db, result);
+          continue;
+        }
+        const offset = coveredOffset(logRoot, file, covered);
+        replaySegment(file, db, result, applied === undefined ? offset : Math.max(offset ?? 0, applied));
       }
       purgeOrphanedRows(db);
-      return { complete };
-    });
-
-    return replay();
+    })();
+    return result;
   } finally {
     if (fkEnforced) db.pragma('foreign_keys = ON');
   }
@@ -266,10 +314,6 @@ function purgeOrphanedRows(db: Database.Database): void {
   ];
 
   for (const { table, column, parent } of relations) {
-    // Replay also runs against partial schemas (tests, older databases), so
-    // only touch pairs that are actually present.
-    if (!tableExists(db, table) || !tableExists(db, parent)) continue;
-
     const result = db
       .prepare(
         `DELETE FROM ${table}
@@ -285,142 +329,164 @@ function purgeOrphanedRows(db: Database.Database): void {
   }
 }
 
-function tableExists(db: Database.Database, table: string): boolean {
-  return (
-    db
-      .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`)
-      .get(table) !== undefined
-  );
+/**
+ * Replay one file for compaction, which deletes what it has folded. It
+ * therefore stops at anything that a normal replay would skip.
+ */
+export function replayFileStrictly(file: string, db: Database.Database, start: number | null = 0): void {
+  const result = emptyReplayResult();
+  if (path.basename(file) === SNAPSHOT_FILENAME) replaySnapshot(file, db, result);
+  else replaySegment(file, db, result, start);
+  if (result.damaged.size || result.snapshotBroken || result.missing.length || result.newerVersion || result.unterminated) {
+    throw new Error(`Not everything in ${file} could be read`);
+  }
 }
 
 /**
- * Replay the events of a single segment file. The caller owns the
- * transaction (so compaction can replay snapshot + cold segments
- * atomically without double-applying). Tolerates a corrupt final line
- * for crash recovery; mid-file corruption throws so the caller can
- * decide how to handle it.
+ * Replay a segment from `start`, the end of what the snapshot already holds.
+ * Null means the two disagree, so only what is news gets applied.
  */
-export function replayFile(
-  filePath: string,
-  db: Database.Database,
-  options: { start?: number; strict?: boolean } = {},
-): void {
-  replayOneFile(filePath, db, options);
-}
-
-function replayOneFile(filePath: string, db: Database.Database, options: { start?: number; strict?: boolean; snapshotRowsOnly?: boolean } = {}): boolean {
-  // Tolerating a torn last line only makes sense for the append-only segments,
-  // where a crash mid-append is expected. The snapshot is written to a temp
-  // file and renamed into place, so it is either wholly there or not there at
-  // all — a malformed one is real corruption. It is also a single very long
-  // line, so "skip the bad last line" would throw away every space the user
-  // has and start them at empty, which is the worst possible response.
-  const isAtomicFile = path.basename(filePath) === SNAPSHOT_FILENAME;
-  let snapshotStarted = false;
-  let snapshotEnded = false;
-  let rows = 0;
-  const hash = crypto.createHash('sha256');
-  let tornLine: number | undefined;
-  let incomplete = false;
-  for (const input of readLines(filePath, options.start)) {
-    if (!input.terminated) incomplete = true;
-    const line = input.text.trim();
-    if (!line) continue;
-    if (tornLine !== undefined) throw new Error(`Corrupt event log at ${filePath}:${tornLine}`);
-
-    // Parsing and applying fail for very different reasons, and conflating
-    // them was hiding real bugs: a SQL error from `applyEvent` was reported as
-    // a "corrupt final line" and silently dropped, which quietly discarded a
-    // whole snapshot — and with it every space the user had.
-    let event: LogEvent;
+function replaySegment(file: string, db: Database.Database, result: ReplayResult, start: number | null): void {
+  for (const line of readLines(file, start ?? 0)) {
+    if (!line.terminated) result.unterminated = true;
+    if (!line.text.trim()) continue;
     try {
-      event = JSON.parse(line);
-    } catch (err) {
-      if (!isAtomicFile && !options.strict) {
-        tornLine = input.number;
-        continue;
-      }
-      throw new Error(`Corrupt event log at ${filePath}:${input.number}: ${(err as Error).message}`);
-    }
-
-    try {
-      if (!event || typeof event.op !== 'string' || !event.data || typeof event.data !== 'object' || Array.isArray(event.data)) {
-        throw new Error('Invalid durable event');
-      }
-      if (options.strict && !input.terminated) throw new Error('Incomplete final line');
-      if (options.snapshotRowsOnly && event.op !== 'snapshot') throw new Error('Unexpected snapshot chunk record');
-      if (snapshotEnded) throw new Error('Data after snapshot end');
-      if (event.op === 'snapshot.begin') {
-        if (!isAtomicFile || snapshotStarted || rows > 0) throw new Error('Unexpected snapshot manifest');
-        parseManifest(event.data);
-        snapshotStarted = true;
-        hash.update(input.text + '\n');
-        continue;
-      }
-      if (event.op === 'snapshot.end') {
-        if (!snapshotStarted || event.data.rows !== rows || event.data.sha256 !== hash.digest('hex')) {
-          throw new Error('Incomplete or corrupt snapshot');
-        }
-        snapshotEnded = true;
-        continue;
-      }
-      if (event.op === 'snapshot.chunk') {
-        if (!isAtomicFile || !snapshotStarted) throw new Error('Unexpected snapshot chunk reference');
-        const chunk = resolveSnapshotChunk(path.dirname(filePath), event.data);
-        replayOneFile(chunk, db, { strict: true, snapshotRowsOnly: true });
-        hash.update(input.text + '\n');
-        rows++;
-        continue;
-      }
-      if (snapshotStarted) {
-        if (event.op !== 'snapshot') throw new Error('Unexpected snapshot row');
-        hash.update(input.text + '\n');
-      }
-      applyEvent(db, event);
-      rows++;
-    } catch (err) {
-      // The line was well-formed, so this is our bug, not a damaged file.
-      // Never swallow it: replay is how the database is rebuilt.
-      throw new Error(
-        `Failed to apply event at ${filePath}:${input.number} (op=${event?.op}): ${(err as Error).message}`
-      );
+      applyReadable(db, parseEvent(line.text), result, start === null);
+    } catch (error) {
+      if (!isBadData(error)) throw error;
+      markDamaged(result, file, line, error);
     }
   }
-  if (snapshotStarted && !snapshotEnded) throw new Error(`Incomplete snapshot: ${filePath}`);
-  if (tornLine !== undefined) console.warn(`[eventlog] Ignoring corrupt final line ${tornLine} of ${filePath}`);
-  return tornLine === undefined && !incomplete;
 }
 
-function applyEvent(db: Database.Database, event: LogEvent): void {
-  validateDurableEvent(event);
+/**
+ * Apply a snapshot and return the segments it stands for.
+ *
+ * Its rows are applied even when the checksum is wrong: the segments it
+ * replaced are gone, so refusing it would leave the user with nothing.
+ */
+export function replaySnapshot(file: string, db: Database.Database, result: ReplayResult): CoveredSegment[] {
+  const covered = new Map<string, CoveredSegment>();
+  const hash = crypto.createHash('sha256');
+  let begins = 0;
+  let ends = 0;
+  let records = 0;
+  let expected = 0;
+  let intact = true;
+
+  for (const line of readLines(file)) {
+    if (!line.text.trim()) continue;
+    try {
+      const event = parseEvent(line.text);
+      if (ends) intact = false;
+      if (event.op === 'snapshot.end') {
+        ends++;
+        expected += Number(event.data.rows) || 0;
+        if (intact && event.data.sha256 !== hash.copy().digest('hex')) {
+          intact = false;
+          result.lost = true;
+        }
+        continue;
+      }
+      hash.update(line.text + '\n');
+      if (event.op === 'snapshot.begin') {
+        if (begins++ || records) intact = false;
+        if (event.data.version > 1) result.newerVersion = true;
+        for (const entry of parseManifest({ version: 1, covered: event.data.covered, garbage: [] }).covered) covered.set(entry.path, entry);
+      } else {
+        records++;
+        if (event.op === 'snapshot.chunk') replayChunk(path.dirname(file), db, result, event.data);
+        else applyReadable(db, event, result, true);
+      }
+    } catch (error) {
+      if (!isBadData(error)) throw error;
+      markDamaged(result, file, line, error);
+      intact = false;
+    }
+  }
+  // A snapshot from before manifests is one event with neither a start nor an end.
+  if (!intact || begins !== ends || !records && !begins) result.snapshotBroken = true;
+  if (!ends && (begins || !records) || begins === 1 && ends === 1 && expected > records) result.lost = true;
+  return [...covered.values()];
+}
+
+function replayChunk(logRoot: string, db: Database.Database, result: ReplayResult, reference: Record<string, any>): void {
+  const file = path.join(logRoot, parseSnapshotChunk(reference).path);
+  if (!fs.existsSync(file)) {
+    result.missing.push(file);
+    return;
+  }
+  try {
+    resolveSnapshotChunk(logRoot, reference);
+  } catch (error) {
+    if (error instanceof MaintenanceInterrupted) throw error;
+    // Still read whatever is left of it.
+    result.snapshotBroken = result.lost = true;
+    if (!result.damaged.has(file)) result.damaged.set(file, []);
+  }
+  replaySegment(file, db, result, null);
+}
+
+/** Whether an event could not be applied because of what it says, not because the database is failing. */
+function isBadData(error: unknown): boolean {
+  if (error instanceof MaintenanceInterrupted) return false;
+  return !(error instanceof Database.SqliteError) || /^SQLITE_(CONSTRAINT|MISMATCH|TOOBIG)/.test(error.code);
+}
+
+function applyReadable(db: Database.Database, event: LogEvent, result: ReplayResult, merge: boolean): void {
+  let problem: unknown;
+  try {
+    validateDurableEvent(event);
+  } catch (error) {
+    if (error instanceof UnsupportedEvent) result.newerVersion = true;
+    // An old snapshot is a single line, so one bad row in it must not cost all the others.
+    else if (event.op === 'snapshot') problem = error;
+    else throw error;
+  }
+  applyEvent(db, event, merge);
+  if (problem) throw problem;
+}
+
+/** The table and row an event is about, for events about one row that carries its own version. */
+const VERSIONED_ROWS: Record<string, string> = {
+  space: 'spaces', canvas_agent: 'canvas_agents', agent_session: 'agent_sessions', subagent: 'subagent_records',
+};
+
+/**
+ * Whether an event says something the database doesn't already know.
+ *
+ * Only used where the same history can turn up twice: a segment that another
+ * machine added to before this one folded it away, or two snapshots merged into
+ * one. There the newest version of a row wins.
+ */
+function isNews(db: Database.Database, op: string, data: Record<string, any>, ts: string): boolean {
+  const table = VERSIONED_ROWS[op.split('.')[0]];
+  if (table) {
+    const current = prepare(db, `SELECT updated_at FROM ${table} WHERE id = ?`).get(data.id) as { updated_at: string } | undefined;
+    if (!current) return op.endsWith('.create') || op.endsWith('.created');
+    return String(data.updated_at ?? data.fields?.updated_at ?? ts) > current.updated_at;
+  }
+  if (op === 'intent_event.log') return !prepare(db, 'SELECT 1 FROM space_events WHERE id = ?').get(data.id);
+  if (op.startsWith('subagent_tool.') && data.tool_call_id != null) {
+    const current = prepare(db, 'SELECT completed_at FROM subagent_tool_calls WHERE subagent_id = ? AND tool_call_id = ?')
+      .get(data.subagent_id, data.tool_call_id) as { completed_at: number | null } | undefined;
+    return op === 'subagent_tool.created' ? !current : current?.completed_at === null;
+  }
+  return op !== 'agent_chat.cleared';
+}
+
+/**
+ * Apply one event. Updates to a row that no longer exists do nothing: one
+ * machine can delete what another was still working on, and both histories end
+ * up in the merged log.
+ */
+function applyEvent(db: Database.Database, event: LogEvent, merge: boolean): void {
   // Backward compatibility: map old 'intent.*' ops to 'space.*'
   const op = event.op.replace(/^intent\./, 'space.');
   // Also normalize old field names in data
   const d = event.data;
   if (d.intent_id !== undefined && d.space_id === undefined) d.space_id = d.intent_id;
-
-  const updateTable: Record<string, string> = {
-    'space.update': 'spaces', 'space.assign_folder': 'spaces',
-    'canvas_agent.updated': 'canvas_agents',
-    'agent_session.updated': 'agent_sessions', 'agent_session.cca_result': 'agent_sessions', 'agent_session.yolo': 'agent_sessions',
-    'subagent.updated': 'subagent_records',
-  };
-  const table = updateTable[op];
-  // Legacy updateSpace always logged its timestamped fields, even when the
-  // UPDATE matched no row. Still execute the SQL below to validate its bindings.
-  const legacySpaceUpdate = op === 'space.update' && typeof d.id === 'string' && d.id.length > 0 &&
-    typeof d.fields.updated_at === 'string' && Number.isFinite(Date.parse(d.fields.updated_at));
-  if (table && !legacySpaceUpdate && !prepare(db, `SELECT 1 FROM ${table} WHERE id = ?`).get(d.id)) {
-    // Older quick/comment sessions emitted this update without owning a canvas
-    // row. Accept only that identifiable historical no-op, not arbitrary misses.
-    if (op === 'canvas_agent.updated' && tableExists(db, 'agent_sessions') &&
-        prepare(db, 'SELECT 1 FROM agent_sessions WHERE id = ?').get(d.id)) return;
-    throw new Error(`Unapplied durable update: ${op} target does not exist`);
-  }
-  if (op === 'subagent_tool.updated' &&
-      !prepare(db, 'SELECT 1 FROM subagent_tool_calls WHERE subagent_id = ? AND tool_call_id = ?').get(d.subagent_id, d.tool_call_id)) {
-    throw new Error('Unapplied durable update: subagent tool target does not exist');
-  }
+  if (merge && op !== 'snapshot' && !isNews(db, op, d, event.ts)) return;
 
   switch (op) {
     case 'space.create': {
@@ -433,7 +499,7 @@ function applyEvent(db: Database.Database, event: LogEvent): void {
       ).run(
         d.id, d.description, body, d.raw_text ?? null, d.client ?? null,
         d.due_at ?? null, d.due_at_utc ?? null, d.recurrence ?? null,
-        d.completed_at ?? null, d.folder ?? null, d.source_skill_id ?? null, d.attachments ?? '[]',
+        d.completed_at ?? null, isSpaceFolderName(d.folder) ? d.folder : null, d.source_skill_id ?? null, d.attachments ?? '[]',
         d.status ?? 'captured',
         d.created_at, d.updated_at,
       );
@@ -447,9 +513,7 @@ function applyEvent(db: Database.Database, event: LogEvent): void {
       const values: any[] = [];
 
       for (const [key, val] of Object.entries(fields)) {
-        if (!ALLOWED_SPACE_FIELDS.has(key)) {
-          throw new Error(`Unsupported space update field: ${key}`);
-        }
+        if (!ALLOWED_SPACE_FIELDS.has(key) || (key === 'folder' && !isSpaceFolderName(val))) continue;
         sets.push(`${key} = ?`);
         values.push(val ?? null);
       }
@@ -463,6 +527,7 @@ function applyEvent(db: Database.Database, event: LogEvent): void {
 
     case 'space.assign_folder': {
       const d = event.data;
+      if (!isSpaceFolderName(d.folder)) throw new Error('Invalid space folder');
       prepare(db, 'UPDATE spaces SET folder = ?, updated_at = ? WHERE id = ?')
         .run(d.folder, d.updated_at ?? event.ts, d.id);
       break;
@@ -577,17 +642,17 @@ function applyEvent(db: Database.Database, event: LogEvent): void {
         'SELECT event_id, type, timestamp, payload FROM agent_chat_events WHERE agent_id = ? AND seq = ?',
       ).get(d.agent_id, d.seq) as { event_id: string | null; type: string; timestamp: string; payload: string } | undefined;
       const row = { event_id: d.event_id ?? null, type: d.type, timestamp: d.timestamp ?? event.ts, payload: d.payload ?? '{}' };
-      if (existing) {
-        if (existing.event_id !== row.event_id || existing.type !== row.type ||
-            existing.timestamp !== row.timestamp || existing.payload !== row.payload) {
-          throw new Error('Conflicting agent chat sequence');
-        }
-      } else {
-        prepare(db,
-          `INSERT INTO agent_chat_events (agent_id, seq, event_id, type, timestamp, payload)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-        ).run(d.agent_id, d.seq, row.event_id, row.type, row.timestamp, row.payload);
-      }
+      if (existing && existing.event_id === row.event_id && existing.type === row.type &&
+          existing.timestamp === row.timestamp && existing.payload === row.payload) break;
+      if (existing && row.event_id !== null &&
+          prepare(db, 'SELECT 1 FROM agent_chat_events WHERE agent_id = ? AND event_id = ?').get(d.agent_id, row.event_id)) break;
+      // The same chat continued on two machines: keep both parts, one after the other.
+      const seq = !existing ? d.seq : (prepare(db, 'SELECT MAX(seq) AS last FROM agent_chat_events WHERE agent_id = ?')
+        .get(d.agent_id) as { last: number }).last + 1;
+      prepare(db,
+        `INSERT INTO agent_chat_events (agent_id, seq, event_id, type, timestamp, payload)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(d.agent_id, seq, row.event_id, row.type, row.timestamp, row.payload);
       break;
     }
 
@@ -671,20 +736,25 @@ function applyEvent(db: Database.Database, event: LogEvent): void {
     }
 
     case 'snapshot': {
+      let problem: unknown;
       for (const [key, rows] of Object.entries(event.data)) {
         const table = (key === 'intents' ? 'spaces' : key === 'intent_events' ? 'space_events' : key) as SnapshotTable;
+        if (!SNAPSHOT_OPERATIONS[table] || !Array.isArray(rows)) continue;
         for (const row of rows) {
           const data = { ...row };
           if (['canvas_agents', 'agent_sessions', 'subagent_records'].includes(table)) {
             data.status ??= 'completed';
           }
-          applyEvent(db, { ts: event.ts, op: SNAPSHOT_OPERATIONS[table], data });
+          try {
+            applyEvent(db, { ts: event.ts, op: SNAPSHOT_OPERATIONS[table], data }, merge);
+          } catch (error) {
+            if (!isBadData(error)) throw error;
+            problem ??= error;
+          }
         }
       }
+      if (problem) throw problem;
       break;
     }
-
-    default:
-      throw new Error(`Unsupported durable event op: ${event.op}`);
   }
 }

@@ -8,19 +8,12 @@ vi.mock('electron', () => ({
   app: { getPath: () => '/mock/electron-path' },
 }));
 
-// Mock workspace — readCanvas is called by syncCanvasContent during rebuild
-vi.mock('./workspace', () => ({
-  readCanvas: vi.fn(() => ''),
-  slugify: vi.fn((text: string, spaceId: string) => {
-    const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'space';
-    return `${slug}-${spaceId.replace(/-/g, '').slice(0, 4)}`;
-  }),
-}));
-
 // Do NOT mock eventlog or database — the whole point is testing them together
 
+import { removeFolder } from './fixtures/real-workers.mjs';
 import {
   initDatabase,
+  closeDatabase,
   getDatabase,
   createSpace,
   getSpace,
@@ -44,8 +37,9 @@ let eventLogPath: string;
 
 function setup() {
   testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'space-integration-'));
-  dbPath = path.join(testDir, 'test.db');
-  eventLogPath = path.join(testDir, 'events');
+  dbPath = path.join(testDir, '.whim', 'spaces.db');
+  eventLogPath = path.join(testDir, '.whim', 'events');
+  fs.mkdirSync(path.dirname(dbPath));
   initDatabase(dbPath, eventLogPath);
 }
 
@@ -96,9 +90,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  try {
-    fs.rmSync(testDir, { recursive: true, force: true });
-  } catch { /* ignore cleanup errors */ }
+  closeDatabase();
+  removeFolder(testDir);
 });
 
 describe('Event log ↔ Database integration', () => {
