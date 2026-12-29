@@ -498,10 +498,6 @@ export interface IpcCommands {
   'sandbox:save-default': { args: [policy: SandboxPolicy]; result: { ok: true; policy: SandboxPolicy } | { error: string } };
   'sandbox:open-config-preview': { args: [policy: SandboxPolicy]; result: { ok: true; path: string } | { error: string } };
 
-  // ── Sessions ─────────────────────────────────────────────
-  'session:launch': { args: [spaceId: string]; result: { success: boolean; error?: string } };
-  'session:active-spaces': { args: []; result: string[] };
-
   // ── Workspace / Shell ────────────────────────────────────
   'workspace:select': { args: []; result: { selected: boolean; path: string | null } };
   'workspace:clear': { args: []; result: { ok: true } };

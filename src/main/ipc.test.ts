@@ -134,11 +134,6 @@ vi.mock('./ai', () => ({
   listAvailableModels: vi.fn(async () => ['gpt-4', 'gpt-3.5']),
 }));
 
-vi.mock('./session', () => ({
-  launchSession: vi.fn(async () => ({ success: true })),
-  getActiveSessionIntentIds: vi.fn(() => []),
-}));
-
 vi.mock('./voice', () => ({
   transcribeAudio: vi.fn(async () => 'transcribed text'),
 }));
@@ -276,7 +271,6 @@ import { initSpaceCanvas, materializeSpaceCanvas, readCanvas, writeCanvas, sched
 import { getConfigValue, setConfigValue, storeConfig } from './config';
 import { listDiscoveredMcpServers } from './mcp';
 import { validateMcpServers, validateCliTools } from './validators';
-import { launchSession } from './session';
 import { notifyAllWindows } from './notify';
 
 const fakeEvent = { sender: { id: 1 } } as any;
@@ -1140,14 +1134,6 @@ describe('IPC handlers', () => {
     });
   });
 
-  describe('session:launch', () => {
-    it('delegates to launchSession', async () => {
-      const result = await invoke('session:launch', 'space-1');
-      expect(launchSession).toHaveBeenCalledWith('space-1', '/mock/workspace');
-      expect(result).toEqual({ success: true });
-    });
-  });
-
   describe('skill:create-from-prompt', () => {
     it('returns error when no workspace', async () => {
       vi.mocked(getConfigValue).mockReturnValueOnce(null as any);
@@ -1199,7 +1185,6 @@ describe('IPC handlers', () => {
         'mcp:list-discovered', 'mcp:list-custom', 'mcp:save-custom',
         'personas:list', 'personas:save',
         'agent:launch', 'agent:quick-launch', 'agent:list-all',
-        'session:launch',
         'skill:create-from-prompt',
       ];
       for (const ch of expected) {

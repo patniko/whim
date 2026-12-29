@@ -1,8 +1,7 @@
 import { registerIpcHandler } from './registry';
 import { BrowserWindow, shell } from 'electron';
 import * as fs from 'fs';
-import { isInitialized, closeDatabase, getStorageReadiness } from '../storage';
-import { launchSession, getActiveSessionIntentIds } from '../session';
+import { closeDatabase, getStorageReadiness } from '../storage';
 import { transcribeAudio } from '../voice';
 import {
   getConfigValue, setConfigValue, getConfig,
@@ -304,23 +303,6 @@ export function registerWorkspaceHandlers(): void {
   registerIpcHandler('shell:openExternal', async (_event, url: string) => {
     await shell.openExternal(url);
     return { ok: true };
-  });
-
-  // Session launch
-  registerIpcHandler('session:launch', async (_event, spaceId: string) => {
-    const workspace = getConfigValue('workspace');
-    if (!workspace || !fs.existsSync(workspace)) {
-      return { success: false, error: 'no_workspace' };
-    }
-    if (!isInitialized()) {
-      return { success: false, error: 'no_workspace' };
-    }
-    return (await launchSession(spaceId, workspace));
-  });
-
-  // Query which intents have active running terminal processes
-  registerIpcHandler('session:active-spaces', () => {
-    return getActiveSessionIntentIds();
   });
 
   registerIpcHandler('voice:transcribe', async (_event, audioData: number[]) => {

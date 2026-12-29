@@ -128,9 +128,6 @@ export const WEB_ACCESS: Record<IpcCommandChannel, WebAccess> = {
   'sandbox:save-default': 'deny',
   'sandbox:open-config-preview': 'desktop-only',
 
-  'session:launch': 'deny',
-  'session:active-spaces': 'allow',
-
   // Switching workspace changes what the desktop user is looking at. The
   // gateway reads a single global active workspace, so this cannot be made
   // per-connection until the gateway is workspace-aware.

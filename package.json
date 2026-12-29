@@ -86,7 +86,9 @@
       "entitlementsInherit": "scripts/entitlements.plist",
       "extendInfo": {
         "LSUIElement": true,
-        "NSMicrophoneUsageDescription": "whim needs microphone access for voice input."
+        "NSAppleEventsUsageDescription": "whim opens Copilot CLI sessions in Terminal.",
+        "NSMicrophoneUsageDescription": "whim needs microphone access for voice input.",
+        "NSUserNotificationAlertStyle": "alert"
       },
       "minimumSystemVersion": "13.0",
       "signIgnore": [

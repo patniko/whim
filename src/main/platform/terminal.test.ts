@@ -2,15 +2,15 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // ── Hoisted mocks ───────────────────────────────────────
 
-const { mockExecSync, mockExecFileSync, mockSpawn } = vi.hoisted(() => ({
+const { mockExecSync, mockExecFile, mockSpawn } = vi.hoisted(() => ({
   mockExecSync: vi.fn(),
-  mockExecFileSync: vi.fn(),
+  mockExecFile: vi.fn(),
   mockSpawn: vi.fn(),
 }));
 
 vi.mock('child_process', () => ({
   execSync: mockExecSync,
-  execFileSync: mockExecFileSync,
+  execFile: mockExecFile,
   spawn: mockSpawn,
 }));
 
@@ -82,11 +82,20 @@ describe('powershellEscape', () => {
   });
 });
 
+/** Let the launcher program finish, or fail with what it wrote to stderr. */
+function programEnds(stderr?: string) {
+  mockExecFile.mockImplementation((_file, _args, _options, done: (error: Error | null) => void) => {
+    done(stderr === undefined ? null : new Error(`Command failed: ${stderr}`));
+  });
+}
+
 describe('launchInTerminal', () => {
   let platformSpy: ReturnType<typeof stubPlatform>;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    programEnds();
   });
 
   afterEach(() => {
@@ -101,40 +110,25 @@ describe('launchInTerminal', () => {
     });
 
     it('runs the command in Terminal with every argument quoted for the shell', async () => {
-      mockExecFileSync.mockReturnValue(Buffer.from(''));
-
-      const result = await launchInTerminal({
+      await launchInTerminal({
         command: '/Applications/Whim Beta.app/copilot',
         args: ['--ahp', 'ws://127.0.0.1:1/?tkn=abc'],
         cwd: "/Users/o'neil/project",
+        signalPath: '/path/to/signal',
       });
 
-      expect(mockExecFileSync).toHaveBeenCalledTimes(1);
-      const [file, args] = mockExecFileSync.mock.calls[0] as [string, string[]];
+      const [file, args] = mockExecFile.mock.calls[0] as [string, string[]];
       expect(file).toBe('osascript');
       expect(args[0]).toBe('-e');
       expect(args[1]).toContain('tell application "Terminal"');
-      expect(args[1]).toContain(`do script "cd '/Users/o'\\\\''neil/project' && '/Applications/Whim Beta.app/copilot' '--ahp' 'ws://127.0.0.1:1/?tkn=abc'"`);
-      expect(result.pid).toBe(0);
+      expect(args[1]).toContain(`do script "cd '/Users/o'\\\\''neil/project' && '/Applications/Whim Beta.app/copilot' '--ahp' 'ws://127.0.0.1:1/?tkn=abc' ; touch '/path/to/signal'"`);
     });
 
-    it('includes exit signal when signalPath is provided', async () => {
-      mockExecFileSync.mockReturnValue(Buffer.from(''));
-
-      await launchInTerminal({ ...baseOptions, signalPath: '/path/to/signal' });
-
-      const script = (mockExecFileSync.mock.calls[0][1] as string[])[1];
-      expect(script).toContain("; touch '/path/to/signal'");
-    });
-
-    it('returns empty result on failure', async () => {
-      mockExecFileSync.mockImplementation(() => {
-        throw new Error('osascript failed');
-      });
-
-      const result = await launchInTerminal(baseOptions);
-
-      expect(result.pid).toBeUndefined();
+    it('says how to allow it when macOS refused, and otherwise only that it failed', async () => {
+      programEnds('36:60: execution error: Not authorized to send Apple events to Terminal. (-1743)');
+      await expect(launchInTerminal(baseOptions)).rejects.toThrow('Privacy & Security → Automation');
+      programEnds('execution error: Terminal got an error (-600)');
+      await expect(launchInTerminal(baseOptions)).rejects.toThrow('Terminal could not be opened. Please try again.');
     });
   });
 
@@ -145,18 +139,15 @@ describe('launchInTerminal', () => {
       platformSpy = stubPlatform('win32');
     });
 
-    it('starts cmd.exe through an encoded PowerShell script with quoted arguments and returns PID', async () => {
-      mockExecFileSync.mockReturnValue(Buffer.from('12345'));
-
-      const result = await launchInTerminal({
+    it('starts cmd.exe through an encoded PowerShell script with quoted arguments', async () => {
+      await launchInTerminal({
         command: 'C:\\Program Files\\Whim\\copilot.exe',
         args: ['--ahp', 'ws://127.0.0.1:1/?tkn=abc', '--resume=abc-123'],
         cwd: "C:\\Users\\Jürgen o'neil",
         signalPath: 'C:\\Users\\o neil\\exit',
       });
 
-      expect(mockExecFileSync).toHaveBeenCalledTimes(1);
-      const [file, args] = mockExecFileSync.mock.calls[0] as [string, string[]];
+      const [file, args] = mockExecFile.mock.calls[0] as [string, string[]];
       expect(file).toBe('powershell.exe');
       expect(args.slice(0, 3)).toEqual(['-NoProfile', '-NonInteractive', '-EncodedCommand']);
       // UTF-16 base64 keeps non-ASCII paths intact on the way to PowerShell.
@@ -165,25 +156,11 @@ describe('launchInTerminal', () => {
         `-ArgumentList '/s /k ""C:\\Program Files\\Whim\\copilot.exe" --ahp "ws://127.0.0.1:1/?tkn=abc" --resume=abc-123 & echo.>"C:\\Users\\o neil\\exit""'`,
       );
       expect(script).toContain("-WorkingDirectory 'C:\\Users\\Jürgen o''neil'");
-      expect(result.pid).toBe(12345);
     });
 
-    it('returns empty result when powershell fails', async () => {
-      mockExecFileSync.mockImplementation(() => {
-        throw new Error('powershell failed');
-      });
-
-      const result = await launchInTerminal(baseOptions);
-
-      expect(result.pid).toBeUndefined();
-    });
-
-    it('returns empty result when output is not a number', async () => {
-      mockExecFileSync.mockReturnValue(Buffer.from('not-a-pid'));
-
-      const result = await launchInTerminal(baseOptions);
-
-      expect(result.pid).toBeUndefined();
+    it('rejects when no window opened', async () => {
+      programEnds('Start-Process : This command cannot be run');
+      await expect(launchInTerminal(baseOptions)).rejects.toThrow('A terminal window could not be opened.');
     });
   });
 
@@ -192,66 +169,22 @@ describe('launchInTerminal', () => {
   describe('Linux', () => {
     beforeEach(() => {
       platformSpy = stubPlatform('linux');
+      mockSpawn.mockReturnValue({ pid: 9999, unref: vi.fn() });
     });
 
-    it('tries gnome-terminal first and returns PID', async () => {
-      // `which gnome-terminal` succeeds
-      mockExecSync.mockReturnValue(Buffer.from('/usr/bin/gnome-terminal'));
-      const mockProc = { pid: 9999, unref: vi.fn() };
-      mockSpawn.mockReturnValue(mockProc);
-
-      const result = await launchInTerminal(baseOptions);
-
-      expect(mockExecSync).toHaveBeenCalledWith(
-        'which gnome-terminal',
-        expect.any(Object),
-      );
-      expect(mockSpawn).toHaveBeenCalledWith(
-        'gnome-terminal',
-        expect.arrayContaining(['--', 'bash', '-c', expect.stringContaining('--resume=abc-123')]),
-        expect.objectContaining({ detached: true, stdio: 'ignore' }),
-      );
-      expect(result.pid).toBe(9999);
-    });
-
-    it('falls back to next launcher when first is not found', async () => {
-      // gnome-terminal not found, konsole found
-      mockExecSync
-        .mockImplementationOnce(() => { throw new Error('not found'); }) // gnome-terminal
-        .mockReturnValueOnce(Buffer.from('/usr/bin/konsole'));           // konsole
-      const mockProc = { pid: 7777, unref: vi.fn() };
-      mockSpawn.mockReturnValue(mockProc);
-
-      const result = await launchInTerminal(baseOptions);
-
+    it('uses the first terminal that is installed', async () => {
+      mockExecSync.mockImplementationOnce(() => { throw new Error('not found'); }); // gnome-terminal
+      await launchInTerminal({ ...baseOptions, signalPath: '/sig' });
       expect(mockSpawn).toHaveBeenCalledWith(
         'konsole',
-        expect.any(Array),
-        expect.any(Object),
+        ['-e', 'bash', '-c', "cd '/home/user/project' && '/usr/local/bin/copilot' '--resume=abc-123' ; touch '/sig'"],
+        { detached: true, stdio: 'ignore' },
       );
-      expect(result.pid).toBe(7777);
     });
 
-    it('returns empty result when no terminal is found', async () => {
-      mockExecSync.mockImplementation(() => {
-        throw new Error('not found');
-      });
-
-      const result = await launchInTerminal(baseOptions);
-
-      expect(result.pid).toBeUndefined();
-    });
-
-    it('includes exit signal path in command', async () => {
-      mockExecSync.mockReturnValue(Buffer.from('/usr/bin/gnome-terminal'));
-      const mockProc = { pid: 5555, unref: vi.fn() };
-      mockSpawn.mockReturnValue(mockProc);
-
-      await launchInTerminal({ ...baseOptions, signalPath: '/sig' });
-
-      const args = mockSpawn.mock.calls[0][1] as string[];
-      const shellCmd = args[args.length - 1];
-      expect(shellCmd).toBe("cd '/home/user/project' && '/usr/local/bin/copilot' '--resume=abc-123' ; touch '/sig'");
+    it('rejects when none is', async () => {
+      mockExecSync.mockImplementation(() => { throw new Error('not found'); });
+      await expect(launchInTerminal(baseOptions)).rejects.toThrow('No terminal app was found.');
     });
   });
 });

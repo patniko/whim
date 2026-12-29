@@ -118,10 +118,6 @@ export interface WhimAPI {
   saveSandboxDefaultPolicy(policy: SandboxPolicy): Promise<IpcCommandResult<'sandbox:save-default'>>;
   openSandboxConfigPreview(policy: SandboxPolicy): Promise<IpcCommandResult<'sandbox:open-config-preview'>>;
 
-  // ── Sessions ─────────────────────────────────────────────
-  launchSession(spaceId: string): Promise<IpcCommandResult<'session:launch'>>;
-  getActiveSessions(): Promise<IpcCommandResult<'session:active-spaces'>>;
-
   // ── Workspace / Shell ────────────────────────────────────
   selectWorkspace(): Promise<IpcCommandResult<'workspace:select'>>;
   clearWorkspace(): Promise<IpcCommandResult<'workspace:clear'>>;
@@ -408,10 +404,6 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
     getSandboxDefaultPolicy: () => ipcRenderer.invoke('sandbox:get-default'),
     saveSandboxDefaultPolicy: (policy) => ipcRenderer.invoke('sandbox:save-default', policy),
     openSandboxConfigPreview: (policy) => ipcRenderer.invoke('sandbox:open-config-preview', policy),
-
-    // ── Sessions ─────────────────────────────────────────────
-    launchSession: (spaceId) => ipcRenderer.invoke('session:launch', spaceId),
-    getActiveSessions: () => ipcRenderer.invoke('session:active-spaces'),
 
     // ── Workspace / Shell ────────────────────────────────────
     selectWorkspace: () => ipcRenderer.invoke('workspace:select'),
