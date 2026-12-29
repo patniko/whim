@@ -9,7 +9,7 @@ import type { AgentRecord, AgentStatus } from './agents/agent-registry';
 import { AgentNotifier } from './agents/agent-notifier';
 import { AgentPersistence } from './agents/agent-persistence';
 import { InteractionBroker } from './agents/interaction-broker';
-import { deleteAgentSession, listAgentSummaries, getAgentSession, listAgentSessions, listAgentHistoryPage, isInitialized, removeRuntimeHistory } from './storage';
+import { deleteAgentSession, listAgentSummaries, getAgentSession, listAgentSessions, listAgentHistoryPage, isInitialized, removeRuntimeHistory, withWorkspaceContext } from './storage';
 import type { AgentPageRequest, AgentPage, PageRequest, ChatHistoryPage } from '../shared/paging';
 import type { AgentSummaryRow } from './paged-queries';
 import { pageLimit, encodeCursor, decodeCursor } from './paged-queries';
@@ -617,8 +617,9 @@ export async function reconcileStaleAgents(): Promise<void> {
 }
 
 // The workspace and Copilot start side by side, and following an agent takes both.
+// Copilot may have been started for the workspace that was open before.
 onCopilotStarted(() => {
-  void followCloudAgents().catch(error => console.error('[agent-service] Could not look for running cloud agents:', error));
+  void withWorkspaceContext(followCloudAgents).catch(error => console.error('[agent-service] Could not look for running cloud agents:', error));
 });
 
 /** Follow the cloud agents again that kept working while whim was closed. */

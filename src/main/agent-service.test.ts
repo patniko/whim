@@ -84,6 +84,7 @@ import * as database from './database';
 import { initSpaceCanvas, moveSpaceFolder, scheduleAutoCommit } from './workspace';
 import { appendRuntimeHistory, removeRuntimeHistory, updateAgentSessionStatus } from './storage';
 import { RESTART_INTERRUPTION_SUMMARY } from './services/scheduled-run-recovery';
+import { workspaceContext } from './workspace-context';
 
 // ── The runtime's stand-in ────────────────────────────────────
 
@@ -735,7 +736,8 @@ describe('closing whim and opening it again', () => {
     await reconcileStaleAgents();
     expect(runtime.connect).not.toHaveBeenCalled();
     env.primary = runtime.client;
-    for (const listener of env.started) listener();
+    // Copilot was started while another workspace was open.
+    workspaceContext.run(-1, () => env.started.forEach(listener => listener()));
     await flush();
     await flush();
 
