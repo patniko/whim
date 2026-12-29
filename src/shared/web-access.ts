@@ -41,7 +41,6 @@ export type WebAccess = 'allow' | 'deny' | 'desktop-only';
 const UNTYPED_CHANNEL_ACCESS: Record<string, WebAccess> = {
   // Reads: describing state a remote user is already allowed to see.
   'agent:get-working-dir': 'allow',
-  'canvas:read-activity-log': 'allow',
   'canvas:get-agent-state': 'allow',
   'subagent:list-persisted': 'allow',
 
@@ -56,10 +55,8 @@ export const WEB_ACCESS: Record<IpcCommandChannel, WebAccess> = {
   'storage:status': 'allow',
   // ── Spaces — the core workspace content ──
   'space:create': 'allow',
-  'space:list': 'allow',
   'space:list-page': 'allow',
   'space:get': 'allow',
-  'space:events-page': 'allow',
   'activity:list-page': 'allow',
   'agent:list-page': 'allow',
   'agent:get': 'allow',
@@ -68,13 +65,9 @@ export const WEB_ACCESS: Record<IpcCommandChannel, WebAccess> = {
   'space:update': 'allow',
   'space:delete': 'allow',
   'space:dismiss-recurrence': 'allow',
-  'space:events': 'allow',
   // Counts over work the remote user can already see listed.
   'activity:stats': 'allow',
   'space:resolve-date': 'allow',
-  'space:classify': 'allow',
-  'space:summarize-title': 'allow',
-  'space:search': 'allow',
   'space:unarchive': 'allow',
 
   // Needs a secure context for getUserMedia, which TLS now provides.
@@ -153,15 +146,10 @@ export const WEB_ACCESS: Record<IpcCommandChannel, WebAccess> = {
   'canvas:write': 'allow',
   'canvas:close': 'allow',
   'canvas:paste-file': 'allow',
-  'canvas:resolve-attachment': 'allow',
-  'canvas:fetch-link-meta': 'allow',
   'canvas:history': 'allow',
   'canvas:restore': 'allow',
   'canvas:preview-version': 'allow',
   'canvas:create-page': 'allow',
-  'canvas:read-page': 'allow',
-  'canvas:write-page': 'allow',
-  'canvas:close-page': 'allow',
   'canvas:list-pages': 'allow',
   'canvas:open-link': 'desktop-only',
   // Deciding what a link means is a question about the workspace, not an

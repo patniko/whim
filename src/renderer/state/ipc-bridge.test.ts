@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { WhimAPI } from '../ipc-client';
 import type { Space, Skill, SpaceCanvasArtifact } from '../../shared/types';
-import type { AgentListAllItem, AgentPendingInteractions, AgentPersona, SpaceEvent } from '../../shared/ipc-contract';
+import type { ActivityRow } from '../../shared/activity-types';
+import type { AgentListAllItem, AgentPendingInteractions, AgentPersona } from '../../shared/ipc-contract';
 import { toSpaceSummary } from '../../shared/paging';
 import { spaceStore } from './space-store';
 import { agentStore } from './agent-store';
@@ -100,12 +101,7 @@ function makeMock(overrides: Partial<{
       return { items, total: items.length, nextCursor: null, counts: { running: 0, waiting: 0, completed: 0, failed: 0 } };
     },
     listActivityPage: async () => {
-      const events: SpaceEvent[] = await calls.listEvents();
-      const items = events.map(event => ({
-        key: event.id, kind: 'event', spaceId: null, at: Date.parse(event.created_at),
-        title: event.space_description ?? '', client: event.space_client, icon: '', variant: 'completed',
-        agentCount: 0, hasSession: !!event.session_id, duration: '', rescheduled: 0,
-      }));
+      const items = await calls.listEvents();
       return { items, total: items.length, nextCursor: null };
     },
     getPendingInteractions: calls.getPendingInteractions,
@@ -192,11 +188,10 @@ function persona(id: string): AgentPersona {
   return { id, handle: id, instructions: '', model: '', runLocation: 'local' };
 }
 
-function event(id: string): SpaceEvent {
+function event(id: string): ActivityRow {
   return {
-    id, space_id: id, event_type: 'completed', due_at: null, due_at_utc: null,
-    completed_at: null, recurrence_json: null, created_at: '',
-    space_description: id, space_client: null, session_id: null,
+    key: id, kind: 'event', spaceId: null, at: 0, title: id, client: null, icon: '', variant: 'completed',
+    agentCount: 0, duration: '', rescheduled: 0,
   };
 }
 
@@ -664,7 +659,7 @@ describe('snapshot loaders', () => {
       const oldAgents = deferred<AgentListAllItem[]>();
       const oldSkills = deferred<Skill[]>();
       const oldPersonas = deferred<AgentPersona[]>();
-      const oldHistory = deferred<SpaceEvent[]>();
+      const oldHistory = deferred<ActivityRow[]>();
       const oldArtifacts = deferred<{ artifacts: SpaceCanvasArtifact[] }>();
       const oldKeyedArtifacts = deferred<{ artifacts: SpaceCanvasArtifact[] }>();
       m.calls.list.mockReturnValueOnce(oldSpaces.promise);
@@ -909,14 +904,12 @@ describe('snapshot loaders', () => {
 
   // -- loadHistorySnapshot ---------------------------------------------------
 
-  it('loadHistorySnapshot stores events from listEvents()', async () => {
-    const event = { id: 'e1', space_id: 's1', event_type: 'completed', due_at: null, due_at_utc: null, completed_at: '2024-01-01T00:00:00Z', recurrence_json: null, created_at: '2024-01-01T00:00:00Z', space_description: 'Test', space_client: null, session_id: null };
-    const m = makeMock({ listEvents: [event] });
-
+  it('loadHistorySnapshot stores what the Activity page lists', async () => {
+    const m = makeMock({ listEvents: [event('e1')] });
     await loadHistorySnapshot(m.api);
-
-    expect(historyStore.getState().page?.items.map(row => row.key)).toEqual([event.id]);
+    expect(historyStore.getState().page?.items).toEqual([event('e1')]);
   });
+
 
   // -- loadSkillsSnapshot ----------------------------------------------------
 

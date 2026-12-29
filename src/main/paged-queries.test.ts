@@ -4,7 +4,6 @@ import { createPersistenceSchema } from "./persistence-schema";
 import { createQueryIndexes, verifySearchCapabilities } from "./query-index";
 import {
   querySpacePage,
-  querySpaceEventPage,
   queryAgentPage,
   queryActivityPage,
 } from "./paged-queries";
@@ -108,18 +107,6 @@ describe("bounded summary queries", () => {
     expect(() => querySpacePage(db, { cursor, filter: "closed" })).toThrow();
     for (const limit of [0, -1, 101, Infinity, 1.2])
       expect(() => querySpacePage(db, { limit })).toThrow();
-  });
-  it("pages equal-time history events with deterministic IDs", () => {
-    insert("gone", "History space");
-    for (const id of ["a", "b", "c"])
-      db.prepare(
-        "INSERT INTO space_events(id,space_id,event_type,created_at) VALUES (?,'gone','completed','t')",
-      ).run(id);
-    const first = querySpaceEventPage(db, { limit: 2 });
-    expect(first.total).toBe(3);
-    expect(
-      querySpaceEventPage(db, { cursor: first.nextCursor!, limit: 2 }).items.map((row) => row.id),
-    ).toEqual(["c"]);
   });
   it("searches worker previews using full indexed text with literal Unicode substring semantics", () => {
     const insert =

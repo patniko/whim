@@ -14,10 +14,8 @@ import { indexSkills, indexSkillsBatch } from './storage-index';
 import { resolveContent } from './subagent-content-store';
 import { compactOldSegments } from './compaction';
 import { setMaintenanceInterrupt } from './maintenance-interrupt';
-import { migrateOldDatabase } from './migration';
 import { documentMatches, writeDocument, readDocument } from './storage-documents';
 import * as skills from './storage-skills';
-import { appendSpaceActivity, readSpaceActivityLog } from './space-eventlog';
 import { CanvasSearchWatch } from './canvas-search-watch';
 import type { StorageCommands, StorageReply, StorageRequest } from './storage-contract';
 import { RuntimeHistory } from './runtime-history';
@@ -51,9 +49,7 @@ const commands: StorageCommands = {
   bindArtifact, publishArtifact, acknowledgeArtifactPublication, setArtifactStatus, getArtifact, listArtifacts,
   writeArtifactFile,
   getActivityStats, initWorkspace, indexSkills, indexSkillsBatch,
-  migrateOldDatabase,
   documentMatches, writeDocument, readDocument,
-  appendSpaceActivity, readSpaceActivityLog,
   compactOldSegments(root, options) {
     setMaintenanceInterrupt(interrupt);
     try {
@@ -91,7 +87,7 @@ async function dispatch(message: StorageRequest): Promise<void> {
       canvasSearch.stop();
       runtimeHistory.close();
       generation = message.generation;
-    } else if (message.method !== 'initWorkspace' && message.method !== 'migrateOldDatabase' && message.generation !== generation) {
+    } else if (message.method !== 'initWorkspace' && message.generation !== generation) {
       throw new Error('Stale workspace operation');
     }
     const command = commands[message.method] as (...args: unknown[]) => unknown;

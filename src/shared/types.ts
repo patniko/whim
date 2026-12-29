@@ -186,14 +186,6 @@ export interface AgentAnchor {
   suffix?: string;
 }
 
-export interface LinkPreviewMeta {
-  url: string;
-  title: string | null;
-  description: string | null;
-  image: string | null;
-  favicon: string | null;
-}
-
 /**
  * A canvas artifact — the durable HTML report a run leaves in a space.
  *
@@ -225,7 +217,6 @@ export interface Space {
   recurrence: string | null;
   completed_at: string | null;
   folder: string | null;
-  session_id: string | null;
   source_skill_id: string | null;
   attachments: Attachment[];
   status: 'captured' | 'in_progress' | 'done';

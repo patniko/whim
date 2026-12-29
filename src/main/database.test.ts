@@ -36,17 +36,12 @@ import {
   updateSpaceCAS,
   deleteSpace,
   assignSpaceFolder,
-  searchSpaces,
   syncCanvasContent,
   invalidateCanvasMetadata,
   updateCanvasContent,
-  mergeSessionIds,
   logSpaceEvent,
-  listSpaceEvents,
-  setSpaceSessionId,
   createCanvasAgent,
   updateCanvasAgentStatus,
-  listCanvasAgents,
   listAllRunningAgents,
   createAgentSession,
   updateAgentSessionStatus,
@@ -56,7 +51,6 @@ import {
   deleteAgentSession,
   appendAgentChatEvent,
   listAgentChatEvents,
-  clearAgentChatEvents,
 } from './database';
 import { appendEvent } from './eventlog';
 import { readCanvas } from './workspace';
@@ -82,6 +76,8 @@ afterEach(() => {
     fs.rmSync(testDir, { recursive: true, force: true });
   } catch { /* ignore */ }
 });
+
+const rowsOf = (table: string) => getDatabase().prepare(`SELECT * FROM ${table} ORDER BY rowid`).all() as any[];
 
 // ── Helpers ───────────────────────────────────────────────
 
@@ -305,38 +301,6 @@ describe('database', () => {
     });
   });
 
-  // ── searchSpaces ──────────────────────────────────────
-
-  describe('searchSpaces', () => {
-    it('matches in description', () => {
-      const space = makeIntent('search-term-unique');
-      const results = searchSpaces('search-term-unique');
-      expect(results).toHaveLength(1);
-      expect(results[0].id).toBe(space.id);
-    });
-
-    it('matches in body', () => {
-      const space = createSpace({ body: 'Title\nBody has findme123 keyword' });
-      const results = searchSpaces('findme123');
-      expect(results).toHaveLength(1);
-      expect(results[0].id).toBe(space.id);
-    });
-
-    it('matches in canvas_content', () => {
-      const space = makeIntent();
-      updateCanvasContent(space.id, 'canvas-unique-content-xyz');
-      const results = searchSpaces('canvas-unique-content-xyz');
-      expect(results).toHaveLength(1);
-      expect(results[0].id).toBe(space.id);
-    });
-
-    it('returns no results for non-matching query', () => {
-      makeIntent('Totally unrelated');
-      const results = searchSpaces('zzz-nonexistent-zzz');
-      expect(results).toHaveLength(0);
-    });
-  });
-
   // ── assignSpaceFolder ─────────────────────────────────
 
   describe('assignSpaceFolder', () => {
@@ -439,7 +403,7 @@ describe('database', () => {
         expect.objectContaining({ id: 'ca-1' }),
       );
 
-      const agents = listCanvasAgents(space.id);
+      const agents = rowsOf('canvas_agents');
       expect(agents).toHaveLength(1);
       expect(agents[0].id).toBe('ca-1');
       expect(agents[0].session_id).toBe('sess-100');
@@ -452,7 +416,7 @@ describe('database', () => {
 
       updateCanvasAgentStatus('ca-2', 'completed');
 
-      const agents = listCanvasAgents(space.id);
+      const agents = rowsOf('canvas_agents');
       expect(agents[0].status).toBe('completed');
       expect(appendEvent).toHaveBeenCalledWith(
         expect.any(String),
@@ -468,7 +432,7 @@ describe('database', () => {
 
       updateCanvasAgentStatus('ca-3', 'running', 12345);
 
-      const agents = listCanvasAgents(space.id);
+      const agents = rowsOf('canvas_agents');
       expect(agents[0].pid).toBe(12345);
     });
 
@@ -702,15 +666,6 @@ describe('database', () => {
       expect(events[1].type).toBe('assistant.message');
     });
 
-    it('clearAgentChatEvents removes only the specified agents events', () => {
-      appendAgentChatEvent('agent-a', { event_id: null, type: 'user.message', timestamp: 't', payload: '{}' });
-      appendAgentChatEvent('agent-b', { event_id: null, type: 'user.message', timestamp: 't', payload: '{}' });
-
-      clearAgentChatEvents('agent-a');
-      expect(listAgentChatEvents('agent-a')).toHaveLength(0);
-      expect(listAgentChatEvents('agent-b')).toHaveLength(1);
-    });
-
     it('deleteAgentSession cascades chat events for that agent', () => {
       const sess = makeAgentSession({ id: 'cascade-agent', session_id: 'sid-cascade' });
       createAgentSession(sess);
@@ -745,27 +700,6 @@ describe('database', () => {
     });
   });
 
-  // ── mergeSessionIds ────────────────────────────────────
-
-  describe('mergeSessionIds', () => {
-    it('injects session IDs into existing spaces', () => {
-      const intent1 = makeIntent('Space 1');
-      const intent2 = makeIntent('Space 2');
-
-      mergeSessionIds({
-        [intent1.id]: 'local-session-1',
-        [intent2.id]: 'local-session-2',
-      });
-
-      expect(getSpace(intent1.id)!.session_id).toBe('local-session-1');
-      expect(getSpace(intent2.id)!.session_id).toBe('local-session-2');
-    });
-
-    it('ignores non-existent space IDs without error', () => {
-      expect(() => mergeSessionIds({ 'nonexistent': 'some-session' })).not.toThrow();
-    });
-  });
-
   // ── logSpaceEvent / listSpaceEvents ──────────────────
 
   describe('logSpaceEvent / listSpaceEvents', () => {
@@ -787,22 +721,7 @@ describe('database', () => {
         expect.objectContaining({ space_id: space.id, event_type: 'due_at.set' }),
       );
 
-      const events = listSpaceEvents();
-      expect(events).toHaveLength(2);
-      const types = events.map(e => e.event_type).sort();
-      expect(types).toEqual(['completed', 'due_at.set']);
-      // Join brings in space data
-      expect(events[0].space_description).toBe(space.description);
-    });
-
-    it('respects the limit parameter', () => {
-      const space = makeIntent();
-      logSpaceEvent(space.id, 'event-1');
-      logSpaceEvent(space.id, 'event-2');
-      logSpaceEvent(space.id, 'event-3');
-
-      const events = listSpaceEvents(2);
-      expect(events).toHaveLength(2);
+      expect(rowsOf('space_events').map(event => event.event_type)).toEqual(['due_at.set', 'completed']);
     });
 
     it('cascades delete — events removed when space is deleted', () => {
@@ -811,30 +730,7 @@ describe('database', () => {
       deleteSpace(space.id);
 
       // ON DELETE CASCADE removes associated intent_events
-      const events = listSpaceEvents();
-      expect(events).toHaveLength(0);
-    });
-  });
-
-  // ── setSpaceSessionId ─────────────────────────────────
-
-  describe('setSpaceSessionId', () => {
-    it('updates session_id directly on an space', () => {
-      const space = makeIntent();
-      expect(space.session_id).toBeNull();
-
-      setSpaceSessionId(space.id, 'direct-session-id');
-
-      const fetched = getSpace(space.id);
-      expect(fetched!.session_id).toBe('direct-session-id');
-    });
-
-    it('does not log to event log (per-machine only)', () => {
-      const space = makeIntent();
-      vi.clearAllMocks();
-
-      setSpaceSessionId(space.id, 'sess-xyz');
-      expect(appendEvent).not.toHaveBeenCalled();
+      expect(rowsOf('space_events')).toHaveLength(0);
     });
   });
 

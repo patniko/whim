@@ -1,5 +1,5 @@
 import React from 'react';
-import { CalendarClock, SquareTerminal, Undo2, Zap } from 'lucide-react';
+import { CalendarClock, Undo2, Zap } from 'lucide-react';
 import type { ActivityRow } from '../../shared/activity-types';
 import { getAPI } from '../ipc-client';
 import { historyStore } from '../state/history-store';
@@ -37,9 +37,6 @@ const ActivityRowItem = React.memo(function ActivityRowItem({ row, actions }: {
         {row.client ? <span className="activity-tag">{row.client}</span> : null}
         {row.agentCount > 0 ? (
           <span className="activity-tag activity-tag--agents" title={`${row.agentCount} ${row.agentCount === 1 ? 'worker' : 'workers'}`}><Zap size={9} aria-hidden />{row.agentCount}</span>
-        ) : null}
-        {row.hasSession && row.agentCount === 0 ? (
-          <span className="activity-tag activity-tag--agents" title="Worked on in a terminal"><SquareTerminal size={10} aria-hidden /></span>
         ) : null}
         {row.rescheduled > 0 ? (
           <span className="activity-tag" title={`Rescheduled ${row.rescheduled === 1 ? 'once' : `${row.rescheduled} times`}`}><CalendarClock size={10} aria-hidden />{row.rescheduled}</span>

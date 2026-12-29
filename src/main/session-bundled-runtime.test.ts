@@ -17,21 +17,6 @@ vi.mock('fs', async () => {
   return { ...actual, existsSync: mockExistsSync };
 });
 
-vi.mock('./config', () => ({
-  getSessionId: vi.fn(),
-  setSessionId: vi.fn(),
-}));
-
-vi.mock('./storage', () => ({
-  getSpace: vi.fn(),
-  assignSpaceFolder: vi.fn(),
-  setSpaceSessionId: vi.fn(),
-}));
-
-vi.mock('./workspace', () => ({
-  createSpaceFolder: vi.fn(),
-}));
-
 import {
   getBundledCopilotCandidates,
   getCopilotPlatformEntrypoints,

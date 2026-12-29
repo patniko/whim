@@ -17,7 +17,6 @@ export function toSpaceSummary(space: SpaceSummary): SpaceSummary {
     recurrence: space.recurrence,
     completed_at: space.completed_at,
     folder: space.folder,
-    session_id: space.session_id,
     source_skill_id: space.source_skill_id,
     status: space.status,
     created_at: space.created_at,

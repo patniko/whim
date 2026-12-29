@@ -99,13 +99,10 @@ vi.mock('./storage', async () => ({
     created_at: '2024-01-01',
     updated_at: '2024-01-01',
   })),
-  searchSpaces: vi.fn(() => [{ id: 'i1', description: 'found' }]),
   updateSpaceCAS: vi.fn(() => true),
   logSpaceEvent: vi.fn(),
-  listSpaceEvents: vi.fn(() => []),
   initDatabase: vi.fn(),
   closeDatabase: vi.fn(),
-  mergeSessionIds: vi.fn(),
   assignSpaceFolder: vi.fn(),
   updateCanvasContent: vi.fn(() => ({ title: 'test', titleChanged: false })),
   syncCanvasContent: vi.fn(),
@@ -129,7 +126,6 @@ vi.mock('./ai', () => ({
     date: '2024-01-01',
     utc: '2024-01-01T00:00:00Z',
   })),
-  classifyInput: vi.fn(async () => ({ type: 'space' })),
   setAIModel: vi.fn(async () => {}),
   listAvailableModels: vi.fn(async () => ['gpt-4', 'gpt-3.5']),
 }));
@@ -265,8 +261,8 @@ vi.mock('uuid', () => ({
 
 // ── Import after mocks ─────────────────────────────────────────────
 import { registerIpcHandlers } from './ipc';
-import { isInitialized, createSpace, listSpaces, updateSpace, deleteSpace, getSpace, getSkill, searchSpaces, logSpaceEvent, listSpaceEvents, assignSpaceFolder, updateCanvasContent } from './storage';
-import { classifyInput, setAIModel, evaluateRecurrence } from './ai';
+import { isInitialized, createSpace, updateSpace, deleteSpace, getSpace, getSkill, logSpaceEvent, assignSpaceFolder, updateCanvasContent } from './storage';
+import { setAIModel, evaluateRecurrence } from './ai';
 import { initSpaceCanvas, materializeSpaceCanvas, readCanvas, writeCanvas, scheduleAutoCommit, commitNow, archiveSpaceFolder, deleteSpaceFolder } from './workspace';
 import { getConfigValue, setConfigValue, storeConfig } from './config';
 import { listDiscoveredMcpServers } from './mcp';
@@ -309,22 +305,6 @@ describe('IPC handlers', () => {
       vi.mocked(isInitialized).mockReturnValueOnce(false);
       const result = await invoke('space:create', { body: 'test' });
       expect(result).toEqual({ error: 'no_workspace' });
-    });
-  });
-
-  describe('space:list', () => {
-    it('returns empty array when not initialized', async () => {
-      vi.mocked(isInitialized).mockReturnValueOnce(false);
-      const result = await invoke('space:list');
-      expect(result).toEqual([]);
-    });
-
-    it('returns spaces when initialized', async () => {
-      vi.mocked(listSpaces).mockResolvedValueOnce([
-        { id: 'i1', description: 'test' } as any,
-      ]);
-      const result = await invoke('space:list');
-      expect(result).toEqual([{ id: 'i1', description: 'test' }]);
     });
   });
 
@@ -534,30 +514,6 @@ describe('IPC handlers', () => {
       expect(updateCanvasContent).toHaveBeenCalled();
       expect(scheduleAutoCommit).toHaveBeenCalledWith('/mock/workspace');
       expect(result).toEqual({ success: true, content: undefined });
-    });
-  });
-
-  // ── Search & classify ───────────────────────────────────────────
-
-  describe('space:search', () => {
-    it('returns results from searchSpaces', async () => {
-      const result = await invoke('space:search', 'query');
-      expect(searchSpaces).toHaveBeenCalledWith('query');
-      expect(result).toEqual([{ id: 'i1', description: 'found' }]);
-    });
-
-    it('returns empty when not initialized', async () => {
-      vi.mocked(isInitialized).mockReturnValueOnce(false);
-      const result = await invoke('space:search', 'query');
-      expect(result).toEqual([]);
-    });
-  });
-
-  describe('space:classify', () => {
-    it('returns classification result', async () => {
-      const result = await invoke('space:classify', 'what is going on');
-      expect(classifyInput).toHaveBeenCalled();
-      expect(result).toEqual({ type: 'space' });
     });
   });
 
@@ -1125,15 +1081,6 @@ describe('IPC handlers', () => {
     });
   });
 
-  // ── Misc ────────────────────────────────────────────────────────
-
-  describe('space:events', () => {
-    it('returns events list', async () => {
-      await invoke('space:events', 50);
-      expect(listSpaceEvents).toHaveBeenCalledWith(50);
-    });
-  });
-
   describe('skill:create-from-prompt', () => {
     it('returns error when no workspace', async () => {
       vi.mocked(getConfigValue).mockReturnValueOnce(null as any);
@@ -1178,8 +1125,7 @@ describe('IPC handlers', () => {
   describe('handler registration', () => {
     it('registers all expected channels', () => {
       const expected = [
-        'space:create', 'space:list', 'space:update', 'space:delete',
-        'space:search', 'space:classify', 'space:events',
+        'space:create', 'space:list-page', 'space:update', 'space:delete',
         'settings:get', 'settings:set',
         'canvas:read', 'canvas:write', 'canvas:close',
         'mcp:list-discovered', 'mcp:list-custom', 'mcp:save-custom',

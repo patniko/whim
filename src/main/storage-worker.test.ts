@@ -30,7 +30,7 @@ import {
   createSkillDocument, deleteSkillDirectory, describeSkills, readDocument,
   openRuntimeHistory, appendRuntimeHistory, queryRuntimeHistory, listAgentChatEvents,
   saveSkillSchedule,
-  indexSkills, listSkills, setSpaceSessionId, updateCanvasContent,
+  indexSkills, listSkills, updateCanvasContent,
   publishArtifact, acknowledgeArtifactPublication,
 } from './storage';
 import { appendEvent } from './eventlog';
@@ -185,7 +185,6 @@ describe('sole persistence worker', () => {
       const folder = path.join(workspace, item.folder!);
       fs.mkdirSync(folder);
       fs.writeFileSync(path.join(folder, 'canvas.md'), content);
-      await setSpaceSessionId(item.id, `local-session-${item.id}`);
     }
     await createSkillDocument(workspace, 'fixture', '---\nname: Fixture\n---\n');
     await createSkillDocument(workspace, 'removed', '---\nname: Removed\n---\n');
@@ -203,7 +202,7 @@ describe('sole persistence worker', () => {
     expect(compaction.ran).toBe(true);
 
     await withStorageBarrier(async () => {
-      expect(await getSpace(space.id)).toMatchObject({ description: 'Disk title', session_id: `local-session-${space.id}` });
+      expect(await getSpace(space.id)).toMatchObject({ description: 'Disk title' });
       expect((await listSpaceSummaries({ query: 'canvasexclusive' })).total).toBe(1);
       expect(await getSpace(deleted.id)).toBeNull();
       expect((await listSpaceSummaries({ query: 'deletedexclusive' })).total).toBe(0);
@@ -213,7 +212,7 @@ describe('sole persistence worker', () => {
     });
     await closeDatabase();
     await initDatabase(path.join(workspace, '.whim', 'spaces.db'), root);
-    expect(await getSpace(space.id)).toMatchObject({ description: 'Disk title', session_id: `local-session-${space.id}` });
+    expect(await getSpace(space.id)).toMatchObject({ description: 'Disk title' });
     expect((await listSpaceSummaries({ query: 'canvasexclusive' })).total).toBe(1);
     expect((await listSkills()).map(skill => skill.id)).toEqual(['fixture']);
   });
@@ -224,7 +223,6 @@ describe('sole persistence worker', () => {
     const canvas = path.join(folder, 'canvas.md');
     fs.mkdirSync(folder);
     fs.writeFileSync(canvas, '# Disk title\nindexedexclusive');
-    await setSpaceSessionId(space.id, 'local-session');
     await syncCanvasContent(workspace);
     await checkpointAppliedState();
     const sidecar = path.join(workspace, '.whim', 'db.fingerprint.json');
@@ -238,14 +236,14 @@ describe('sole persistence worker', () => {
     await expect(withStorageBarrier(synchronized)).rejects.toThrow('EISDIR');
     expect(synchronized).not.toHaveBeenCalled();
     expect(fs.readFileSync(sidecar)).toEqual(fingerprint);
-    expect(await getSpace(space.id)).toMatchObject({ description: 'Disk title', session_id: 'local-session' });
+    expect(await getSpace(space.id)).toMatchObject({ description: 'Disk title' });
     await expect(checkpointAppliedState()).rejects.toThrow('requires recovery');
 
     fs.rmdirSync(canvas);
     fs.writeFileSync(canvas, '# Retried disk title\nindexedexclusive');
     await withStorageBarrier(synchronized);
     expect(synchronized).toHaveBeenCalledOnce();
-    expect(await getSpace(space.id)).toMatchObject({ description: 'Retried disk title', session_id: 'local-session' });
+    expect(await getSpace(space.id)).toMatchObject({ description: 'Retried disk title' });
     expect((await listSpaceSummaries({ query: 'indexedexclusive' })).total).toBe(1);
   });
 

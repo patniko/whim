@@ -11,7 +11,7 @@ vi.mock('electron', () => ({
   },
 }));
 
-import { loadConfig, getConfig, getConfigValue, setConfigValue, getSessionId, setSessionId, saveConfig, storeConfig, takeSettingsWarning, getFocusedSpaceId, setFocusedSpaceId, DEFAULT_WEB_REMOTE_PORT, getProfiles, getActiveProfile, getActiveProfileId, getProfileById, upsertProfileForPath, updateProfile, removeProfileById, setActiveProfile, getNextProfile, generateProfileId, getExportDestinations, setExportDestinations, validateExportDestinations, getExportDestinationById, generateExportDestinationId } from './config';
+import { loadConfig, getConfig, getConfigValue, setConfigValue, saveConfig, storeConfig, takeSettingsWarning, getFocusedSpaceId, setFocusedSpaceId, DEFAULT_WEB_REMOTE_PORT, getProfiles, getActiveProfile, getActiveProfileId, getProfileById, upsertProfileForPath, updateProfile, removeProfileById, setActiveProfile, getNextProfile, generateProfileId, getExportDestinations, setExportDestinations, validateExportDestinations, getExportDestinationById, generateExportDestinationId } from './config';
 
 const CONFIG_PATH = path.join('/tmp/space-test-config', 'config.json');
 
@@ -213,27 +213,6 @@ describe('config', () => {
     });
   });
 
-  describe('getSessionId / setSessionId', () => {
-    it('stores and retrieves a session ID', () => {
-      loadConfig();
-      setSessionId('space-1', 'session-abc');
-      expect(getSessionId('space-1')).toBe('session-abc');
-    });
-
-    it('returns null for an unknown space ID', () => {
-      loadConfig();
-      expect(getSessionId('nonexistent')).toBeNull();
-    });
-
-    it('persists session IDs to disk', () => {
-      loadConfig();
-      setSessionId('space-3', 'session-disk');
-
-      const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8'));
-      expect(raw.sessions['space-3']).toBe('session-disk');
-    });
-  });
-
   describe('saveConfig failure handling', () => {
     it('handles write errors gracefully', () => {
       loadConfig();
@@ -281,18 +260,6 @@ describe('config', () => {
       const config = loadConfig();
       expect(config.theme).toBe('dark');
       expect((config as unknown as Record<string, unknown>)['unknownField']).toBe('hello');
-    });
-
-    it('setConfigValue for sessions persists the full sessions map', () => {
-      loadConfig();
-      const sessions: Record<string, string> = {
-        'space-a': 'sess-1',
-        'space-b': 'sess-2',
-      };
-      setConfigValue('sessions', sessions);
-
-      const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8'));
-      expect(raw.sessions).toEqual(sessions);
     });
   });
 

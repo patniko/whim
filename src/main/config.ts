@@ -47,7 +47,6 @@ export interface AppConfig {
   font: FontChoice;
   model: string | null;
   ahpComputeId: string | null;     // catalog identity of whim's AHP host; created on first CLI attach
-  sessions: Record<string, string>; // spaceId → copilot CLI sessionId
   pinned: boolean;
   autoHideSidePane: boolean;       // when true, side pane auto-hides on blur & stays alwaysOnTop
   snapPosition: SnapPosition;
@@ -264,7 +263,6 @@ const DEFAULT_CONFIG: AppConfig = {
   font: 'default',
   model: null,
   ahpComputeId: null,
-  sessions: {},
   pinned: false,
   autoHideSidePane: true,
   snapPosition: 'bottom-right',
@@ -576,10 +574,6 @@ export function getResolvedHotkeys(): HotkeyConfig {
   return { ...DEFAULT_HOTKEYS, ...(config.hotkeys || {}) };
 }
 
-export function getSessionId(spaceId: string): string | null {
-  return config.sessions[spaceId] ?? null;
-}
-
 /**
  * Returns the effective sandbox policy for a persona: its override if set,
  * otherwise the global default. Caller should still gate on `persona.sandboxed`
@@ -592,11 +586,6 @@ export function resolveSandboxPolicy(persona: AgentPersona): SandboxPolicy {
     return { ...DEFAULT_SANDBOX_POLICY, ...persona.sandboxPolicyOverride };
   }
   return { ...DEFAULT_SANDBOX_POLICY, ...config.sandboxDefaultPolicy };
-}
-
-export function setSessionId(spaceId: string, sessionId: string): void {
-  config.sessions[spaceId] = sessionId;
-  saveConfig();
 }
 
 // ── Focused space ───────────────────────────────────────

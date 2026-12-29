@@ -221,25 +221,24 @@ export async function indexSkills(workspace: string): Promise<void> {
 
 export const {
   openRuntimeHistory, appendRuntimeHistory, queryRuntimeHistory, removeRuntimeHistory,
-  mergeSessionIds, createSpace, getSpace, listSpaces, updateSpace, updateSpaceCAS,
-  listSpaceSummaries, listSpaceEventsPage,
+  createSpace, getSpace, listSpaces, updateSpace, updateSpaceCAS,
+  listSpaceSummaries, 
   listAgentSummaries,
   listAgentHistoryPage,
   listActivityPage,
   getSpaceSummary,
-  assignSpaceFolder, logSpaceEvent, listSpaceEvents, setSpaceSessionId, deleteSpace,
-  updateCanvasContent, getLatestSpaceForSkill, hasActiveAgentForSpace, searchSpaces,
-  createCanvasAgent, updateCanvasAgentStatus, listCanvasAgents, listAllRunningAgents,
+  assignSpaceFolder, logSpaceEvent, deleteSpace,
+  updateCanvasContent, getLatestSpaceForSkill, hasActiveAgentForSpace, 
+  createCanvasAgent, updateCanvasAgentStatus, listAllRunningAgents,
   createAgentSession, updateAgentSessionStatus, updateAgentSessionCcaResult,
   updateAgentSessionYolo, getAgentSession, listAgentSessions, updateAgentSessionId,
-  deleteAgentSession, appendAgentChatEvent, listAgentChatEvents, clearAgentChatEvents,
+  deleteAgentSession, appendAgentChatEvent, listAgentChatEvents, 
   upsertSkill, removeSkill, listSkills, getSkill, createSubagentRecord,
   updateSubagentRecord, listSubagentRecords, createSubagentToolCall,
   updateSubagentToolCall, listSubagentToolCalls, getActivityStats,
-  initWorkspace, applyIncomingChanges, checkpointAppliedState, migrateOldDatabase,
+  initWorkspace, applyIncomingChanges, checkpointAppliedState, 
   documentMatches, writeDocument, readDocument,
   createSkillDocument, deleteSkillDirectory, readSkillDocument, describeSkills,
-  appendSpaceActivity, readSpaceActivityLog,
   readCanvas, writeCanvas, initSpaceCanvas, ensureSpaceCanvas, materializeSpaceCanvas,
   archiveSpaceFolder, unarchiveSpaceFolder, deleteSpaceFolder, saveAttachment,
   readSpaceFile, createPage, readPage, writePage, listPages,
@@ -257,4 +256,4 @@ export async function compactOldSegments(...args: Parameters<StorageCommands['co
   return request('compactOldSegments', args);
 }
 
-export type { SpaceEvent, SubagentRecordRow, SubagentToolCallRow } from './database';
+export type { SubagentRecordRow, SubagentToolCallRow } from './database';

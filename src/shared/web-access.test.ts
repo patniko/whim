@@ -71,7 +71,7 @@ describe('WEB_ACCESS', () => {
   });
 
   it('resolves a known channel and rejects an unknown one', () => {
-    expect(webAccessFor('space:list')).toBe('allow');
+    expect(webAccessFor('space:list-page')).toBe('allow');
     expect(webAccessFor('not:a:channel')).toBeNull();
   });
 });

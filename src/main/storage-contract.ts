@@ -6,10 +6,8 @@ import type { compactOldSegments } from './compaction';
 import type * as Workspace from './workspace';
 import type * as Schedules from './services/skill-schedule-store';
 import type * as Artifacts from './canvas/artifact-store';
-import type { migrateOldDatabase } from './migration';
 import type { documentMatches, writeDocument, readDocument } from './storage-documents';
 import type * as Skills from './storage-skills';
-import type { appendSpaceActivity, readSpaceActivityLog } from './space-eventlog';
 import type { RuntimeHistory } from './runtime-history';
 
 export type StorageCommands = Omit<typeof Database, 'getDatabase' | 'isInitialized'>
@@ -23,12 +21,9 @@ export type StorageCommands = Omit<typeof Database, 'getDatabase' | 'isInitializ
   indexSkills: typeof indexSkills;
   indexSkillsBatch: typeof indexSkillsBatch;
   compactOldSegments: typeof compactOldSegments;
-  migrateOldDatabase: typeof migrateOldDatabase;
   documentMatches: typeof documentMatches;
   writeDocument: typeof writeDocument;
   readDocument: typeof readDocument;
-  appendSpaceActivity: typeof appendSpaceActivity;
-  readSpaceActivityLog: typeof readSpaceActivityLog;
   openRuntimeHistory: RuntimeHistory['open'];
   appendRuntimeHistory: RuntimeHistory['append'];
   queryRuntimeHistory: RuntimeHistory['page'];

@@ -7,7 +7,7 @@
  * Usage:
  *   import { getAPI } from './ipc-client';
  *   const api = getAPI();
- *   const spaces = await api.list();
+ *   const page = await api.listSpacePage();
  */
 
 // ── Core API interfaces from preload ────────────────────────────────────────
@@ -35,7 +35,6 @@ export type {
   AgentListItem,
   AgentListAllItem,
   SpaceUpdates,
-  SpaceEvent,
   CanvasCommit,
   CloudJobPollResult,
   CloudJobResult,
@@ -48,7 +47,6 @@ export type {
   CreateSpaceInput,
   AgentAnchor,
   AgentSession,
-  LinkPreviewMeta,
   RecurrenceResult,
   RecallMatch,
   Attachment,

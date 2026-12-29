@@ -6,7 +6,6 @@ import type {
   SpaceSummary,
   Page,
 } from "../shared/paging";
-import type { SpaceEvent } from "../shared/ipc-contract";
 import type { AgentSession } from "../shared/types";
 import type {
   AgentPageRequest,
@@ -69,7 +68,7 @@ function seek(order: readonly Order[], keys: Key[] | null): { sql: string; args:
 }
 
 const SPACE_COLUMNS =
-  "id, description, client, due_at, due_at_utc, recurrence, completed_at, folder, session_id, source_skill_id, status, created_at, updated_at";
+  "id, description, client, due_at, due_at_utc, recurrence, completed_at, folder, source_skill_id, status, created_at, updated_at";
 const SPACE_ORDER: readonly Order[] = [
   ["(status = 'done')", "ASC"],
   ["(status != 'in_progress')", "ASC"],
@@ -165,31 +164,6 @@ export function querySpacePage(db: Database.Database, request: SpacePageRequest 
     offset,
     counts,
     nextCursor: hasMore && keys ? encodeCursor(scope, keys) : null,
-  };
-}
-
-export function querySpaceEventPage(
-  db: Database.Database,
-  request: PageRequest = {},
-): Page<SpaceEvent> {
-  const limit = pageLimit(request);
-  const order: Order[] = [
-    ["e.created_at", "DESC"],
-    ["e.id", "ASC"],
-  ];
-  const boundary = seek(order, decodeCursor(request.cursor, "space-events", 2));
-  const items = db
-    .prepare(`SELECT e.*, s.description AS space_description, s.client AS space_client, s.session_id
-    FROM space_events e LEFT JOIN spaces s ON s.id = e.space_id WHERE ${boundary.sql}
-    ORDER BY e.created_at DESC, e.id ASC LIMIT ?`)
-    .all(...boundary.args, limit + 1) as SpaceEvent[];
-  const hasMore = items.length > limit;
-  if (hasMore) items.pop();
-  const last = items[items.length - 1];
-  return {
-    items,
-    total: (db.prepare("SELECT count(*) AS n FROM space_events").get() as { n: number }).n,
-    nextCursor: hasMore && last ? encodeCursor("space-events", [last.created_at, last.id]) : null,
   };
 }
 
@@ -364,7 +338,7 @@ export function queryActivityPage(
             .get(...boundary.args) as { n: number }
         ).n;
   const spaceQuery =
-    db.prepare(`SELECT description, client, session_id, recurrence, created_at, completed_at,
+    db.prepare(`SELECT description, client, recurrence, created_at, completed_at,
       (SELECT count(*) FROM agent_sessions a WHERE a.space_id=s.id) AS agents,
       (SELECT count(*) FROM space_events e WHERE e.space_id=s.id AND e.event_type='recycled') AS recycled,
       EXISTS(SELECT 1 FROM space_events e WHERE e.space_id=s.id AND e.event_type='recurrence_dismissed') AS dismissed
@@ -375,7 +349,6 @@ export function queryActivityPage(
       | {
           description: string;
           client: string | null;
-          session_id: string | null;
           recurrence: string | null;
           created_at: string;
           completed_at: string | null;
@@ -387,7 +360,7 @@ export function queryActivityPage(
     const event = row.event_id
       ? (eventQuery.get(row.event_id) as { event_type: string })
       : undefined;
-    const hadWork = !!space?.session_id || !!space?.agents;
+    const hadWork = !!space?.agents;
     const dismissed = event ? event.event_type === "recurrence_dismissed" : !!space?.dismissed;
     const minutes = space?.completed_at
       ? Math.floor((Date.parse(space.completed_at) - Date.parse(space.created_at)) / 60000)
@@ -408,7 +381,6 @@ export function queryActivityPage(
             ? "recurring"
             : "completed",
       agentCount: space?.agents ?? 0,
-      hasSession: !!space?.session_id,
       rescheduled: row.event_id ? 0 : (space?.recycled ?? 0),
       duration:
         row.event_id || minutes <= 0

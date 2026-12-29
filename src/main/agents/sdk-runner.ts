@@ -17,7 +17,6 @@ import { observeSession } from './session-events';
 import { InteractionBroker } from './interaction-broker';
 import type { SubagentTracker } from '../subagent-service';
 import { getCustomTools, type CustomToolsContext } from '../tools';
-import { appendSpaceActivity } from '../storage';
 import { buildSandboxLaunchSetup } from './sandbox-launch';
 import { SANDBOX_WORKSPACE_SYSTEM_PROMPT, checkPathScope } from './sandbox-policies';
 import { listSpaces, updateCanvasContent, listSkills, getSpace } from '../storage';
@@ -610,12 +609,6 @@ export async function launchAgent(
       });
     }
 
-    // Log to per-space activity log
-    (await logIntentActivity(record, 'agent.launched', {
-      sessionId,
-      prompt: truncate(selectedText, 200),
-      cwd: workingDir,
-    }));
 
     await sendInitialPrompt(session, record, {
       prompt: selectedText,
@@ -1110,11 +1103,6 @@ ${scheduledContext ? '' : cliToolsPrompt}`;
       });
     }
 
-    // Log to per-space activity log
-    (await logIntentActivity(record, 'document.executed', {
-      sessionId,
-      cwd: workingDir,
-    }));
 
     await sendInitialPrompt(session, record, {
       prompt: runPrompt,
@@ -1902,30 +1890,6 @@ function toSdkEventShape(row: import('../../shared/types').AgentChatEvent): any 
 
 // ── Event Listener Setup ──────────────────────────────────────
 
-/** Resolve workspace + spaceFolder for activity logging. Returns null if unavailable. */
-async function resolveSpaceActivityContext(record: AgentRecord): Promise<{ workspaceRoot: string; spaceFolder: string } | null> {
-  if (!record.spaceId || record.spaceId === '__workspace__') return null;
-  const workspace = getConfigValue('workspace');
-  if (!workspace) return null;
-  try {
-    const space = (await getSpace(record.spaceId));
-    if (!space?.folder) return null;
-    return { workspaceRoot: workspace, spaceFolder: space.folder };
-  } catch { return null; }
-}
-
-/** Append to the per-space activity log (non-fatal on failure). */
-async function logIntentActivity(record: AgentRecord, type: string, data: Record<string, any>): Promise<void> {
-  if (record.ephemeral) return;
-  const ctx = (await resolveSpaceActivityContext(record));
-  if (!ctx) return;
-  try {
-    await appendSpaceActivity(ctx.workspaceRoot, ctx.spaceFolder, type, { agentId: record.agentId, ...data });
-  } catch (error) {
-    console.error('[agent-service] Diagnostic activity log append failed:', error);
-  }
-}
-
 export function setupAgentEventListeners(session: CopilotSession, record: AgentRecord): void {
   const agentId = record.agentId;
   const chatChannel = `chat:event:${agentId}`;
@@ -2030,10 +1994,6 @@ export function setupAgentEventListeners(session: CopilotSession, record: AgentR
       toolName: d.toolName ?? '',
       args: d.arguments ?? d.toolArgs ?? {},
     });
-    (await logIntentActivity(record, 'agent.tool_start', {
-      toolName: d.toolName ?? '',
-      toolCallId: d.toolCallId ?? '',
-    }));
   });
 
   observeSession(session, 'tool.execution_progress', (event: any) => {
@@ -2068,12 +2028,6 @@ export function setupAgentEventListeners(session: CopilotSession, record: AgentR
       success,
       ...(errorMessage ? { error: errorMessage } : {}),
     });
-    (await logIntentActivity(record, 'agent.tool_complete', {
-      toolName: d.toolName ?? '',
-      toolCallId: d.toolCallId ?? '',
-      success,
-      ...(errorMessage ? { error: errorMessage } : {}),
-    }));
   });
 
   let pendingIdle: Promise<void> | undefined;
@@ -2106,7 +2060,6 @@ export function setupAgentEventListeners(session: CopilotSession, record: AgentR
         notifier.notifyRenderer('agent:completed', { agentId, summary: record.summary });
       }
       notifier.notifyRenderer(chatChannel, { type: 'session.idle' });
-      (await logIntentActivity(record, 'agent.completed', { summary: record.summary }));
 
       // Clean up sub-agent state
       subagentTracker.clearParent(agentId);
@@ -2153,7 +2106,6 @@ export function setupAgentEventListeners(session: CopilotSession, record: AgentR
         record.summary = NO_REPORT_SUMMARY;
         (await persistence.updateStatus(record));
         notifier.notifyRenderer('agent:completed', { agentId, summary: record.summary });
-        (await logIntentActivity(record, 'agent.completed', { summary: record.summary }));
       }
 
       // Ephemeral agents: remove from registry after a short delay so the
@@ -2185,7 +2137,6 @@ export function setupAgentEventListeners(session: CopilotSession, record: AgentR
       type: 'session.error',
       message: d.message || 'Unknown error',
     });
-    (await logIntentActivity(record, 'agent.failed', { error: d.message || 'Unknown error' }));
 
     // Clean up presence on failure too
     if (record.commentContext) {
@@ -2287,11 +2238,6 @@ function installSubagentSubscription(session: CopilotSession, record: AgentRecor
         description: d.description ?? d.agentDescription ?? '',
         agentId: d.agentId,
       });
-      (await logIntentActivity(record, 'subagent.started', {
-        subagentId: d.agentId,
-        name: d.name ?? d.agentName ?? '',
-        description: d.description ?? d.agentDescription ?? '',
-      }));
       return;
     }
 
@@ -2316,13 +2262,6 @@ function installSubagentSubscription(session: CopilotSession, record: AgentRecor
         totalTokens: d.totalTokens,
         totalToolCalls: d.totalToolCalls,
       });
-      (await logIntentActivity(record, 'subagent.completed', {
-        subagentId: d.agentId,
-        name: d.name ?? d.agentName ?? '',
-        durationMs: d.durationMs,
-        model: d.model,
-        totalTokens: d.totalTokens,
-      }));
       return;
     }
 
@@ -2344,11 +2283,6 @@ function installSubagentSubscription(session: CopilotSession, record: AgentRecor
         error: d.error ?? 'Unknown error',
         agentId: d.agentId,
       });
-      (await logIntentActivity(record, 'subagent.failed', {
-        subagentId: d.agentId,
-        name: d.name ?? d.agentName ?? '',
-        error: d.error ?? 'Unknown error',
-      }));
       return;
     }
 

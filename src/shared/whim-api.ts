@@ -61,7 +61,6 @@ export interface WhimAPI {
   respondEditorFlush(result: import('./ipc-contract').EditorFlushResult): void;
   // ── Spaces ──────────────────────────────────────────────
   create(input: IpcCommandArgs<'space:create'>[0]): Promise<IpcCommandResult<'space:create'>>;
-  list(): Promise<IpcCommandResult<'space:list'>>;
   listSpacePage(request?: import('./paging').SpacePageRequest): Promise<IpcCommandResult<'space:list-page'>>;
   getSpace(id: string): Promise<IpcCommandResult<'space:get'>>;
   listActivityPage(request?: import('./paging').ActivityPageRequest): Promise<IpcCommandResult<'activity:list-page'>>;
@@ -342,7 +341,6 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
     // ── Spaces ──────────────────────────────────────────────
     create: (input) =>
       ipcRenderer.invoke('space:create', input),
-    list: () => ipcRenderer.invoke('space:list'),
     listSpacePage: (request) => ipcRenderer.invoke('space:list-page', request),
     getSpace: (id) => ipcRenderer.invoke('space:get', id),
     listActivityPage: (request) => ipcRenderer.invoke('activity:list-page', request),

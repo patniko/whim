@@ -28,7 +28,7 @@ export function createPersistenceSchema(database: Database.Database): void {
     CREATE TABLE spaces (
       id TEXT PRIMARY KEY, description TEXT NOT NULL, body TEXT, raw_text TEXT,
       client TEXT, due_at TEXT, due_at_utc TEXT, recurrence TEXT,
-      completed_at TEXT, folder TEXT, session_id TEXT, source_skill_id TEXT,
+      completed_at TEXT, folder TEXT, source_skill_id TEXT,
       attachments TEXT DEFAULT '[]', canvas_content TEXT DEFAULT '',
       status TEXT NOT NULL DEFAULT 'captured',
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL

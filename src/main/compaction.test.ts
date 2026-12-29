@@ -18,13 +18,13 @@ vi.mock('./workspace', () => ({
 import {
   initDatabase,
   closeDatabase,
+  getDatabase,
   createSpace,
   createCanvasAgent,
   createAgentSession,
   createSubagentRecord,
   createSubagentToolCall,
   listSpaces,
-  listCanvasAgents,
   listAgentSessions,
   listSubagentRecords,
   listSubagentToolCalls,
@@ -263,7 +263,7 @@ describe('compactOldSegments', () => {
     fs.unlinkSync(dbPath);
     initDatabase(dbPath, logRoot);
     expect(listSpaces().find((s) => s.id === space.id)).toBeDefined();
-    expect(listCanvasAgents(space.id)).toHaveLength(1);
+    expect(getDatabase().prepare('SELECT * FROM canvas_agents WHERE space_id = ?').all(space.id)).toHaveLength(1);
     const restoredSession = listAgentSessions().find((s) => s.id === 'as-1');
     expect(restoredSession).toMatchObject({
       cca_job_id: 'job-compact',

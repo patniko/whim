@@ -5,11 +5,11 @@
  * This file is **types only** — no runtime code.
  */
 
-import type { Space, CreateSpaceInput, AgentAnchor, LinkPreviewMeta, RecurrenceResult, RecallMatch, Skill, SkillInvocationInput, SkillInvocationResult, SkillScheduleFrequency, CanvasTarget, SpaceCanvasArtifact, UpdateState, ExportFormat, ExportDestination, ActivityStats } from './types';
+import type { Space, CreateSpaceInput, AgentAnchor, RecurrenceResult, RecallMatch, Skill, SkillInvocationInput, SkillInvocationResult, SkillScheduleFrequency, CanvasTarget, SpaceCanvasArtifact, UpdateState, ExportFormat, ExportDestination, ActivityStats } from './types';
 import type { ChatEvent, ElicitationSchema, ElicitationFieldValue } from './chat-types';
 import type { SubagentInfo } from './subagent-types';
 import type { ScheduleOptions } from './skill-schedule';
-import type { SpacePageRequest, PageRequest, SpacePage, Page, ChatHistoryPage, AgentPageRequest, AgentPage } from './paging';
+import type { SpacePageRequest, PageRequest, SpacePage, ChatHistoryPage, AgentPageRequest, AgentPage } from './paging';
 
 // ---------------------------------------------------------------------------
 // Helper types needed by the contract that don't exist in shared/ yet
@@ -52,20 +52,6 @@ export type CanvasLinkTarget =
 export type SpaceUpdates = Partial<
   Pick<Space, 'description' | 'body' | 'client' | 'due_at' | 'due_at_utc' | 'status' | 'attachments'>
 >;
-
-export interface SpaceEvent {
-  id: string;
-  space_id: string;
-  event_type: string;
-  due_at: string | null;
-  due_at_utc: string | null;
-  completed_at: string | null;
-  recurrence_json: string | null;
-  created_at: string;
-  space_description: string | null;
-  space_client: string | null;
-  session_id: string | null;
-}
 
 export interface AgentListItem {
   agentId: string;
@@ -434,20 +420,14 @@ export interface IpcCommands {
   'storage:status': { args: []; result: StorageStatus };
   // ── Intents ──────────────────────────────────────────────
   'space:create': { args: [input: CreateSpaceInput]; result: Space };
-  'space:list': { args: []; result: Space[] };
   'space:list-page': { args: [request?: SpacePageRequest]; result: SpacePage };
   'space:get': { args: [id: string]; result: Space | null };
-  'space:events-page': { args: [request?: PageRequest]; result: Page<SpaceEvent> };
   'activity:list-page': { args: [request?: import('./paging').ActivityPageRequest]; result: import('./paging').ActivityPage };
   'space:update': { args: [id: string, updates: SpaceUpdates]; result: Space | null };
   'space:delete': { args: [id: string]; result: boolean };
   'space:dismiss-recurrence': { args: [id: string]; result: boolean };
-  'space:events': { args: [limit?: number]; result: SpaceEvent[] };
   'activity:stats': { args: [windowDays?: number]; result: ActivityStats };
   'space:resolve-date': { args: [dateText: string]; result: { due_at: string; due_at_utc: string | null } | null };
-  'space:classify': { args: [text: string]; result: { type: 'space' | 'query'; answer?: string } };
-  'space:summarize-title': { args: [canvasContent: string]; result: { title: string | null } };
-  'space:search': { args: [query: string]; result: Space[] };
   'space:unarchive': { args: [id: string]; result: Space | null };
 
   // ── Voice ────────────────────────────────────────────────
@@ -539,17 +519,12 @@ export interface IpcCommands {
   /** As `canvas:write`, then releases the document. `null` means nothing to save. */
   'canvas:close': { args: [spaceId: string, content: string | null, base?: string]; result: CanvasSaveResult };
   'canvas:paste-file': { args: [spaceId: string, filename: string, dataArray: number[]]; result: { relativePath?: string; filename?: string; error?: string } };
-  'canvas:resolve-attachment': { args: [spaceId: string, relativePath: string]; result: { path: string; mimeType: string } | { error: string } };
-  'canvas:fetch-link-meta': { args: [url: string]; result: LinkPreviewMeta };
   'canvas:history': { args: [spaceId: string]; result: { commits: CanvasCommit[]; error?: string } };
   'canvas:restore': { args: [spaceId: string, sha: string]; result: { success: boolean; error?: string } };
   'canvas:preview-version': { args: [spaceId: string, sha: string]; result: { content: string; error?: string } };
 
   // ── Canvas child pages ────────────────────────────────────
   'canvas:create-page': { args: [spaceId: string, pageName: string]; result: { success: boolean; page: string; error?: string } };
-  'canvas:read-page': { args: [spaceId: string, pageName: string]; result: { content: string; error?: string } };
-  'canvas:write-page': { args: [spaceId: string, pageName: string, content: string, base?: string]; result: CanvasSaveResult };
-  'canvas:close-page': { args: [spaceId: string, pageName: string, content: string | null, base?: string]; result: CanvasSaveResult };
   'canvas:list-pages': { args: [spaceId: string]; result: { pages: string[]; error?: string } };
   'canvas:open-link': { args: [spaceId: string, url: string]; result: { action: 'canvas' | 'external' | 'none'; error?: string } };
   /** What a link refers to, without opening it — see main/canvas/link-target.ts. */

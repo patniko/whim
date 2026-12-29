@@ -623,7 +623,7 @@ export async function gitPull(workspaceRoot: string): Promise<{ ok: true } | { e
   return enqueueGitOp(async () => {
     try {
       const branch = (await runGitOutput(workspaceRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
-      const { withStorageBarrier, applyIncomingChanges, syncCanvasContent, mergeSessionIds, getStorageGeneration } = await import('./storage');
+      const { withStorageBarrier, applyIncomingChanges, syncCanvasContent, getStorageGeneration } = await import('./storage');
       const generation = getStorageGeneration();
       await runGitNetwork(workspaceRoot, ['fetch', 'origin', branch]);
       if (generation !== getStorageGeneration()) throw new Error('Workspace changed during fetch');
@@ -632,8 +632,6 @@ export async function gitPull(workspaceRoot: string): Promise<{ ok: true } | { e
         try {
         await runGit(workspaceRoot, ['merge', '--ff-only', 'FETCH_HEAD']);
         await applyIncomingChanges();
-        const { getConfigValue } = await import('./config');
-        await mergeSessionIds(getConfigValue('sessions'));
         await syncCanvasContent(workspaceRoot);
         const { syncAllSkills } = await import('./skill-watcher');
         await syncAllSkills(workspaceRoot);

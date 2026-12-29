@@ -6,7 +6,7 @@ import { Space, Attachment, CanvasAgent, AgentSession, AgentChatEvent, CreateSpa
 import { appendEvent as appendLogEvent, replayLog, recoverLogTails, type AppendReceipt } from './eventlog';
 import { createPersistenceSchema } from './persistence-schema';
 import { createQueryIndexes, verifySearchCapabilities } from './query-index';
-import { querySpacePage, querySpaceEventPage, queryAgentPage, queryActivityPage } from './paged-queries';
+import { querySpacePage, queryAgentPage, queryActivityPage } from './paged-queries';
 import type { SpacePageRequest, PageRequest, AgentPageRequest } from '../shared/paging';
 import { queryChatHistoryPage } from './chat-history-page';
 import { syncDirectory } from './persistence-snapshot';
@@ -186,12 +186,9 @@ export function applyIncomingChanges(): void {
   }
   const location: [string, string] = [dbFilePath, logRoot];
   const workspaceRoot = path.dirname(path.dirname(dbFilePath));
-  const sessions = db.prepare('SELECT id, session_id FROM spaces WHERE session_id IS NOT NULL')
-    .all() as { id: string; session_id: string }[];
   const acknowledgedFiles = new Map(expectedLogFiles);
   try {
     initializeDatabase(...location, () => {
-      mergeSessionIds(Object.fromEntries(sessions.map(row => [row.id, row.session_id])));
       syncCanvasContent(workspaceRoot);
       indexSkills(workspaceRoot);
     });
@@ -354,14 +351,6 @@ function createSchema(database: Database.Database): void {
   `);
 }
 
-/** Inject per-machine session IDs from local config into the DB after replay. */
-export function mergeSessionIds(sessions: Record<string, string>): void {
-  const stmt = db.prepare('UPDATE spaces SET session_id = ? WHERE id = ?');
-  for (const [spaceId, sessionId] of Object.entries(sessions)) {
-    stmt.run(sessionId, spaceId);
-  }
-}
-
 function parseAttachments(raw: string | null | undefined): Attachment[] {
   if (!raw) return [];
   try { return JSON.parse(raw); } catch { return []; }
@@ -387,7 +376,6 @@ export function createSpace(input: CreateSpaceInput, sourceSkillId?: string): Sp
     recurrence: null,
     completed_at: null,
     folder,
-    session_id: null,
     source_skill_id: sourceSkillId ?? null,
     attachments: [],
     status: 'captured',
@@ -415,9 +403,9 @@ export function createSpace(input: CreateSpaceInput, sourceSkillId?: string): Sp
   });
 
   db.prepare(
-    `INSERT INTO spaces (id, description, body, raw_text, client, due_at, due_at_utc, recurrence, completed_at, folder, session_id, source_skill_id, attachments, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(space.id, space.description, space.body, space.raw_text, space.client, space.due_at, space.due_at_utc, space.recurrence, space.completed_at, space.folder, space.session_id, space.source_skill_id, JSON.stringify(space.attachments), space.status, space.created_at, space.updated_at);
+    `INSERT INTO spaces (id, description, body, raw_text, client, due_at, due_at_utc, recurrence, completed_at, folder, source_skill_id, attachments, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(space.id, space.description, space.body, space.raw_text, space.client, space.due_at, space.due_at_utc, space.recurrence, space.completed_at, space.folder, space.source_skill_id, JSON.stringify(space.attachments), space.status, space.created_at, space.updated_at);
   acknowledgeAppliedEvent();
 
   return space;
@@ -425,7 +413,7 @@ export function createSpace(input: CreateSpaceInput, sourceSkillId?: string): Sp
 
 export function getSpace(id: string): Space | null {
   const row = db.prepare(
-    `SELECT id, description, body, raw_text, client, due_at, due_at_utc, recurrence, completed_at, folder, session_id, source_skill_id, attachments, status, created_at, updated_at
+    `SELECT id, description, body, raw_text, client, due_at, due_at_utc, recurrence, completed_at, folder, source_skill_id, attachments, status, created_at, updated_at
      FROM spaces WHERE id = ?`
   ).get(id) as any | undefined;
   if (!row) return null;
@@ -434,7 +422,7 @@ export function getSpace(id: string): Space | null {
 
 export function listSpaces(): Space[] {
   const rows = db.prepare(
-    `SELECT id, description, body, raw_text, client, due_at, due_at_utc, recurrence, completed_at, folder, session_id, source_skill_id, attachments, status, created_at, updated_at
+    `SELECT id, description, body, raw_text, client, due_at, due_at_utc, recurrence, completed_at, folder, source_skill_id, attachments, status, created_at, updated_at
      FROM spaces
      ORDER BY
        CASE WHEN status = 'done' THEN 1 ELSE 0 END ASC,
@@ -448,10 +436,6 @@ export function listSpaces(): Space[] {
 
 export function listSpaceSummaries(request: SpacePageRequest = {}) {
   return querySpacePage(db, request);
-}
-
-export function listSpaceEventsPage(request: PageRequest = {}) {
-  return querySpaceEventPage(db, request);
 }
 
 export function listAgentSummaries(request: AgentPageRequest = {}) {
@@ -468,7 +452,7 @@ export function listActivityPage(request: import('../shared/paging').ActivityPag
 
 export function getSpaceSummary(id: string) {
   return db.prepare(`SELECT id, description, client, due_at, due_at_utc, recurrence, completed_at, folder,
-    session_id, source_skill_id, status, created_at, updated_at FROM spaces WHERE id=?`).get(id) as import('../shared/paging').SpaceSummary | undefined ?? null;
+    source_skill_id, status, created_at, updated_at FROM spaces WHERE id=?`).get(id) as import('../shared/paging').SpaceSummary | undefined ?? null;
 }
 
 export function invalidateCanvasMetadata(file?: string): void {
@@ -539,37 +523,6 @@ export function logSpaceEvent(spaceId: string, eventType: string, data: { due_at
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(eventId, spaceId, eventType, data.due_at ?? null, data.due_at_utc ?? null, data.completed_at ?? null, data.recurrence_json ?? null, now);
   acknowledgeAppliedEvent();
-}
-
-export interface SpaceEvent {
-  id: string;
-  space_id: string;
-  event_type: string;
-  due_at: string | null;
-  due_at_utc: string | null;
-  completed_at: string | null;
-  recurrence_json: string | null;
-  created_at: string;
-  space_description: string | null;
-  space_client: string | null;
-  session_id: string | null;
-}
-
-export function listSpaceEvents(limit = 100): SpaceEvent[] {
-  return db.prepare(
-    `SELECT e.id, e.space_id, e.event_type, e.due_at, e.due_at_utc, e.completed_at, e.recurrence_json, e.created_at,
-            i.description AS space_description, i.client AS space_client, i.session_id
-     FROM space_events e
-     LEFT JOIN spaces i ON e.space_id = i.id
-     ORDER BY e.created_at DESC
-     LIMIT ?`
-  ).all(limit) as SpaceEvent[];
-}
-
-/** Set session_id on an space — local only, not logged (per-machine). */
-export function setSpaceSessionId(spaceId: string, sessionId: string): void {
-  db.prepare('UPDATE spaces SET session_id = ? WHERE id = ?')
-    .run(sessionId, spaceId);
 }
 
 export function deleteSpace(id: string): boolean {
@@ -646,7 +599,7 @@ export function updateCanvasContent(spaceId: string, content: string): { title: 
  */
 export function getLatestSpaceForSkill(skillId: string): Space | null {
   const row = db.prepare(
-    `SELECT id, description, body, raw_text, client, due_at, due_at_utc, recurrence, completed_at, folder, session_id, source_skill_id, attachments, status, created_at, updated_at
+    `SELECT id, description, body, raw_text, client, due_at, due_at_utc, recurrence, completed_at, folder, source_skill_id, attachments, status, created_at, updated_at
      FROM spaces WHERE source_skill_id = ?
      ORDER BY created_at DESC LIMIT 1`
   ).get(skillId) as any | undefined;
@@ -662,18 +615,6 @@ export function hasActiveAgentForSpace(spaceId: string): boolean {
      LIMIT 1`
   ).get(spaceId);
   return !!row;
-}
-
-/** Search spaces by description, body, or canvas content. */
-export function searchSpaces(query: string): Space[] {
-  const like = `%${query}%`;
-  const rows = db.prepare(
-    `SELECT id, description, body, raw_text, client, due_at, due_at_utc, recurrence, completed_at, folder, session_id, source_skill_id, attachments, status, created_at, updated_at
-     FROM spaces
-     WHERE description LIKE ? OR body LIKE ? OR canvas_content LIKE ?
-     ORDER BY updated_at DESC`
-  ).all(like, like, like) as any[];
-  return rows.map(r => ({ ...r, attachments: parseAttachments(r.attachments) }));
 }
 
 // ── Canvas Agents ─────────────────────────────────────────
@@ -714,13 +655,6 @@ export function updateCanvasAgentStatus(id: string, status: 'running' | 'waiting
   updates.push(id);
   db.prepare(sql).run(...updates);
   acknowledgeAppliedEvent();
-}
-
-export function listCanvasAgents(spaceId: string): CanvasAgent[] {
-  return db.prepare(
-    `SELECT id, space_id, selected_text, session_id, pid, status, created_at, updated_at
-     FROM canvas_agents WHERE space_id = ? ORDER BY created_at DESC`
-  ).all(spaceId) as CanvasAgent[];
 }
 
 export function listAllRunningAgents(): CanvasAgent[] {
@@ -901,13 +835,6 @@ export function listAgentChatEvents(agentId: string): AgentChatEvent[] {
     `SELECT seq, event_id, type, timestamp, payload
      FROM agent_chat_events WHERE agent_id = ? ORDER BY seq ASC`
   ).all(agentId) as AgentChatEvent[];
-}
-
-/** Remove all persisted chat events for an agent. */
-export function clearAgentChatEvents(agentId: string): void {
-  appendEvent(logRoot, 'agent_chat.cleared', { agent_id: agentId });
-  db.prepare('DELETE FROM agent_chat_events WHERE agent_id = ?').run(agentId);
-  acknowledgeAppliedEvent();
 }
 
 // ── Skills ────────────────────────────────────────────────

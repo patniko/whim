@@ -53,7 +53,6 @@ vi.mock('../storage', () => ({
     if (world.database) world.log.push(`close ${path.basename(world.database)}`);
     world.database = null;
   },
-  mergeSessionIds: async () => {},
   syncCanvasContent: async () => { throw new Error('The index is broken'); },
   withWorkspaceContext: (run: () => unknown) => run(),
 }));

@@ -9,7 +9,6 @@ import {
   listAgentSessions,
   appendAgentChatEvent,
   listAgentChatEvents,
-  clearAgentChatEvents,
   listAgentHistoryPage,
 } from '../storage';
 import type { AgentSession, AgentChatEvent, CanvasAgent } from '../../shared/types';
@@ -91,10 +90,5 @@ export class AgentPersistence {
   /** Read the persisted transcript for an agent, ordered oldest-first. */
   async listChatEvents(agentId: string): Promise<AgentChatEvent[]> {
     return await listAgentChatEvents(agentId);
-  }
-
-  /** Discard persisted transcript for an agent. */
-  async clearChatEvents(agentId: string): Promise<void> {
-    await clearAgentChatEvents(agentId);
   }
 }

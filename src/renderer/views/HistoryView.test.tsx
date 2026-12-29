@@ -31,7 +31,7 @@ function fixture() {
     key: `${restored.has(id) ? 'event' : 'space'}-${id}`,
     kind: restored.has(id) ? 'event' : 'space', spaceId: restored.has(id) ? null : id,
     title: id, at: Date.parse('2026-09-10T12:00:00Z'), icon: '', variant: 'completed',
-    client: null, agentCount: 0, hasSession: false, duration: '', rescheduled: 0,
+    client: null, agentCount: 0, duration: '', rescheduled: 0,
   });
   const agent = (agentId: string): AgentListAllItem => ({
     agentId, sessionId: agentId, spaceId: 'later-note', status: 'completed', summary: '',
@@ -198,7 +198,7 @@ describe('Activity', () => {
   };
   const row = (id: string, at: Date): ActivityRow => ({
     key: id, kind: 'space', spaceId: id, title: id, at: at.getTime(), icon: '✓', variant: 'completed',
-    client: null, agentCount: 0, hasSession: false, duration: '', rescheduled: 0,
+    client: null, agentCount: 0, duration: '', rescheduled: 0,
   });
 
   it('starts each day with its name', async () => {

@@ -2,10 +2,9 @@ import { registerIpcHandler } from './registry';
 import { shell, BrowserWindow } from 'electron';
 import { isInitialized, getSpace, getSkill, assignSpaceFolder, updateCanvasContent } from '../storage';
 import { getConfigValue } from '../config';
-import { scheduleAutoCommit, resolveAttachmentPath, getMimeType, getSpaceHistory, restoreSpaceVersion, getSpaceVersionContent, resolveSpaceFolder, resolvePagePath } from '../workspace';
+import { scheduleAutoCommit, getSpaceHistory, restoreSpaceVersion, getSpaceVersionContent, resolveSpaceFolder, resolvePagePath } from '../workspace';
 import { initSpaceCanvas, ensureSpaceCanvas, readCanvas, saveAttachment, createPage, readPage, listPages } from '../storage';
 import { parseFrontmatter, serializeFrontmatter } from '../frontmatter';
-import { fetchLinkPreview } from '../services/link-preview';
 import { startWatching, stopWatching } from '../canvas-watcher';
 import { mirrorRendererEvent } from '../web/event-hub';
 import { forgetCanvasEditorContent, rememberCanvasEditorContent, writeEditorFileWithMergeAsync, writeMainCanvasWithMergeAsync, type CanvasWriteResult } from '../services/canvas-editor-state';
@@ -45,10 +44,6 @@ function parseSyntheticPageId(spaceId: string): { realSpaceId: string; pageName:
   } catch {
     return null;
   }
-}
-
-function pageEditorId(spaceId: string, pageName: string): string {
-  return `__page__${spaceId}/${encodeURIComponent(pageName)}`;
 }
 
 function notifyEditorContentUpdated(editorId: string, content: string): void {
@@ -328,21 +323,6 @@ export function registerCanvasHandlers(): void {
     return result;
   });
 
-  // ── Attachment file serving ───────────────────────────
-  registerIpcHandler('canvas:resolve-attachment', async (_event, spaceId: string, relativePath: string) => {
-    const workspace = getConfigValue('workspace');
-    if (!workspace || !isInitialized()) return { error: 'no_workspace' };
-
-    const space = (await getSpace(spaceId));
-    if (!space || !space.folder) return { error: 'not_found' };
-
-    const absPath = resolveAttachmentPath(workspace, space.folder, relativePath);
-    if (!absPath) return { error: 'not_found' };
-
-    const mimeType = getMimeType(absPath);
-    return { path: absPath, mimeType };
-  });
-
   // ── Read file from space folder (for canvas storage) ──
   registerIpcHandler('canvas:read-file', async (_event, spaceId: string, relativePath: string) => {
     const workspace = getConfigValue('workspace');
@@ -368,11 +348,6 @@ export function registerCanvasHandlers(): void {
     if (!space || !space.folder) return;
 
     shell.openPath(resolveSpaceFolder(workspace, space.folder));
-  });
-
-  // ── Link preview ──────────────────────────────────────
-  registerIpcHandler('canvas:fetch-link-meta', async (_event, url: string) => {
-    return fetchLinkPreview(url);
   });
 
   // ── Canvas history ──────────────────────────────────────
@@ -419,17 +394,6 @@ export function registerCanvasHandlers(): void {
     return getSpaceVersionContent(workspace, space.folder, sha);
   });
 
-  registerIpcHandler('canvas:read-activity-log', async (_event, spaceId: string) => {
-    const workspace = getConfigValue('workspace');
-    if (!workspace || !isInitialized()) return { events: [], error: 'no_workspace' };
-
-    const space = (await getSpace(spaceId));
-    if (!space || !space.folder) return { events: [], error: 'not_found' };
-
-    const { readSpaceActivityLog } = await import('../storage');
-    return { events: await readSpaceActivityLog(workspace, space.folder) };
-  });
-
   // ── Child pages ──────────────────────────────────────────
   registerIpcHandler('canvas:create-page', async (_event, spaceId: string, pageName: string) => {
     const workspace = getConfigValue('workspace');
@@ -449,73 +413,6 @@ export function registerCanvasHandlers(): void {
 
     scheduleAutoCommit(workspace);
     return { success: true, page: result.page };
-  });
-
-  registerIpcHandler('canvas:read-page', async (_event, spaceId: string, pageName: string) => {
-    const workspace = getConfigValue('workspace');
-    if (!workspace || !isInitialized()) return { content: '', error: 'no_workspace' };
-
-    const space = (await getSpace(spaceId));
-    if (!space) return { content: '', error: 'not_found' };
-
-    let folder = space.folder;
-    if (!folder) {
-      folder = (await initSpaceCanvas(workspace, spaceId, space.description, space.body));
-      (await assignSpaceFolder(spaceId, folder));
-    }
-
-    const result = (await readPage(workspace, folder, pageName));
-    if ('error' in result) return { content: '', error: result.error };
-    const editorId = pageEditorId(spaceId, pageName);
-    const resolvedPage = resolvePagePath(workspace, folder, pageName);
-    if (!('error' in resolvedPage)) {
-      rememberCanvasEditorContent(editorId, result.content);
-      watchEditorFile(editorId, resolvedPage.path);
-    }
-    return { content: result.content };
-  });
-
-  registerIpcHandler('canvas:write-page', async (_event, spaceId: string, pageName: string, content: string) => {
-    const workspace = getConfigValue('workspace');
-    if (!workspace || !isInitialized()) return { success: false, error: 'no_workspace' };
-
-    const space = (await getSpace(spaceId));
-    if (!space) return { success: false, error: 'not_found' };
-
-    let folder = space.folder;
-    if (!folder) {
-      folder = (await initSpaceCanvas(workspace, spaceId, space.description, space.body));
-      (await assignSpaceFolder(spaceId, folder));
-    }
-
-    const resolvedPage = resolvePagePath(workspace, folder, pageName);
-    if ('error' in resolvedPage) return { success: false, error: resolvedPage.error };
-    const editorId = pageEditorId(spaceId, pageName);
-    return writeEditorFileWithMergeAsync(editorId, resolvedPage.path, content, async (contentToWrite, expected) => {
-      await writeDocument({ filePath: resolvedPage.path, root: workspace, content: contentToWrite, expected });
-    });
-  });
-
-  registerIpcHandler('canvas:close-page', async (_event, spaceId: string, pageName: string, content: string) => {
-    const workspace = getConfigValue('workspace');
-    if (!workspace || !isInitialized()) return { success: false, error: 'no_workspace' };
-
-    const space = (await getSpace(spaceId));
-    if (!space) return { success: false, error: 'not_found' };
-
-    let folder = space.folder;
-    if (!folder) {
-      folder = (await initSpaceCanvas(workspace, spaceId, space.description, space.body));
-      (await assignSpaceFolder(spaceId, folder));
-    }
-
-    const resolvedPage = resolvePagePath(workspace, folder, pageName);
-    if ('error' in resolvedPage) return { success: false, error: resolvedPage.error };
-    const editorId = pageEditorId(spaceId, pageName);
-    const result = await writeEditorFileWithMergeAsync(editorId, resolvedPage.path, content, async (contentToWrite, expected) => {
-      await writeDocument({ filePath: resolvedPage.path, root: workspace, content: contentToWrite, expected });
-    });
-    return closeSucceeded(result, workspace, editorId);
   });
 
   registerIpcHandler('canvas:list-pages', async (_event, spaceId: string) => {

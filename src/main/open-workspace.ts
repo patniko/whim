@@ -12,7 +12,7 @@ import { initCopilot, shutdownCopilot } from './ai';
 import { closeAllArtifactWindows } from './canvas/artifact-window';
 import { stopAllWatchers } from './canvas-watcher';
 import { restoreActiveCloudPollers, stopAllCloudPollers } from './cloud-agent-poller';
-import { getActiveProfileId, getConfig, getConfigValue, setActiveProfile, setConfigValue } from './config';
+import { getActiveProfileId, getConfigValue, setActiveProfile, setConfigValue } from './config';
 import { startGitSync, stopGitSync } from './git-sync';
 import { flushEditors } from './lifecycle';
 import { notifyAllWindows } from './notify';
@@ -21,7 +21,7 @@ import { startScheduler, stopScheduler } from './services/scheduler';
 import { startSkillWatcher, stopSkillWatcher } from './skill-watcher';
 import {
   closeDatabase, getStorageGeneration, getStorageReadiness, initDatabase, initWorkspace, isInitialized,
-  mergeSessionIds, syncCanvasContent, withWorkspaceContext,
+  syncCanvasContent, withWorkspaceContext,
 } from './storage';
 import { startStorageMaintenance, stopStorageMaintenance } from './storage-maintenance';
 import { syncWebRemoteServer } from './web/server';
@@ -188,7 +188,6 @@ async function open(dir: string): Promise<void> {
   try {
     await withWorkspaceContext(() => initWorkspace(dir));
     await withWorkspaceContext(() => initDatabase(getDbPath(dir), getLogRoot(dir)));
-    await withWorkspaceContext(() => mergeSessionIds(getConfig().sessions));
     opened = dir;
   } catch (error) {
     await closeDatabase().catch(() => {}); // The first error says why.

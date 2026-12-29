@@ -21,6 +21,7 @@ vi.mock('./workspace', () => ({
 
 import {
   initDatabase,
+  getDatabase,
   createSpace,
   getSpace,
   listSpaces,
@@ -29,10 +30,8 @@ import {
   deleteSpace,
   assignSpaceFolder,
   logSpaceEvent,
-  listSpaceEvents,
   createCanvasAgent,
   updateCanvasAgentStatus,
-  listCanvasAgents,
   createAgentSession,
   updateAgentSessionStatus,
   getAgentSession,
@@ -53,6 +52,8 @@ function setup() {
 function rebuild() {
   initDatabase(dbPath, eventLogPath);
 }
+
+const rowsOf = (table: string) => getDatabase().prepare(`SELECT * FROM ${table} ORDER BY rowid`).all() as any[];
 
 function makeCanvasAgent(spaceId: string, overrides: Partial<CanvasAgent> = {}): CanvasAgent {
   const now = new Date().toISOString();
@@ -208,7 +209,7 @@ describe('Event log ↔ Database integration', () => {
       createCanvasAgent(agent);
 
       // Verify pre-rebuild
-      const agentsBefore = listCanvasAgents(space.id);
+      const agentsBefore = rowsOf('canvas_agents');
       expect(agentsBefore).toHaveLength(1);
       expect(agentsBefore[0].status).toBe('running');
 
@@ -217,7 +218,7 @@ describe('Event log ↔ Database integration', () => {
 
       rebuild();
 
-      const agentsAfter = listCanvasAgents(space.id);
+      const agentsAfter = rowsOf('canvas_agents');
       expect(agentsAfter).toHaveLength(1);
       expect(agentsAfter[0].id).toBe(agent.id);
       expect(agentsAfter[0].status).toBe('completed');
@@ -264,12 +265,12 @@ describe('Event log ↔ Database integration', () => {
         completed_at: '2025-06-15T10:00:00Z',
       });
 
-      const eventsBefore = listSpaceEvents();
+      const eventsBefore = rowsOf('space_events');
       expect(eventsBefore).toHaveLength(2);
 
       rebuild();
 
-      const eventsAfter = listSpaceEvents();
+      const eventsAfter = rowsOf('space_events');
       expect(eventsAfter).toHaveLength(2);
 
       const scheduled = eventsAfter.find(e => e.event_type === 'scheduled')!;
