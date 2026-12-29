@@ -71,6 +71,6 @@ export const scheduledRunLabels: Record<ScheduledRunStatus, string> = {
   ready: 'Ready',
   empty: 'Nothing to follow up on',
   partial: 'Partial result',
-  'needs-connection': 'Needs connection',
+  'needs-connection': 'Needs access',
   failed: 'Failed',
 };

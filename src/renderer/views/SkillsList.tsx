@@ -23,19 +23,7 @@ export interface SkillsListActions {
 
 function nextRunLabel(nextRunAt: string | null): string {
   if (!nextRunAt) return '';
-  const due = new Date(nextRunAt);
-  if (Number.isNaN(due.getTime())) return '';
-  const diffMs = due.getTime() - Date.now();
-  const overdue = diffMs < 0;
-  const absMins = Math.floor(Math.abs(diffMs) / 60000);
-  if (overdue) {
-    if (absMins < 60) return `overdue ${absMins}m`;
-    return 'overdue';
-  }
-  if (absMins < 60) return `in ${absMins}m`;
-  const absHrs = Math.floor(absMins / 60);
-  if (absHrs < 24) return `in ${absHrs}h`;
-  return due.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+  return Date.parse(nextRunAt) < Date.now() ? 'overdue' : formatScheduleDate(nextRunAt);
 }
 
 const SkillRow = React.memo(function SkillRow({ skill, actions }: { skill: Skill; actions: SkillsListActions }) {

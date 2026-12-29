@@ -559,7 +559,7 @@ describe('scheduled completion', () => {
     expect((await finishScheduledResult(context)).status).toBe('needs-connection');
     expect(fs.readFileSync(canvas, 'utf-8')).toContain('Slack requires sign-in.');
     expect(native.created).toHaveBeenCalledWith(expect.objectContaining({
-      title: 'Follow-ups - Sep 6, 2026: Needs connection', body: 'Nothing was saved. Slack requires sign-in.',
+      title: 'Follow-ups - Sep 6, 2026: Needs access', body: 'Nothing was saved. Slack requires sign-in.',
     }));
   });
 

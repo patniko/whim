@@ -16,7 +16,7 @@ export function formatScheduleDate(value: string, now = Date.now()): string {
   if (minutes < 1) return 'soon';
   if (minutes < 60) return `in ${minutes}m`;
   if (minutes < 1440) return `in ${Math.floor(minutes / 60)}h`;
-  return date.toLocaleDateString();
+  return date.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
 }
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
