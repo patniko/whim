@@ -12,6 +12,7 @@ const COMPOSITION_POLL_MS = 100;
 /** In a browser, the reply to a save can overtake older announcements by about this much. */
 const ECHO_WAIT_MS = 250;
 const ECHO_WINDOW_MS = 5000;
+const SAVE_FAILED = 'Couldn’t save. Trying again soon…';
 
 const delay = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); });
 
@@ -26,6 +27,8 @@ export interface DocumentEditor {
   write(content: string, base: string): Promise<CanvasSaveResult>;
   onDirtyChange(dirty: boolean): void;
   onStatus(message: string, clearAfterMs?: number): void;
+  /** Why the text can't be saved, for as long as that is so. Otherwise empty. */
+  onProblem(reason: string): void;
 }
 
 /**
@@ -114,8 +117,9 @@ export class OpenDocument {
   }
 
   /** Tell the host, whose errors must not keep anything from being saved. */
-  private report(message: string, clearAfterMs?: number): void {
+  private report(message: string, clearAfterMs?: number, problem = ''): void {
     try {
+      this.editor.onProblem(problem);
       this.editor.onDirtyChange(this.edited);
       this.editor.onStatus(message, clearAfterMs);
     } catch (error) {
@@ -155,16 +159,14 @@ export class OpenDocument {
       if (sent !== this.base) result = await this.editor.write(sent, this.base);
     } catch (error) {
       console.error('[canvas] Could not save:', error);
-      result = { success: false, error: 'write_failed' };
+      result = { success: false };
     }
     end(result.success);
     if (this.closed.signal.aborted) return result;
     if (!result.success) {
       this.saveIn(RETRY_DELAY_MS);
-      this.report(result.error === 'not_found'
-        ? 'This canvas was deleted. Copy your text to keep it.'
-        : 'Couldn’t save. Trying again soon…');
-      return result;
+      this.report(SAVE_FAILED, undefined, result.error);
+      return { success: false, error: result.error ?? SAVE_FAILED };
     }
     this.savedAt = Date.now();
     // Edits made since then build on the text that was sent.

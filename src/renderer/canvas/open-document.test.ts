@@ -13,7 +13,7 @@ afterEach(() => {
 /** A document on screen, typed into by assigning `screen`. */
 function openDocument(content: string, write: (content: string, base: string) => Promise<CanvasSaveResult>) {
   const editor = {
-    screen: content, composing: false, status: '', dirty: false,
+    screen: content, composing: false, status: '', problem: '', dirty: false,
     read: vi.fn(() => editor.screen),
     isComposing: vi.fn(() => editor.composing),
     write: vi.fn(write),
@@ -26,6 +26,7 @@ function openDocument(content: string, write: (content: string, base: string) =>
     write: editor.write,
     onDirtyChange: editor.onDirtyChange,
     onStatus: status => { editor.status = status; },
+    onProblem: problem => { editor.problem = problem; },
   });
   const type = (text: string) => {
     editor.screen = text;
@@ -70,15 +71,18 @@ describe('an open document', () => {
     expect(editor.write).toHaveBeenLastCalledWith('a12\n\nb by agent', 'a1\n\nb by agent');
   });
 
-  it('says when a save failed and tries again', async () => {
-    let works = false;
-    const { document, editor, type } = openDocument('a', async () => works ? { success: true } : { success: false, error: 'merge_stale: x' });
+  it('says that and why a save failed, and tries again', async () => {
+    const { document, editor, type } = openDocument('a', saved);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    editor.write.mockRejectedValueOnce(new Error('disconnected'));
+    editor.write.mockResolvedValueOnce({ success: false, error: 'Your disk is full.' });
     type('b');
-    expect((await document.save()).success).toBe(false);
-    expect(editor.status).toBe('Couldn’t save. Trying again soon…');
-    works = true;
+    expect(await document.save()).toEqual({ success: false, error: 'Couldn’t save. Trying again soon…' });
+    expect(editor).toMatchObject({ dirty: true, status: 'Couldn’t save. Trying again soon…', problem: '' });
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(editor).toMatchObject({ dirty: false, status: 'Saved ✓' });
+    expect(editor).toMatchObject({ dirty: true, status: 'Couldn’t save. Trying again soon…', problem: 'Your disk is full.' });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(editor).toMatchObject({ dirty: false, status: 'Saved ✓', problem: '' });
   });
 
   it.each([['works', saved], ['fails', failed]])('saves every ten seconds while someone types without a pause, when that %s', async (_name, write) => {

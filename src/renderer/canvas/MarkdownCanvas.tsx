@@ -148,6 +148,7 @@ export const MarkdownCanvas = forwardRef<MarkdownCanvasHandle, MarkdownCanvasPro
 
     // ── Messages ───────────────────────────────────────────
     const [notice, setNotice] = useState('');
+    const [saveProblem, setSaveProblem] = useState('');
     const noticeTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
     const statusTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
     /** Say what could not be done, and what to do about it. */
@@ -199,6 +200,7 @@ export const MarkdownCanvas = forwardRef<MarkdownCanvasHandle, MarkdownCanvasPro
         host.current.onSaveStatus(message);
         if (clearAfterMs) statusTimerRef.current = setTimeout(() => host.current.onSaveStatus(''), clearAfterMs);
       },
+      onProblem: setSaveProblem,
     });
     useEffect(() => () => openDocument.close(), [openDocument]);
 
@@ -513,7 +515,9 @@ export const MarkdownCanvas = forwardRef<MarkdownCanvasHandle, MarkdownCanvasPro
     useImperativeHandle(ref, () => ({
       save: () => openDocument.save(),
       finish: async () => {
-        if (await recorderRef.current?.finish() === false) return { success: false, error: 'recording_not_saved' };
+        if (await recorderRef.current?.finish() === false) {
+          return { success: false, error: 'A recording isn’t saved yet. Try again, or discard it.' };
+        }
         await Promise.race([
           Promise.allSettled(workRef.current),
           new Promise(resolve => setTimeout(resolve, FINISH_WAIT_MS)),
@@ -702,7 +706,7 @@ export const MarkdownCanvas = forwardRef<MarkdownCanvasHandle, MarkdownCanvasPro
             onProblem={notify}
           />
         )}
-        <div role="status">{notice && <div className="canvas-notice">{notice}</div>}</div>
+        <div role="status">{(notice || saveProblem) && <div className="canvas-notice">{notice || saveProblem}</div>}</div>
         {showLinkPicker && <SpaceLinkPicker onSelect={linkSpace} onDismiss={closeLinkPicker} />}
       </div>
     );

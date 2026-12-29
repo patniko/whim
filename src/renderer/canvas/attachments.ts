@@ -26,15 +26,16 @@ export async function addFile(documentId: string, file: File): Promise<AddedFile
   if (file.size > MAX_FILE_MB * 1024 * 1024) {
     throw new Error(`“${file.name}” is larger than ${MAX_FILE_MB} MB, so it can’t be added.`);
   }
+  let reason: string | undefined;
   try {
     const data = Array.from(new Uint8Array(await file.arrayBuffer()));
     const { relativePath, filename, error } = await whimAPI.pasteFile(documentId, file.name, data);
     if (relativePath) return { name: filename ?? file.name, path: relativePath };
-    console.error('[canvas] Could not add a file:', error);
+    reason = error;
   } catch (error) {
     console.error('[canvas] Could not add a file:', error);
   }
-  throw new Error(`Couldn’t add “${file.name}”.`);
+  throw new Error(reason ? `“${file.name}”: ${reason}` : `Couldn’t add “${file.name}”.`);
 }
 
 /** How an added file appears in the text: pictures as they are, anything else as a link. */

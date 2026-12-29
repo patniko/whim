@@ -180,13 +180,16 @@ describe('what a canvas writes', () => {
 
   it('waits when saving fails: the canvas stays open with its text', async () => {
     const { file, status } = await open('one\n');
-    file.error = 'write_failed';
+    file.error = 'Your disk is full.';
     await caretAfter('one');
     await type('!');
-    expect((await close()).success).toBe(false);
+    expect(await close()).toEqual({ success: false, error: 'Your disk is full.' });
     expect(text()).toBe('one!\n');
     expect(status).toHaveBeenLastCalledWith('Couldn’t save. Trying again soon…');
+    expect(notice()).toBe('Your disk is full.');
     file.error = undefined;
+    await act(async () => { await canvas.saveCanvas(); });
+    expect(notice()).toBeUndefined();
     expect((await close()).success).toBe(true);
     expect(file.text).toBe('one!\n');
     expect(text()).toBeNull();
@@ -411,11 +414,16 @@ describe('files', () => {
   });
 
   it('that cannot be added are named in a message', async () => {
-    await open('a\n', { api: { pasteFile: async () => ({ error: 'no_workspace' }) } });
+    const pasteFile = async (_id: string, filename: string) => {
+      if (filename === 'c.txt') throw new Error('disconnected');
+      return { error: 'Your disk is full.' };
+    };
+    await open('a\n', { api: { pasteFile } });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
     const large = new File(['x'], 'big.mov');
     Object.defineProperty(large, 'size', { value: 26 * 1024 * 1024 });
-    await give(view().dom, 'drop', [large, new File(['x'], 'b.txt')]);
-    expect(notice()).toBe('“big.mov” is larger than 25 MB, so it can’t be added. Couldn’t add “b.txt”.');
+    await give(view().dom, 'drop', [large, new File(['x'], 'b.txt'), new File(['x'], 'c.txt')]);
+    expect(notice()).toBe('“big.mov” is larger than 25 MB, so it can’t be added. “b.txt”: Your disk is full. Couldn’t add “c.txt”.');
     expect(text()).toBe('a\n');
   });
 
@@ -534,11 +542,11 @@ describe('voice clips', () => {
 
   it('that cannot be saved keep the canvas open until they are saved or discarded', async () => {
     let works = false;
-    const pasteFile = async (_id: string, filename: string) => works ? { filename, relativePath: `uploads/${filename}` } : { error: 'x' };
+    const pasteFile = async (_id: string, filename: string) => works ? { filename, relativePath: `uploads/${filename}` } : { error: 'Your disk is full.' };
     const { file } = await open('a\n', { api: { pasteFile } });
     await record();
-    expect((await close()).success).toBe(false);
-    expect(notice()).toMatch(/^Couldn’t add “voice-\d+\.webm”\.$/);
+    expect(await close()).toEqual({ success: false, error: 'A recording isn’t saved yet. Try again, or discard it.' });
+    expect(notice()).toMatch(/^“voice-\d+\.webm”: Your disk is full\.$/);
     works = true;
     await click(button('Try again'));
     await wait(20);
