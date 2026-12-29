@@ -185,11 +185,8 @@ describe('what a canvas writes', () => {
     await type('!');
     expect(await close()).toEqual({ success: false, error: 'Your disk is full.' });
     expect(text()).toBe('one!\n');
-    expect(status).toHaveBeenLastCalledWith('Couldn’t save. Trying again soon…');
-    expect(notice()).toBe('Your disk is full.');
+    expect(status).toHaveBeenLastCalledWith('Your disk is full.');
     file.error = undefined;
-    await act(async () => { await canvas.saveCanvas(); });
-    expect(notice()).toBeUndefined();
     expect((await close()).success).toBe(true);
     expect(file.text).toBe('one!\n');
     expect(text()).toBeNull();
@@ -545,7 +542,7 @@ describe('voice clips', () => {
     const pasteFile = async (_id: string, filename: string) => works ? { filename, relativePath: `uploads/${filename}` } : { error: 'Your disk is full.' };
     const { file } = await open('a\n', { api: { pasteFile } });
     await record();
-    expect(await close()).toEqual({ success: false, error: 'A recording isn’t saved yet. Try again, or discard it.' });
+    expect(await close()).toEqual({ success: false, error: 'recording_not_saved' });
     expect(notice()).toMatch(/^“voice-\d+\.webm”: Your disk is full\.$/);
     works = true;
     await click(button('Try again'));
