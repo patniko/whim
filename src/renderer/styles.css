@@ -6682,16 +6682,11 @@ body.dark .agent-card-canvas-btn:hover { background: rgba(165, 148, 232, 0.1); }
 body.dark .agent-card-yolo-btn.active { background: rgba(245, 158, 11, 0.15); }
 body.dark .agent-card-remote-btn.active { background: rgba(59, 130, 246, 0.15); }
 body.dark .agent-card-sandbox-btn.active { background: rgba(34, 197, 94, 0.15); }
-body.dark .persona-sandbox-info { color: rgba(255, 255, 255, 0.35); }
-body.dark .persona-save-toast { color: #4ade80; background: rgba(34, 197, 94, 0.1); border-color: rgba(34, 197, 94, 0.2); }
 body.dark .remote-overlay-panel { background: #1e1e1e; }
 body.dark .remote-overlay-header { border-bottom-color: rgba(255, 255, 255, 0.08); }
 body.dark .remote-overlay-close:hover { background: rgba(255, 255, 255, 0.05); }
 body.dark .remote-overlay-qr { background: #fff; border-color: rgba(255, 255, 255, 0.1); }
 body.dark .remote-overlay-disable:hover { background: rgba(239, 68, 68, 0.1); }
-body.dark .letter-glow { color: #c7d2fe; text-shadow: 0 0 8px rgba(165, 148, 232, 0.8), 0 0 2px rgba(199, 210, 254, 0.6); }
-body.dark .space-desc.refined { animation: refinedSettleDark 0.6s ease forwards; }
-@keyframes refinedSettleDark { 0% { color: #c7d2fe; } 100% { color: #e0e0e0; } }
 
 body.dark .empty-state { color: var(--text-muted); }
 body.dark .recall-hint { color: rgba(255, 255, 255, 0.6); background: rgba(124, 102, 220, 0.08); }
@@ -8672,14 +8667,9 @@ body.dark .chat-reasoning-content { background: rgba(0, 0, 0, 0.25); }
   opacity: 0.85;
 }
 
-/* ── User Input Tile ─────────────────────────────────────── */
-/* ── Elicitation Tile ────────────────────────────────────── */
-/* Dark mode – elicitation */
 body.dark .chat-prompt-bar { border-top-color: rgba(255, 255, 255, 0.06); }
 body.dark .chat-prompt-input-wrap { background: rgba(255, 255, 255, 0.04); border-color: rgba(255, 255, 255, 0.08); }
 body.dark .chat-prompt-input-wrap:focus-within { border-color: rgba(124, 102, 220, 0.4); box-shadow: 0 0 0 3px rgba(124, 102, 220, 0.1); }
-body.dark .chat-prompt-send { background: #7c66dc; }
-body.dark .chat-prompt-send:hover { background: #6a52c9; }
 body.dark .chat-messages { scrollbar-color: rgba(255, 255, 255, 0.1) transparent; }
 
 /* ── Attachment chips (UserBubble) ────────────────────────── */
