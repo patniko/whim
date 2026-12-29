@@ -26,8 +26,11 @@ describe('finding the text of a comment', () => {
     expect(resolveThreadRange(flattenDoc(moved), comment)?.from).toBeGreaterThan(27);
   });
 
-  it('does not settle for the same word elsewhere once its own text is gone', () => {
-    expect(resolveThreadRange(flattenDoc(doc('Any plan works')), comment)).toBeNull();
+  it.each([
+    ['Any plan works'],
+    ['Send the  to the team', 'Review the plan on Monday'],
+  ])('does not settle for the same word elsewhere once its own text is gone', (...lines) => {
+    expect(resolveThreadRange(flattenDoc(doc(...lines)), comment)).toBeNull();
   });
 
   it('finds text that was rewritten between the same words', () => {
@@ -35,9 +38,14 @@ describe('finding the text of a comment', () => {
     expect(text(rewritten, resolveThreadRange(flattenDoc(rewritten), comment))).toBe('full proposal');
   });
 
+  it('does not take in new paragraphs', () => {
+    const atEnd = computeAnchor(flattenDoc(doc('Send the plan', 'Review it soon')), { from: 10, to: 14 });
+    expect(resolveThreadRange(flattenDoc(doc('Send the ', 'Then wait', 'Review it soon')), atEnd)).toBeNull();
+  });
+
   it('spans rules and empty paragraphs', () => {
     const divided = doc('One', '---', '', 'Two');
     const range = { from: 2, to: 10 };
-    expect(resolveThreadRange(flattenDoc(divided), computeAnchor(flattenDoc(divided), range))).toEqual(range);
+    expect(resolveThreadRange(flattenDoc(divided), computeAnchor(flattenDoc(divided), range))).toMatchObject(range);
   });
 });

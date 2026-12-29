@@ -7,6 +7,7 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Editor, editorViewCtx } from '@milkdown/kit/core';
+import { splitBlock } from '@milkdown/kit/prose/commands';
 import { undo } from '@milkdown/kit/prose/history';
 import { TextSelection } from '@milkdown/kit/prose/state';
 import { joinComments, mergeCanvasDocuments, splitCanvasDocument, type CommentThread } from '../../shared/canvas-document';
@@ -101,6 +102,8 @@ const caretAfter = (quote: string) => select(quote, true);
 const type = (typed: string) => act(async () => {
   for (const letter of typed) view().dispatch(view().state.tr.insertText(letter));
 });
+const remove = () => act(async () => { view().dispatch(view().state.tr.deleteSelection()); });
+const undoAll = () => act(async () => { while (undo(view().state, view().dispatch)); });
 
 async function press(key: string, target: Element = view().dom) {
   const keyCode = { Escape: 27, Enter: 13 }[key] ?? 0;
@@ -241,6 +244,43 @@ describe('comments', () => {
     await select('quiXXck brown');
     await type('slow red');
     expect(highlighted()).toBe('slow red');
+  });
+
+  it('go to what is typed instead of a deleted word, not to the same word in another sentence', async () => {
+    const { file } = await open('Plan the whole week\n\nPlan the whole week\n');
+    await comment('Plan', 'Really?');
+    await select('Plan');
+    await remove();
+    expect(highlighted()).toBe('');
+    expect(button('1 comment without a place')).toBeTruthy();
+    await type('Draft');
+    await act(async () => { splitBlock(view().state, view().dispatch); });
+    await type('Then');
+    expect(highlighted()).toBe('Draft');
+    await close();
+    expect(threads(file.text)).toMatchObject([{ quote: 'Draft', comments: [{ body: 'Really?' }] }]);
+  });
+
+  it('go to what is written in their place later, or along with their text when it is moved', async () => {
+    await open('Send the plan to the team\n\nThanks\n');
+    await comment('plan', 'Which one?');
+    await select('plan');
+    await remove();
+    await caretAfter('Thanks');
+    await type('!');
+    expect(highlighted()).toBe('');
+    await caretAfter('Send the ');
+    await type('letter');
+    expect(highlighted()).toBe('letter');
+
+    await undoAll();
+    expect(highlighted()).toBe('plan');
+    await select('plan');
+    await remove();
+    await caretAfter('Thanks');
+    await act(async () => { view().dispatch(view().state.tr.insertText('plan')); });
+    await type('s');
+    expect(highlighted()).toBe('plan');
   });
 
   it('without a place can still be read, resolved and deleted', async () => {

@@ -32,7 +32,9 @@ import { applyLink, getLinkTarget, linkEditingKey, linkEditingPlugin, linkSelect
 import { configureMarkdown, rangeMarkdown } from './markdown';
 import { detectMentionBeforeCaret, type TextMentionQuery } from './mentions';
 import { findPlace, holdPlace, insertContent, placesPlugin, releasePlace } from './places';
-import { anchorThreads, commentAt, commentPlugin, commentPluginKey, type CommentUpdate } from './plugins/comment-plugin';
+import {
+  anchorThreads, commentAt, commentPlugin, commentPluginKey, commentRange, type CommentUpdate,
+} from './plugins/comment-plugin';
 import { hostDecorationPlugin, decorationPluginKey } from './plugins/decoration-plugin';
 import { createImageNodeView, type ImageSrcResolver } from './plugins/image-view';
 import { createListItemNodeView } from './plugins/list-item-view';
@@ -215,8 +217,8 @@ const MilkdownInner = forwardRef<MilkdownEditorHandle, MilkdownEditorProps>(
       };
 
       const reportUnplaced = ({ state }: EditorView) => {
-        const { threads, ranges } = commentPluginKey.getState(state)!;
-        host.current.onUnplacedComments?.(threads.filter(({ id }) => !ranges.has(id)).map(({ id }) => id));
+        const { threads } = commentPluginKey.getState(state)!;
+        host.current.onUnplacedComments?.(threads.filter(({ id }) => !commentRange(state, id)).map(({ id }) => id));
       };
 
       const onKeyDown = (view: EditorView, event: KeyboardEvent): boolean => {
