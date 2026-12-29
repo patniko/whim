@@ -2,11 +2,14 @@ import { systemPreferences, type Session } from 'electron';
 
 const isOwnPage = (url: string | undefined): boolean => /^copilot-whim:\/\/app(\/|$)/.test(url ?? '');
 
-/** Let whim's own pages listen for dictation and copy text. Nothing else is allowed anything. */
+/** Copying, and pasting without formatting. */
+const CLIPBOARD = ['clipboard-sanitized-write', 'clipboard-read'];
+
+/** Let whim's own pages listen for dictation and use the clipboard. Nothing else is allowed anything. */
 export function setUpPermissions(session: Session): void {
   session.setPermissionRequestHandler((_contents, permission, callback, details) => {
     if (!isOwnPage(details.requestingUrl)) return callback(false);
-    if (permission === 'clipboard-sanitized-write') return callback(true);
+    if (CLIPBOARD.includes(permission)) return callback(true);
     const wanted = 'mediaTypes' in details ? details.mediaTypes : undefined;
     if (permission !== 'media' || wanted?.includes('video')) return callback(false);
     if (process.platform !== 'darwin') return callback(true);
@@ -16,5 +19,5 @@ export function setUpPermissions(session: Session): void {
     });
   });
   session.setPermissionCheckHandler((_contents, permission, origin, details) => isOwnPage(origin)
-    && (permission === 'clipboard-sanitized-write' || (permission === 'media' && details.mediaType !== 'video')));
+    && (CLIPBOARD.includes(permission) || (permission === 'media' && details.mediaType !== 'video')));
 }

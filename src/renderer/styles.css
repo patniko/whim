@@ -520,7 +520,8 @@ body.web-remote.dark #app {
   display: inline-flex;
   opacity: 0.9;
 }
-.tour-header h1 {
+/* The first things a new user sees share whim's own lettering. */
+:is(.tour-header, .welcome-header, .help-header) h1 {
   font-family: var(--font-heading);
   font-style: italic;
   font-weight: 500;
@@ -833,12 +834,6 @@ body.dark :is(.welcome-icon, .tour-icon) img {
 
 body.dark .tour-tray-mark {
   background: #ffffff;
-}
-
-.welcome-header h1 {
-  font-size: var(--fs-section);
-  font-weight: 600;
-  margin: 0;
 }
 
 .welcome-subtitle {
@@ -3745,13 +3740,6 @@ body.dark .help-modal { background: rgba(32, 32, 38, 0.96); }
   align-items: center;
   justify-content: space-between;
   padding: var(--space-6) var(--space-6) var(--space-4) var(--space-7);
-}
-.help-header h1 {
-  font-family: var(--font-heading);
-  font-style: italic;
-  font-weight: 500;
-  font-size: var(--fs-section);
-  color: var(--text-strong);
 }
 
 .help-body {
