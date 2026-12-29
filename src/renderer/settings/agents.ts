@@ -1,5 +1,5 @@
 import type { AgentPersona, SandboxPolicy } from '../../shared/ipc-contract';
-import { errorText } from '../lib/error-text';
+import { describeError } from '../lib/describe-error';
 import { button, confirmAction, el, field, formFooter, select, type SettingsContext } from './dom';
 
 const DEFAULT_AGENT = 'agent';
@@ -316,7 +316,7 @@ export function mountAgents(
       const result = await ctx.api.savePersonas(agents.filter(other => other.id !== agent.id));
       if ('error' in result) return ctx.showStatus(result.error, true);
     } catch (error) {
-      return ctx.showStatus(errorText(error), true);
+      return ctx.showStatus(describeError(error), true);
     }
     ctx.drafts.saved(form, ctx.drafts.revision(form));
     selected = null;

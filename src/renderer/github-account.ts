@@ -4,7 +4,7 @@ import type {
   GitHubSignInProgress,
   GitHubSignInResult,
 } from '../shared/ipc-contract';
-import { errorText } from './lib/error-text';
+import { describeError } from './lib/describe-error';
 
 /**
  * The GitHub sign-in control shared by onboarding and Settings. Copilot runs
@@ -92,7 +92,7 @@ export function mountGitHubAccount(
     try {
       result = await api.signInToGitHub(method);
     } catch (err) {
-      result = { ok: false, error: errorText(err) };
+      result = { ok: false, error: describeError(err) };
     } finally {
       signingIn = false;
     }

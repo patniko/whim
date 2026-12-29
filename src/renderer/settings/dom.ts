@@ -1,6 +1,6 @@
 import type { WhimAPI } from '../../shared/whim-api';
 import type { FormDrafts } from '../save-lifecycle';
-import { errorText } from '../lib/error-text';
+import { describeError } from '../lib/describe-error';
 
 /** What every settings tab needs from the window it lives in. */
 export interface SettingsContext {
@@ -89,7 +89,7 @@ export function formFooter(...buttons: HTMLElement[]): FormFooter {
         if (!('error' in result)) return result as T;
         fail(result.error);
       } catch (cause) {
-        fail(errorText(cause));
+        fail(describeError(cause));
       } finally {
         controls.forEach(control => { control.disabled = false; });
       }

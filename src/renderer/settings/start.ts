@@ -1,4 +1,4 @@
-import { errorText } from '../lib/error-text';
+import { describeError } from '../lib/describe-error';
 
 type Load = () => Promise<unknown>;
 
@@ -15,7 +15,7 @@ export function startSettings(
     const work = Promise.all((loaders[name] ?? []).map(load => load())).then(() => {
       loaded.add(name);
     }).catch(error => {
-      showError(errorText(error, 'These settings could not be loaded.'));
+      showError(describeError(error, { fallback: 'These settings could not be loaded.' }));
     }).finally(() => { flights.delete(name); });
     flights.set(name, work);
     return work;

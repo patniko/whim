@@ -2,7 +2,7 @@ import type { SettingsHost } from '../app';
 import type { ResolvedProfile, SettingsTarget } from '../../shared/ipc-contract';
 import type { UpdateState } from '../../shared/types';
 import { mountGitHubAccount } from '../github-account';
-import { errorText } from '../lib/error-text';
+import { describeError } from '../lib/describe-error';
 import { generateTintColor, hueOf, isValidTint } from '../lib/tint';
 import { FormDrafts } from '../save-lifecycle';
 import { applyTheme, normalizeChoice, type ThemeChoice } from '../theme';
@@ -55,7 +55,7 @@ export function mountSettings(host: SettingsHost) {
     try {
       await action();
     } catch (error) {
-      showStatus(errorText(error), true);
+      showStatus(describeError(error), true);
     }
   }
 

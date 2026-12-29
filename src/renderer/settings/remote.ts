@@ -5,7 +5,7 @@ import type {
   WebRemoteConfigError,
   WebRemoteState,
 } from '../../shared/ipc-contract';
-import { errorText } from '../lib/error-text';
+import { describeError } from '../lib/describe-error';
 import { button, el, type SettingsContext } from './dom';
 
 const SCOPE_NOTES: Record<InterfaceScope, string> = {
@@ -205,7 +205,7 @@ export function mountRemoteAccess(ctx: SettingsContext, isActive: () => boolean)
       render(await write());
     } catch (error) {
       await load();
-      showStatus(errorText(error), true);
+      showStatus(describeError(error), true);
     }
   }
 
@@ -244,7 +244,7 @@ export function mountRemoteAccess(ctx: SettingsContext, isActive: () => boolean)
         render(result);
       }
     } catch (error) {
-      ctx.showStatus(errorText(error), true);
+      ctx.showStatus(describeError(error), true);
     } finally {
       showEditing();
     }

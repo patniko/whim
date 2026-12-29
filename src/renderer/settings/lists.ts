@@ -1,6 +1,6 @@
 import type { CliToolDefinition, CustomMcpServer, DiscoveredMcpServer } from '../../shared/ipc-contract';
 import type { ExportDestination, ExportFormat } from '../../shared/types';
-import { errorText } from '../lib/error-text';
+import { describeError } from '../lib/describe-error';
 import { button, el, field, formFooter, select, type SettingsContext } from './dom';
 
 interface ListOptions<T> {
@@ -55,7 +55,7 @@ function mountList<T>(ctx: SettingsContext, options: ListOptions<T>): () => Prom
       if ('error' in result) ctx.showStatus(result.error, true);
       await load();
     } catch (error) {
-      ctx.showStatus(errorText(error), true);
+      ctx.showStatus(describeError(error), true);
     }
   }
 

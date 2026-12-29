@@ -7,7 +7,7 @@ import {
   keyboardEventToAccelerator,
   modifierEventToAccelerator,
 } from '../lib/hotkeys';
-import { errorText } from '../lib/error-text';
+import { describeError } from '../lib/describe-error';
 import { button, el, type SettingsContext } from './dom';
 
 type HotkeyName = keyof HotkeyConfig;
@@ -63,7 +63,7 @@ export function mountShortcuts(
         const result = await write();
         if ('error' in result) message = { name, text: result.error };
       } catch (error) {
-        message = { name, text: errorText(error) };
+        message = { name, text: describeError(error) };
       }
     }
     await load();

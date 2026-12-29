@@ -1,6 +1,6 @@
 import type { WhimAPI } from '../shared/whim-api';
 import { registerReadAPI } from './ipc-client';
-import { errorText } from './lib/error-text';
+import { describeError } from './lib/describe-error';
 
 /** Every method that stores settings. */
 const WRITES = /^(save|setSetting$|setHotkey$|resetHotkeys$|updateProfile$|setWebRemote|regenerateWebRemote|revokeWebRemote)/;
@@ -50,7 +50,7 @@ export function trackSettingWrites<T extends object>(api: T, onSettled: () => vo
   );
   const render = () => {
     const latest = [...failures.values()].pop();
-    showNotice(latest ? errorText(latest.error, 'This change could not be saved.') : null);
+    showNotice(latest ? describeError(latest.error, { fallback: 'This change could not be saved.' }) : null);
   };
   // Electron freezes contextBridge objects. Proxying that object directly
   // cannot legally replace its non-configurable function properties.
@@ -102,7 +102,7 @@ export function installSaveLifecycle(
     void current.then(() => {
       api.respondEditorFlush({ token: request.token, ok: true });
     }, error => {
-      const message = errorText(error);
+      const message = describeError(error, { fallback: "whim couldn't save everything. Your changes are still here; try again." });
       lock(false);
       showError(message);
       api.respondEditorFlush({ token: request.token, ok: false, error: message });
