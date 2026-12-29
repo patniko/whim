@@ -33,6 +33,8 @@ gh release edit v0.1.0 --notes-file /tmp/notes.md --latest --draft=false
 2. **Tests an unsigned macOS package**: it starts, stores data, loads Copilot and contains everything it needs.
 3. **Builds, signs and uploads** macOS (`.dmg`, `.zip`) and Windows (`.exe`) in parallel.
 4. **Tests the signed app**, because signing changes what the operating system lets it load.
+5. **Marks the oldest macOS** that can run it, so older Macs keep the version they have. When Electron drops another
+   macOS version, change it in `release.yml` and `minimumSystemVersion` in `package.json`.
 
 > [!WARNING]
 > Never change `productName` (`whim`) or `appId` (`com.patniko.whim`). On macOS an update replaces the app in place, so a

@@ -126,6 +126,16 @@ jobs:
       - name: Verify signed application
         run: npm run smoke:package -- --platform mac
 
+      # Installed copies skip an update that needs a newer kernel. Darwin 22 is
+      # macOS 13, the oldest version this Electron runs on.
+      - name: Hold the update back on older macOS versions
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          echo "minimumSystemVersion: 22.0.0" >> build/latest-mac.yml
+          gh release upload "$TAG" build/latest-mac.yml --clobber
+
       - name: Clean up keychain
         if: always()
         run: security delete-keychain $RUNNER_TEMP/app-signing.keychain-db
