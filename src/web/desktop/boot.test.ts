@@ -142,8 +142,11 @@ describe('staying up to date', () => {
   it('shows that the connection is lost until it is back', async () => {
     await boot();
     client.connection.onOnline(false);
+    const note = document.querySelector('.web-offline');
+    expect(note).not.toBeNull();
+    // Each failed try says this again. A new note would fade in from nothing every time.
     client.connection.onOnline(false);
-    expect(document.querySelectorAll('.web-offline')).toHaveLength(1);
+    expect(document.querySelector('.web-offline')).toBe(note);
     client.connection.onOnline(true);
     expect(document.querySelector('.web-offline')).toBeNull();
   });

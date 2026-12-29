@@ -78,8 +78,9 @@ function followEvents(client: WebRemoteClient, dispatch: ReturnType<typeof creat
 }
 
 function showOffline(online: boolean): void {
-  document.querySelector('.web-offline')?.remove();
-  if (online) return;
+  const shown = document.querySelector('.web-offline');
+  if (online) shown?.remove();
+  if (online || shown) return;
   const note = document.createElement('div');
   note.className = 'web-offline';
   note.setAttribute('role', 'status');
