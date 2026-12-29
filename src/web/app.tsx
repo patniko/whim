@@ -226,17 +226,20 @@ function Main({ client, onSignedOut }: { client: WebRemoteClient; onSignedOut: (
   }, []);
   const close = useCallback((key: number) => setScreens((stack) => stack.filter((screen) => screen.key !== key)), []);
 
-  const whim = useMemo<Whim>(() => ({
-    client, online, resyncs, agents, prompts, attempt,
+  // These never change. Links and players in a text would start over if they did.
+  const actions = useMemo(() => ({
+    attempt,
     notify: setNotice,
-    subscribe: (listener) => {
+    subscribe: (listener: (event: WebRemoteEvent) => void) => {
       listeners.add(listener);
-      return () => listeners.delete(listener);
+      return () => { listeners.delete(listener); };
     },
-    dismiss: (requestId) => setPrompts((list) => list.filter((prompt) => prompt.requestId !== requestId)),
-    openCanvas: (documentId, title) => open({ documentId, title }),
-    openWorker: (agentId) => open({ agentId }),
-  }), [client, online, resyncs, agents, prompts, attempt, listeners, open]);
+    dismiss: (requestId: string) => setPrompts((list) => list.filter((prompt) => prompt.requestId !== requestId)),
+    openCanvas: (documentId: string, title?: string) => open({ documentId, title }),
+    openWorker: (agentId: string) => open({ agentId }),
+  }), [attempt, listeners, open]);
+  const whim = useMemo<Whim>(
+    () => ({ client, online, resyncs, agents, prompts, ...actions }), [client, online, resyncs, agents, prompts, actions]);
 
   return (
     <WhimContext value={whim}>

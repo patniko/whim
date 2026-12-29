@@ -359,6 +359,9 @@ describe('canvas', () => {
     await openCanvas();
     await vi.waitFor(async () => { await settle(); expect(document.querySelector('.canvas a')).not.toBeNull(); });
     const link = (name: string) => all<HTMLAnchorElement>('a').find((node) => node.textContent === name)!;
+    const picture = document.querySelector('.canvas img');
+    await announce('agent:approval-needed', { agentId: 'worker-1', requestId: 'r1', permissionKind: 'shell', detail: 'ls' });
+    expect(document.querySelector('.canvas img')).toBe(picture);
     expect([link('c').href, link('c').target]).toEqual(['https://example.com/', '_blank']);
     expect(link('d').getAttribute('href')).toBe('/api/attachment?spaceId=space-1&path=attachments%2Fa+b.pdf');
     expect(document.querySelector('.canvas img')!.getAttribute('src')).toBe('/api/attachment?spaceId=space-1&path=attachments%2Fshot.png');

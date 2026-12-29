@@ -807,7 +807,7 @@ async function serveAttachment(req: http.IncomingMessage, res: http.ServerRespon
   const folder = (await getSpace(parseSyntheticPageId(spaceId)?.realSpaceId ?? spaceId))?.folder ?? null;
   const absolute = resolveCanvasFile(workspace, spaceId, relativePath, () => folder);
   const stats = absolute ? statFile(absolute) : null;
-  if (!absolute || !stats) {
+  if (!absolute || !stats?.isFile()) {
     sendError(res, 404, 'not_found', 'File not found.');
     return;
   }
@@ -894,7 +894,9 @@ const CONTENT_SECURITY_POLICY = [
 
 /** Only the desktop can turn a sandbox off, so browsers aren't offered that answer to a prompt. */
 function toBrowserJson(value: unknown): string {
-  return JSON.stringify(value, (key, field) => (
+  const json = JSON.stringify(value);
+  // Looking at every field of a large answer would hold up the whole app.
+  return !json.includes('"allowedDecisions"') ? json : JSON.stringify(value, (key, field) => (
     key === 'allowedDecisions' && Array.isArray(field) ? field.filter((decision) => decision !== 'disable') : field
   ));
 }
