@@ -23,7 +23,12 @@ export function createVoiceInference(cacheDir: string) {
       })) as AutomaticSpeechRecognitionPipeline;
       console.log("[voice] Model loaded");
       return transcriber;
-    })();
+    })().catch((error) => {
+      console.error("[voice] Could not load the model:", error);
+      throw new Error(
+        "whim couldn't get the speech model it needs the first time. Check your internet connection and try again.",
+      );
+    });
 
     try {
       return await loading;
@@ -34,9 +39,7 @@ export function createVoiceInference(cacheDir: string) {
 
   async function transcribeAudio(audioBuffer: Float32Array): Promise<string> {
     if (pendingTranscriptions >= MAX_PENDING_TRANSCRIPTIONS) {
-      throw new Error(
-        "Voice transcription is busy. Please try again when a pending transcription finishes.",
-      );
+      throw new Error("whim is still working on earlier recordings. Try again in a moment.");
     }
 
     pendingTranscriptions++;
@@ -45,6 +48,10 @@ export function createVoiceInference(cacheDir: string) {
       const inference = inferenceTail.then(() =>
         asr(audioBuffer, {
           return_timestamps: false,
+          // Whisper hears 30 seconds at a time, and drops the rest unless the
+          // sound is split. The parts overlap so that no word is cut in two.
+          chunk_length_s: 30,
+          stride_length_s: 5,
         }),
       );
       // Keep the queue running after a failure; the caller still receives the rejection.
@@ -66,10 +73,5 @@ export function createVoiceInference(cacheDir: string) {
     }
   }
 
-  /**
-   * Compatibility no-op for startup callers. Loading starts only on transcription;
-   * startup orchestration should remove its preloadModel() call.
-   */
-  function preloadModel(): void {}
-  return { transcribeAudio, preloadModel };
+  return { transcribeAudio };
 }

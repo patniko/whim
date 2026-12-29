@@ -2,6 +2,7 @@ import { Worker } from "worker_threads";
 import { app } from "electron";
 import * as path from "path";
 
+/** Almost nine minutes of samples. */
 const MAX_AUDIO_BYTES = 32 * 1024 * 1024;
 const pending = new Map<
   number,
@@ -41,12 +42,14 @@ function getWorker(): Worker {
   instance.on("error", (error) => {
     if (worker !== instance) return;
     worker = undefined;
-    rejectPending(error);
+    console.error("[voice] Worker failed:", error);
+    rejectPending(new Error("Dictation stopped unexpectedly. Try again."));
   });
   instance.on("exit", (code) => {
     if (worker !== instance) return;
     worker = undefined;
-    rejectPending(new Error(`Voice worker exited (${code}); retry transcription`));
+    console.error(`[voice] Worker exited (${code})`);
+    rejectPending(new Error("Dictation stopped unexpectedly. Try again."));
   });
   return instance;
 }
@@ -55,15 +58,14 @@ export function transcribeAudio(audio: Float32Array | number[]): Promise<string>
   if (!(audio instanceof Float32Array) && !Array.isArray(audio))
     return Promise.reject(new Error("Invalid voice audio"));
   const bytes = audio.length * Float32Array.BYTES_PER_ELEMENT;
-  if (bytes === 0 || bytes > MAX_AUDIO_BYTES)
+  if (bytes === 0) return Promise.reject(new Error("There is nothing in this recording."));
+  if (bytes > MAX_AUDIO_BYTES)
     return Promise.reject(
-      new Error("Voice audio must contain between 1 sample and 32 MiB of PCM data"),
+      new Error("This recording is too long to turn into text. Keep it under 8 minutes."),
     );
   if (pending.size >= 5 || pendingBytes + bytes > MAX_AUDIO_BYTES)
     return Promise.reject(
-      new Error(
-        "Voice transcription is busy. Please try again when a pending transcription finishes.",
-      ),
+      new Error("whim is still working on earlier recordings. Try again in a moment."),
     );
   return new Promise((resolve, reject) => {
     const instance = getWorker();
@@ -83,9 +85,6 @@ export function transcribeAudio(audio: Float32Array | number[]): Promise<string>
 export async function shutdownVoice(): Promise<void> {
   const instance = worker;
   worker = undefined;
-  rejectPending(new Error("Voice transcription stopped; audio was not saved"));
+  rejectPending(new Error("whim is closing."));
   if (instance) await instance.terminate();
 }
-
-/** Startup does not load speech or start its worker. */
-export function preloadModel(): void {}

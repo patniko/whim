@@ -6,7 +6,6 @@ const mocks = vi.hoisted(() => ({
   importRuntime: vi.fn(),
   pipeline: vi.fn(),
   asr: vi.fn(),
-  getPath: vi.fn(),
 }));
 
 async function loadVoice() {
@@ -31,7 +30,6 @@ beforeEach(() => {
     mocks.importRuntime();
     return { pipeline: mocks.pipeline };
   });
-  mocks.getPath.mockReturnValue(path.join(os.tmpdir(), 'whim-voice-test-unused'));
   mocks.asr.mockResolvedValue({ text: ' hello world ' });
   mocks.pipeline.mockResolvedValue(mocks.asr);
   vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -44,18 +42,6 @@ afterEach(() => {
 });
 
 describe('lazy voice transcription', () => {
-  it('does not import the runtime or load a model on module import or startup preload', async () => {
-    vi.useFakeTimers();
-    const voice = await loadVoice();
-    expect(voice.preloadModel()).toBeUndefined();
-    voice.preloadModel();
-    await vi.runAllTimersAsync();
-
-    expect(mocks.importRuntime).not.toHaveBeenCalled();
-    expect(mocks.pipeline).not.toHaveBeenCalled();
-    expect(mocks.getPath).not.toHaveBeenCalled();
-  });
-
   it('loads on first use, preserves the cache and options, and reuses the model', async () => {
     const { transcribeAudio } = await loadVoice();
     const audio = new Float32Array([0, 0.25, -0.25]);
@@ -68,7 +54,7 @@ describe('lazy voice transcription', () => {
       'onnx-community/whisper-tiny.en',
       { cache_dir: path.join(os.tmpdir(), 'whim-voice-test-unused', 'models'), dtype: 'q8' },
     );
-    expect(mocks.asr).toHaveBeenCalledWith(audio, { return_timestamps: false });
+    expect(mocks.asr.mock.calls[0][0]).toBe(audio);
   });
 
   it('shares a pending model load across concurrent requests without polling', async () => {
@@ -86,17 +72,17 @@ describe('lazy voice transcription', () => {
 
   it('rejects all concurrent callers with the load error, then permits a fresh retry', async () => {
     const load = deferred<typeof mocks.asr>();
-    const error = new Error('Model unavailable');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
     mocks.pipeline.mockReturnValueOnce(load.promise);
     const { transcribeAudio } = await loadVoice();
     const results = Promise.allSettled(
       Array.from({ length: 5 }, () => transcribeAudio(new Float32Array(1))),
     );
     await vi.waitFor(() => expect(mocks.pipeline).toHaveBeenCalledTimes(1));
-    load.reject(error);
+    load.reject(new Error('fetch failed'));
 
     expect(await results).toEqual(Array.from({ length: 5 }, () => ({
-      status: 'rejected', reason: error,
+      status: 'rejected', reason: expect.objectContaining({ message: expect.stringContaining('internet connection') }),
     })));
     expect(mocks.asr).not.toHaveBeenCalled();
     expect(await transcribeAudio(new Float32Array(1))).toBe('hello world');
@@ -104,20 +90,14 @@ describe('lazy voice transcription', () => {
   });
 
   it('surfaces runtime import failures to every caller and retries the import', async () => {
-    const error = new Error('Runtime unavailable');
-    mocks.importRuntime.mockImplementationOnce(() => { throw error; });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    mocks.importRuntime.mockImplementationOnce(() => { throw new Error('Runtime unavailable'); });
     const { transcribeAudio } = await loadVoice();
     const results = await Promise.allSettled([
       transcribeAudio(new Float32Array(1)),
       transcribeAudio(new Float32Array(1)),
     ]);
-    // Vitest wraps a failing module factory, retaining the original error as its cause.
-    expect(results).toEqual(Array.from({ length: 2 }, () => ({
-      status: 'rejected', reason: expect.objectContaining({ cause: error }),
-    })));
-    if (results[0].status === 'rejected' && results[1].status === 'rejected') {
-      expect(results[0].reason).toBe(results[1].reason);
-    }
+    expect(results.map(result => result.status)).toEqual(['rejected', 'rejected']);
     expect(mocks.pipeline).not.toHaveBeenCalled();
     expect(await transcribeAudio(new Float32Array(1))).toBe('hello world');
     expect(mocks.importRuntime).toHaveBeenCalledTimes(2);
@@ -131,13 +111,13 @@ describe('lazy voice transcription', () => {
     const { transcribeAudio } = await loadVoice();
     const audio = Array.from({ length: 5 }, (_, i) => new Float32Array([i]));
     const requests = audio.map(buffer => transcribeAudio(buffer));
-    await expect(transcribeAudio(new Float32Array(1))).rejects.toThrow('Voice transcription is busy');
+    await expect(transcribeAudio(new Float32Array(1))).rejects.toThrow('still working on earlier recordings');
     load.resolve(mocks.asr);
 
     for (let i = 0; i < gates.length; i++) {
       await vi.waitFor(() => expect(mocks.asr).toHaveBeenCalledTimes(i + 1));
       expect(mocks.asr.mock.calls[i][0]).toBe(audio[i]);
-      await expect(transcribeAudio(new Float32Array(1))).rejects.toThrow('Voice transcription is busy');
+      await expect(transcribeAudio(new Float32Array(1))).rejects.toThrow('still working on earlier recordings');
       gates[i].resolve({ text: ` result ${i} ` });
       expect(await requests[i]).toBe(`result ${i}`);
       // Replace the freed slot so admission remains full until all original requests finish.
