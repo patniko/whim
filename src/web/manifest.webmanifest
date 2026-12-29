@@ -1,15 +1,15 @@
 {
-  "name": "whim remote",
+  "name": "whim",
   "short_name": "whim",
-  "description": "Remote access to your whim workspace.",
+  "description": "Your whim workspace, from any browser.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#14161a",
-  "theme_color": "#14161a",
+  "background_color": "#111016",
+  "theme_color": "#111016",
   "icons": [
-    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-256.png", "sizes": "256x256", "type": "image/png", "purpose": "any" },
     { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
     { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ]

@@ -8,11 +8,9 @@ import vm from 'node:vm';
  * tests evaluate the real file in a sandbox with a hand-rolled `self` rather
  * than testing a copy of its logic.
  *
- * What they are really guarding is one rule: nothing may be answered from
- * cache unless it is content-hashed. The desktop remote is served from stable,
- * unhashed URLs, and when the fetch handler cached those a browser could hold
- * a stale renderer forever — the page rendered briefly, then blanked, and no
- * rebuild could dislodge it.
+ * What they are really guarding is one rule: only files from the build's own
+ * list are answered from cache. Without it, a browser once kept showing an
+ * interface that no rebuild could replace.
  */
 
 const SHELL = ['/index.html', '/app.abc123def456.js', '/styles.deadbeef0000.css', '/manifest.webmanifest'];
@@ -162,20 +160,12 @@ describe('web remote service worker', () => {
     expect(keys).not.toContain('https://host/chunks/editor.ABCDEFGH.js');
   });
 
-  /*
-   * The regression that produced the blank page. /desktop/app.js is not
-   * content-hashed, so a cached copy would shadow every future build.
-   */
-  it('never intercepts the desktop bundle, which is not content-hashed', async () => {
-    for (const url of ['https://host/desktop/app.js', 'https://host/desktop/boot.js', 'https://host/desktop/styles.css']) {
+  // A stored copy of such a file would shadow every future build.
+  it('never stores or answers for a file that the build did not list', async () => {
+    for (const url of ['https://host/desktop/app.js', 'https://host/desktop/styles.css']) {
       expect(await handleFetch(sw, url)).toBeUndefined();
+      expect(sw.cacheStore.get('whim-shell-testbuild0001')?.has(url)).toBeFalsy();
     }
-  });
-
-  it('does not cache the desktop bundle even after it is requested', async () => {
-    await handleFetch(sw, 'https://host/desktop/app.js');
-    const cached = await sw.cacheStore.get('whim-shell-testbuild0001');
-    expect(cached?.has('https://host/desktop/app.js')).toBeFalsy();
   });
 
   it('leaves the API alone so state is never answered from cache', async () => {

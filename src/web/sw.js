@@ -15,16 +15,10 @@ const SHELL = self.__WHIM_SHELL__ || [];
 const CACHE = `whim-shell-${self.__WHIM_BUILD__ || 'dev'}`;
 
 /*
- * Only these exact paths may be answered from cache. The shell is entirely
- * content-hashed, so membership here is what makes cache-first safe.
- *
- * This set used to be implicit — anything same-origin outside /api was cached
- * on the way past — which quietly pinned the *desktop* remote to whichever
- * build a browser happened to see first. /desktop/app.js and /desktop/boot.js
- * are not content-hashed, so the cached copy shadowed every later build at the
- * same URL, and the cache name could not save us either: it is derived from
- * the shell list, which never mentioned /desktop. A browser could therefore
- * hold a stale renderer indefinitely while the desktop app ran the new code.
+ * Only these exact paths may be answered from cache. Their names contain a
+ * hash of their content, apart from the icons and the manifest, so a stored
+ * copy can't stand in for a newer one. Caching anything else that passes by
+ * would keep showing an old build.
  */
 const CACHEABLE = new Set([...SHELL, ...(self.__WHIM_LAZY__ || [])]);
 
