@@ -51,8 +51,6 @@ export interface SpacePage extends Page<SpaceSummary> {
 export interface ChatHistoryPage extends Page<ChatMessage> {
   /** Highest durable event sequence included in this snapshot. */
   watermark: number;
-  /** Only old, unmirrored SDK/CLI sessions and explicitly ephemeral agents. */
-  legacySession?: boolean;
 }
 
 export interface AgentPageRequest extends PageRequest {

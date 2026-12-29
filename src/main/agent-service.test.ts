@@ -2172,7 +2172,6 @@ describe('getAgentHistoryPage routing', () => {
         type: 'session_event', message: expect.stringContaining('may be incomplete'),
       }));
       expect(replaced.watermark).toBe(2);
-      expect(replaced.legacySession).toBeUndefined();
       expect(mockClient.resumeSession).not.toHaveBeenCalled();
     } finally {
       runtime.close();

@@ -663,15 +663,12 @@ export async function getAgentDetail(agentId: string): Promise<AgentListSnapshot
     return encodeCursor(`save:${agentId}`, keys);
   }
 
-  function savedHistoryWithNotice(agentId: string, page: ChatHistoryPage, failure?: unknown, replaced = false): ChatHistoryPage {
-    const detail = failure instanceof Error ? ` ${failure.message.slice(0, 240)}` : '';
+  function savedHistoryWithNotice(agentId: string, page: ChatHistoryPage, replaced = false): ChatHistoryPage {
     const notice: import('../shared/chat-types').ChatMessage = {
       id: `history-recovery:${agentId}`,
       type: 'session_event',
       eventType: 'info',
-      message: replaced
-        ? 'Showing saved history, which may be incomplete. The earlier runtime was replaced; messages absent from the saved transcript cannot be recovered from the replacement session.'
-        : `Showing saved history, which may be incomplete.${detail} Reopen this conversation to retry recovering older runtime history. No replacement session was created.`,
+      message: `This worker's earlier messages may be incomplete.${replaced ? '' : ' Reopen this conversation to try again.'}`,
       timestamp: page.items[page.items.length - 1]?.timestamp ?? new Date().toISOString(),
     };
     const result: ChatHistoryPage = {
@@ -734,7 +731,7 @@ export async function getAgentDetail(agentId: string): Promise<AgentListSnapshot
     const needsLiveAttachment = !record && persisted?.source === 'sdk'
       && persisted.run_location === 'cloud' && ACTIVE_WORKER_STATUSES.has(persisted.status);
     if (!needsRuntime && !needsLiveAttachment) {
-      return page.runtimeSessionId ? savedHistoryWithNotice(agentId, page, undefined, true) : page;
+      return page.runtimeSessionId ? savedHistoryWithNotice(agentId, page, true) : page;
     }
     try {
       if (!record) {
@@ -742,7 +739,7 @@ export async function getAgentDetail(agentId: string): Promise<AgentListSnapshot
         record = registry.get(agentId);
       }
       if (!record?.session) throw new Error('Agent history is not available yet; retry when the session is active');
-      if (!needsRuntime) return savedHistoryWithNotice(agentId, page, undefined, true);
+      if (!needsRuntime) return savedHistoryWithNotice(agentId, page, true);
       if (!record.runtimeHistory && persisted) await persistence.prepareHistoryMirror(agentId, persisted.session_id);
       record.runtimeHistory = true;
       const runtimePage = await loadRuntimeHistoryPage(agentId, record.session, false, request);
@@ -751,7 +748,7 @@ export async function getAgentDetail(agentId: string): Promise<AgentListSnapshot
     } catch (error) {
       if (request.cursor || page.total === 0) throw error;
       console.warn(`[agent-service] Retained history recovery failed for ${agentId}; keeping the saved transcript:`, error);
-      return savedHistoryWithNotice(agentId, page, error);
+      return savedHistoryWithNotice(agentId, page);
     }
   }
 

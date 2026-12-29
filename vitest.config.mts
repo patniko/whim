@@ -13,7 +13,7 @@ export default defineConfig({
     include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
     coverage: {
       include: ['src/{main,shared,renderer,web}/**/*.{ts,tsx}'],
-      exclude: ['src/main/main.ts', 'src/main/preload.ts', 'src/**/*.test.ts', 'src/**/*.test.tsx', 'src/**/vitest.config.ts'],
+      exclude: ['src/main/main.ts', 'src/main/preload.ts', 'src/**/*.test.ts', 'src/**/*.test.tsx'],
     },
   },
 });

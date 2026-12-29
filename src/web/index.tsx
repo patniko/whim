@@ -13,7 +13,7 @@ import type { WebRemoteEvent } from '../main/web/event-hub';
 import { agentGlyph, describeApproval, formatDueDate, humanizeToolName, statusLabel, timeAgo } from './lib/format';
 import { applyInteractionEvent, type InteractionMap, type PendingInteraction } from './lib/interactions';
 import { notificationState, notifyForEvent, registerServiceWorker, requestNotificationPermission, type NotificationPermissionState } from './lib/notifications';
-import { applyChatEvent, applyChatEvents, parseHistory, historyBubbles, type Bubble } from './lib/transcript';
+import { applyChatEvent, applyChatEvents, historyBubbles, type Bubble } from './lib/transcript';
 import { createEventBatch } from '../renderer/chat/event-batch';
 import { acknowledgeUserMessage, mergeHistoryWithLocal, orderTranscript } from '../shared/chat-identity';
 import { RefreshCoordinator } from '../renderer/state/refresh-coordinator';
@@ -1225,10 +1225,8 @@ function ChatScreen({ client, agent, interactions, registerLive, unregisterLive,
     (async () => {
       try {
         const page = await client.invoke('agent:history-page', agent.agentId);
-        const result = page.legacySession ? await client.invoke('agent:get-history', agent.agentId) : null;
         if (active) {
-          if (result && 'error' in result) throw new Error(result.error);
-          const history = result && 'events' in result ? parseHistory(result.events) : historyBubbles(page.items);
+          const history = historyBubbles(page.items);
           setOlderCursor(page.nextCursor);
           watermark.current = page.watermark;
           batch.flush();
