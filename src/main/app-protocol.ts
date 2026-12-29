@@ -1,6 +1,7 @@
 import * as path from 'path';
 import { realpath } from 'fs/promises';
 import { pathToFileURL } from 'url';
+import { isPathInside } from './path-inside';
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8',
@@ -29,10 +30,7 @@ export async function serveAppRequest(
   try {
     const resolvedRoot = await realpath(root);
     const file = await realpath(path.resolve(root, relative));
-    const within = path.relative(resolvedRoot, file);
-    if (!within || within === '..' || within.startsWith(`..${path.sep}`) || path.isAbsolute(within)) {
-      return new Response('Forbidden', { status: 403 });
-    }
+    if (!isPathInside(resolvedRoot, file)) return new Response('Forbidden', { status: 403 });
     const response = await fetchFile(pathToFileURL(file).href);
     const headers = new Headers(response.headers);
     headers.set('Content-Type', MIME[path.extname(file).toLowerCase()] || 'application/octet-stream');

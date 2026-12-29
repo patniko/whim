@@ -209,11 +209,9 @@ export interface WhimAPI {
   hideWindow(): void;
   /** Answer `onRequestHide` by keeping the window open, e.g. over a draft. */
   keepWindowOpen(): void;
-  expandWindow(): void;
-  collapseWindow(): void;
   getPinned(): Promise<IpcCommandResult<'window:get-pinned'>>;
   setPinned(pinned: boolean): void;
-  onPinnedChanged(callback: (pinned: boolean) => void): () => void;
+  onPinnedChanged(callback: (pinned: IpcEventPayload<'window:pinned-changed'>) => void): () => void;
 
   // ── Canvas popout window ─────────────────────────────────
   openCanvasWindow(target: CanvasTarget): void;
@@ -222,14 +220,13 @@ export interface WhimAPI {
   onCanvasWindowClosed(callback: () => void): () => void;
   updateCanvasWindowTitle(title: string): void;
   setCanvasAlwaysOnTop(pinned: boolean): void;
-  getCanvasAlwaysOnTop(): Promise<boolean>;
+  getCanvasAlwaysOnTop(): Promise<IpcCommandResult<'canvas-window:get-always-on-top'>>;
   notifyCanvasThemeChanged(theme: string): void;
-  onCanvasThemeChanged(callback: (theme: string) => void): () => void;
+  onCanvasThemeChanged(callback: (theme: IpcEventPayload<'canvas-window:theme-changed'>) => void): () => void;
   onFontChanged(callback: (font: string) => void): () => void;
   onCanvasRequestHide(callback: () => void): () => void;
   canvasHideReady(): void;
-  openAgentChatInPanel(data: { agentId: string; agentPrompt: string; agentStatus: string; agentSource?: 'sdk' | 'cli'; spaceId?: string }): void;
-  onOpenAgentChatInPanel(callback: (data: { agentId: string; agentPrompt: string; agentStatus: string; agentSource?: 'sdk' | 'cli'; spaceId?: string }) => void): () => void;
+  onOpenAgentChatInPanel(callback: (data: IpcEventPayload<'main-window:open-agent-chat'>) => void): () => void;
 
   /** Open Settings at the agent with this handle, to change its sandbox rules. */
   openPersonaSandboxEditor(personaHandle: string): void;
@@ -254,7 +251,7 @@ export interface WhimAPI {
   onWindowToggle(callback: (data: IpcEventPayload<'window:toggle'>) => void): () => void;
   onRequestHide(callback: () => void): () => void;
   onWorkspaceCommitted(callback: () => void): () => void;
-  onWorkspaceChanged(callback: (path: string | null) => void): () => void;
+  onWorkspaceChanged(callback: (path: IpcEventPayload<'workspace:changed'>) => void): () => void;
   onSpaceTitleUpdated(callback: (data: IpcEventPayload<'space:title-updated'>) => void): () => void;
   onSpaceDeleted(callback: (data: IpcEventPayload<'space:deleted'>) => void): () => void;
   onSpaceIndexChanged(callback: (data: IpcEventPayload<'space:index-changed'>) => void): () => void;
@@ -305,8 +302,6 @@ export interface WhimAPI {
   getUpdateState(): Promise<UpdateState>;
   openUpdateLog(): Promise<{ ok: true } | { error: string }>;
 
-  // ── Platform ─────────────────────────────────────────────
-  getPlatform(): string;
   /** Absolute path of a file the user picked or dropped. Missing in a browser, which never learns it. */
   getPathForFile?(file: File): string;
 }
@@ -530,8 +525,6 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
     // ── Window (fire-and-forget) ─────────────────────────────
     hideWindow: () => ipcRenderer.send('window:hide'),
     keepWindowOpen: () => ipcRenderer.send('window:keep-open'),
-    expandWindow: () => ipcRenderer.send('window:expand'),
-    collapseWindow: () => ipcRenderer.send('window:collapse'),
     getPinned: () => ipcRenderer.invoke('window:get-pinned'),
     setPinned: (pinned) => ipcRenderer.send('window:set-pinned', pinned),
     onPinnedChanged: (callback) => subscribe('window:pinned-changed', callback),
@@ -549,7 +542,6 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
     onFontChanged: (callback) => subscribe<[IpcEventPayload<'settings:font-changed'>]>('settings:font-changed', (payload) => callback(payload.font)),
     onCanvasRequestHide: (callback) => subscribe('canvas-window:request-hide', callback),
     canvasHideReady: () => ipcRenderer.send('canvas-window:hide-ready'),
-    openAgentChatInPanel: (data) => ipcRenderer.send('main-window:open-agent-chat', data),
     onOpenAgentChatInPanel: (callback) => subscribe('main-window:open-agent-chat', callback),
     openPersonaSandboxEditor: (personaHandle) => ipcRenderer.send('settings-window:open', { agent: personaHandle }),
 
@@ -619,11 +611,7 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
     downloadUpdate: () => ipcRenderer.invoke('update:download'),
     getUpdateState: () => ipcRenderer.invoke('update:get-state'),
     openUpdateLog: () => ipcRenderer.invoke('update:open-log'),
-
-    // ── Platform ─────────────────────────────────────────────
-    getPlatform: () => transport.platform,
   };
-
 
   return api;
 }

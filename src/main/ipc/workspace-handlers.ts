@@ -1,216 +1,104 @@
+import { BrowserWindow, shell, type IpcMainInvokeEvent } from 'electron';
 import { registerIpcHandler } from './registry';
-import { BrowserWindow, shell } from 'electron';
-import * as fs from 'fs';
-import { closeDatabase, getStorageReadiness } from '../storage';
-import { transcribeAudio } from '../voice';
+import { askUser, showOpenDialog } from './dialog-utils';
 import {
-  getConfigValue, setConfigValue, getConfig,
-  getProfiles, getActiveProfileId, getProfileById, getNextProfile,
-  upsertProfileForPath, setActiveProfile, updateProfile, removeProfileById,
+  getActiveProfileId, getConfigValue, getProfileById, getProfiles, removeProfileById, updateProfile,
+  upsertProfileForPath, type WorkspaceProfile,
 } from '../config';
-import { getDbPath, getLogRoot, getGitSyncStatus, gitFetchOrigin, gitPush, gitPull, getDefaultProfileName, invalidateProfileNameCache, cancelGitPolling, drainGitOperations } from '../workspace';
-import { initWorkspace, initDatabase, mergeSessionIds, syncCanvasContent, withWorkspaceContext } from '../storage';
-import { startSkillWatcher, stopSkillWatcher } from '../skill-watcher';
-import { destroySettingsWindow, destroyCanvasWindow } from '../window-manager';
-import { mirrorRendererEvent } from '../web/event-hub';
-import type { GitSyncStatus, ProfilesState } from '../../shared/ipc-contract';
-import { showOpenDialog } from './dialog-utils';
-import { flushEditors } from '../lifecycle';
-import { stopScheduler, startScheduler } from '../services/scheduler';
-import { stopAllWatchers } from '../canvas-watcher';
-import { pauseWorkspaceCommands, drainProducers } from '../producer-tasks';
-import { shutdownCopilot, initCopilot } from '../ai';
-import { stopAllCloudPollers, restoreActiveCloudPollers } from '../cloud-agent-poller';
-import { stopCliExitMonitor, startCliExitMonitor, stopWorkspaceAgents, clearWorkspaceAgentState } from '../agent-service';
-import { startStorageMaintenance, stopStorageMaintenance } from '../storage-maintenance';
+import { refreshGitSync } from '../git-sync';
 import { notifyAllWindows } from '../notify';
+import {
+  describeWorkspaceError, getStorageStatus, getWorkspaceProblem, isFolderAvailable, openConfiguredWorkspace,
+  switchWorkspace,
+} from '../open-workspace';
+import { withWorkspaceContext } from '../storage';
+import { transcribeAudio } from '../voice';
+import { getMainWindow } from '../window-manager';
+import { getDefaultProfileName, getGitSyncStatus, gitPull, gitPush, invalidateProfileNameCache } from '../workspace';
+import type { ProfilesState } from '../../shared/ipc-contract';
 
-// ── Git sync polling ────────────────────────────────────
-const GIT_SYNC_POLL_MS = 60_000;
-let syncPollTimer: ReturnType<typeof setInterval> | null = null;
-let lastSyncStatus: GitSyncStatus | null = null;
-let pollGeneration = 0;
-let polling = false;
-let failures = 0;
+// ── Switching ───────────────────────────────────────────
 
-function broadcastSyncStatus(status: GitSyncStatus): void {
-  for (const w of BrowserWindow.getAllWindows()) {
-    w.webContents.send('workspace:git-sync-changed', status);
-  }
-  mirrorRendererEvent('workspace:git-sync-changed', status);
-}
-
-async function pollGitSync(): Promise<void> {
-  const workspace = getConfigValue('workspace');
-  if (!workspace || polling) return;
-  polling = true;
-  const current = pollGeneration;
-
+/** Switch workspaces, or close the current one for null. Tells the user when that can't be done. */
+async function switchTo(profile: WorkspaceProfile | null): Promise<boolean> {
   try {
-  try {
-    await gitFetchOrigin(workspace, true);
-    failures = 0;
-  } catch {
-    failures = Math.min(failures + 1, 6);
-    if (process.env.WHIM_PERF === '1') console.info('[perf:git-poll]', { failures });
-  }
-  if (current !== pollGeneration || workspace !== getConfigValue('workspace')) return;
-
-  try {
-    const status = await getGitSyncStatus(workspace);
-    if (current !== pollGeneration) return;
-    // Broadcast only when status actually changes
-    if (!lastSyncStatus
-      || lastSyncStatus.ahead !== status.ahead
-      || lastSyncStatus.behind !== status.behind
-      || lastSyncStatus.available !== status.available
-      || lastSyncStatus.branch !== status.branch
-    ) {
-      lastSyncStatus = status;
-      broadcastSyncStatus(status);
-    }
+    await switchWorkspace(profile?.path ?? null, profile?.id ?? null);
+    return true;
   } catch (error) {
-    console.warn('[workspace] Git status failed:', error);
-  }
+    console.error('[workspace] Could not switch workspaces:', error);
+    await askUser(getMainWindow(), {
+      message: profile ? `whim can't open ${await nameOf(profile)}` : "whim can't close this workspace",
+      detail: describeWorkspaceError(error),
+      buttons: ['OK'],
+    });
+    if (getWorkspaceProblem()) void recoverWorkspace();
+    return false;
   } finally {
-    polling = false;
-    if (current === pollGeneration) {
-      syncPollTimer = setTimeout(() => { void pollGitSync(); }, GIT_SYNC_POLL_MS * 2 ** failures);
-    }
+    await broadcastProfilesChanged();
   }
 }
 
-function startSyncPolling(): void {
-  stopSyncPolling();
-  // Initial poll after a short delay to let workspace init finish
-  syncPollTimer = setTimeout(() => { void pollGitSync(); }, 2000);
-}
-
-export function stopSyncPolling(): void {
-  pollGeneration++;
-  cancelGitPolling();
-  if (syncPollTimer) {
-    clearTimeout(syncPollTimer);
-    syncPollTimer = null;
+/** Open a folder as a profile. One that is new is forgotten again if that fails. */
+async function openFolder(dir: string): Promise<WorkspaceProfile | null> {
+  const known = new Set(getProfiles().map(profile => profile.id));
+  const profile = upsertProfileForPath(dir);
+  if (await switchTo(profile)) return profile;
+  if (!known.has(profile.id)) {
+    removeProfileById(profile.id);
+    await broadcastProfilesChanged();
   }
-  lastSyncStatus = null;
-  failures = 0;
+  return null;
 }
 
-// ── Workspace open / profile helpers ────────────────────
+async function pickFolder(win: BrowserWindow | null): Promise<string | null> {
+  const workspace = getConfigValue('workspace');
+  const { canceled, filePaths } = await showOpenDialog(win, {
+    title: 'Choose a workspace folder',
+    properties: ['openDirectory', 'createDirectory'],
+    ...(workspace ? { defaultPath: workspace } : {}),
+  });
+  return canceled ? null : filePaths[0] ?? null;
+}
+
+async function chooseWorkspace(event: IpcMainInvokeEvent): Promise<WorkspaceProfile | null> {
+  const dir = await pickFolder(BrowserWindow.fromWebContents(event.sender));
+  return dir ? openFolder(dir) : null;
+}
+
+let recovering = false;
 
 /**
- * Tear down the current workspace and bring up `dir`: close the DB, re-init
- * workspace + DB + watchers, sync canvases, schedule compaction, refresh
- * popouts, broadcast `workspace:changed`, and (re)start git polling.
- * Mirrors `dir` into `config.workspace`.
+ * Open the configured workspace if it isn't, and help the user when that fails.
+ * Runs at startup and each time the panel appears, so whim picks up again by
+ * itself once the folder is back.
  */
-async function openWorkspace(dir: string | null, profileId: string | null = null): Promise<void> {
-  const release = await flushEditors('workspace');
-  const previousDir = getConfigValue('workspace');
-  const previousProfile = getActiveProfileId();
-  let resume: (() => void) | undefined;
-  let restoreWatchers: (() => Promise<void>) | undefined;
-  let storageTransitionStarted = false;
-  let startingServices = false;
-  let canResume = false;
+export async function recoverWorkspace(): Promise<void> {
+  if (recovering) return;
+  recovering = true;
   try {
-  resume = pauseWorkspaceCommands();
-  stopWorkspaceServices();
-  restoreWatchers = stopAllWatchers();
-  await stopWorkspaceAgents();
-  await shutdownCopilot();
-  await drainProducers();
-  clearWorkspaceAgentState();
-  await drainGitOperations();
-  storageTransitionStarted = true;
-  await closeDatabase();
-  await initializeWorkspace(dir);
-  setActiveProfile(profileId);
-  setConfigValue('workspace', dir);
-  startingServices = true;
-  await restartWorkspaceServices(dir);
-
-  // Destroy any pre-warmed settings + canvas windows so their next opens
-  // cold-start fresh renderers with up-to-date workspace data.
-  destroySettingsWindow();
-  destroyCanvasWindow();
-
-  // Notify all windows to reload data
-  withWorkspaceContext(() => notifyAllWindows('workspace:changed', dir));
-  canResume = true;
-
-  } catch (error) {
-    if (resume) {
-      try {
-        if (startingServices) {
-          stopWorkspaceServices();
-          await stopWorkspaceAgents();
-          await shutdownCopilot();
-          await drainProducers();
-          clearWorkspaceAgentState();
-          await drainGitOperations();
-        }
-        if (storageTransitionStarted || (previousDir && getStorageReadiness().state !== 'ready')) {
-          await withWorkspaceContext(() => closeDatabase());
-          await initializeWorkspace(previousDir);
-        }
-        setActiveProfile(previousProfile);
-        setConfigValue('workspace', previousDir);
-        await restartWorkspaceServices(previousDir);
-        await withWorkspaceContext(async () => { await restoreWatchers?.(); });
-        canResume = true;
-      } catch (recoveryError) {
-        stopWorkspaceServices();
-        console.error('[workspace] Switch failed:', error);
-        console.error('[workspace] Restoration failed:', recoveryError);
-        throw new Error('Workspace switch and restoration failed; drafts retained. Restart before saving.');
-      }
+    await openConfiguredWorkspace();
+    for (let problem = getWorkspaceProblem(); problem; problem = getWorkspaceProblem()) {
+      const choice = await askUser(getMainWindow(), {
+        message: "whim can't open your workspace",
+        detail: `${problem.folder}\n\n${problem.reason}`,
+        buttons: ['Try again', 'Choose another folder…', 'Not now'],
+        dismiss: 2,
+      });
+      if (choice === 0) await openConfiguredWorkspace();
+      else if (choice === 1) {
+        const dir = await pickFolder(getMainWindow());
+        if (dir) await openFolder(dir);
+      } else return;
     }
-    throw error;
   } finally {
-    if (canResume) resume?.();
-    release();
+    recovering = false;
   }
 }
 
-function stopWorkspaceServices(): void {
-  stopStorageMaintenance();
-  stopAllCloudPollers();
-  stopCliExitMonitor();
-  stopSkillWatcher();
-  stopSyncPolling();
-  stopScheduler();
-}
+// ── Profiles ────────────────────────────────────────────
 
-async function initializeWorkspace(dir: string | null): Promise<void> {
-  if (!dir) return;
-  await withWorkspaceContext(async () => {
-    await initWorkspace(dir);
-    await initDatabase(getDbPath(dir), getLogRoot(dir));
-  });
-  await withWorkspaceContext(async () => {
-    await mergeSessionIds(getConfig().sessions);
-    await syncCanvasContent(dir);
-  });
-}
-
-export async function restartWorkspaceServices(dir: string | null): Promise<void> {
-  await withWorkspaceContext(async () => {
-    if (dir) {
-      await startSkillWatcher(dir);
-      await startScheduler();
-      startStorageMaintenance(dir);
-      startSyncPolling();
-      await restoreActiveCloudPollers();
-    }
-    startCliExitMonitor();
-    await initCopilot();
-  });
-}
-
-async function enterFreshStartWorkspaceState(): Promise<void> {
-  await openWorkspace(null);
+async function nameOf(profile: WorkspaceProfile): Promise<string> {
+  return `“${profile.name ?? await getDefaultProfileName(profile.path)}”`;
 }
 
 /** Resolve the renderer-facing profile list (with computed display names). */
@@ -227,136 +115,94 @@ async function buildProfilesState(): Promise<ProfilesState> {
 }
 
 async function broadcastProfilesChanged(): Promise<void> {
-  notifyAllWindows('profiles:changed', await buildProfilesState());
+  const state = await buildProfilesState();
+  // Whoever asked for a switch still belongs to the workspace from before it.
+  withWorkspaceContext(() => notifyAllWindows('profiles:changed', state));
 }
 
-/**
- * Show the directory picker, suppressing the main window's blur-hide while the
- * native dialog is open and restoring it afterward. Returns the chosen path or
- * null when canceled.
- */
-async function pickDirectory(event: Electron.IpcMainInvokeEvent): Promise<string | null> {
-  const win = BrowserWindow.fromWebContents(event.sender);
-
-  // Suppress blur-hide while dialog is open
-  if (win) {
-    win.removeAllListeners('blur');
-  }
-
-  try {
-    const dialogOpts = {
-      title: 'Select Workspace Directory',
-      properties: ['openDirectory'] as Array<'openDirectory'>,
-      defaultPath: getConfigValue('workspace') || undefined,
+/** Switch to the next profile whose folder is there, naming any that were skipped. */
+async function cycleProfile(): Promise<{ ok: boolean; profileId?: string; message?: string }> {
+  const profiles = getProfiles();
+  const active = profiles.findIndex(profile => profile.id === getActiveProfileId());
+  const others = [...profiles.slice(active + 1), ...profiles.slice(0, Math.max(active, 0))];
+  const skipped: string[] = [];
+  for (const profile of others) {
+    if (!await isFolderAvailable(profile.path)) {
+      skipped.push(await nameOf(profile));
+      continue;
+    }
+    if (!await switchTo(profile)) return { ok: false };
+    return {
+      ok: true, profileId: profile.id,
+      ...(skipped.length ? { message: `Skipped ${skipped.join(', ')}. The folder can't be found.` } : {}),
     };
-    const result = await showOpenDialog(win, dialogOpts);
-
-    if (!result.canceled && result.filePaths.length > 0) {
-      return result.filePaths[0];
-    }
-    return null;
-  } finally {
-    // Restore blur-hide behavior
-    if (win) {
-      const restoreTs = Date.now();
-      win.on('blur', async () => {
-        if (Date.now() - restoreTs < 300) return;
-        try {
-          const shouldStay = await win.webContents.executeJavaScript(
-            `(function() {
-              var input = document.getElementById('description-input');
-              var hasInput = input && input.value.trim().length > 0;
-              var canvasOpen = !document.getElementById('canvas-view').classList.contains('hidden');
-              return hasInput || canvasOpen;
-            })()`
-          );
-          if (shouldStay) return;
-        } catch { /* hide on failure */ }
-        win.hide();
-      });
-    }
   }
+  return { ok: false, ...(skipped.length ? { message: `Can't switch to ${skipped.join(', ')}. The folder can't be found.` } : {}) };
+}
+
+async function removeProfile(id: string): Promise<{ ok: boolean }> {
+  if (getActiveProfileId() === id) {
+    let next: WorkspaceProfile | null = null;
+    for (const profile of getProfiles()) {
+      if (profile.id === id || !await isFolderAvailable(profile.path)) continue;
+      next = profile;
+      break;
+    }
+    if (!await switchTo(next)) return { ok: false };
+  }
+  removeProfileById(id);
+  await broadcastProfilesChanged();
+  return { ok: true };
 }
 
 export function registerWorkspaceHandlers(): void {
-  // Workspace directory picker — adds/activates a profile + initializes DB
+  registerIpcHandler('storage:status', () => getStorageStatus());
+
   registerIpcHandler('workspace:select', async (event) => {
-    const dir = await pickDirectory(event);
-    if (!dir) {
-      return { selected: false, path: null };
-    }
+    const profile = await chooseWorkspace(event);
+    return { selected: !!profile, path: profile?.path ?? null };
+  });
 
-    // Record (or reuse) a profile for this directory and make it active.
-    const profile = upsertProfileForPath(dir);
-    await openWorkspace(dir, profile.id);
+  // Returns whim to a fresh start. The profiles stay, so any can be opened again.
+  registerIpcHandler('workspace:clear', async () => {
+    await switchWorkspace(null, null).catch(error => { throw new Error(describeWorkspaceError(error)); });
     await broadcastProfilesChanged();
-
-    return { selected: true, path: dir };
+    return { ok: true };
   });
 
   // Open a folder in the system file manager
-  registerIpcHandler('shell:openPath', (_event, folderPath: string) => {
-    return shell.openPath(folderPath);
-  });
+  registerIpcHandler('shell:openPath', (_event, folderPath: string) => shell.openPath(folderPath));
 
   // Open a URL in the user's default browser
   registerIpcHandler('shell:openExternal', async (_event, url: string) => {
+    // Other kinds of link can start programs, and the address may come from an agent.
+    if (!/^(https?|mailto):/i.test(url)) throw new Error('whim only opens web and mail links.');
     await shell.openExternal(url);
     return { ok: true };
   });
 
-  registerIpcHandler('voice:transcribe', async (_event, audioData: number[]) => {
-    return transcribeAudio(audioData);
-  });
-
-  // Clear workspace — returns app to a persistent fresh-start state while
-  // keeping saved profiles available for later activation.
-  registerIpcHandler('workspace:clear', async () => {
-    (await enterFreshStartWorkspaceState());
-    await broadcastProfilesChanged();
-
-    return { ok: true };
-  });
+  registerIpcHandler('voice:transcribe', (_event, audioData: number[]) => transcribeAudio(audioData));
 
   // ── Workspace profile handlers ─────────────────────────
 
-  registerIpcHandler('profiles:list', async () => {
-    return buildProfilesState();
-  });
+  registerIpcHandler('profiles:list', () => buildProfilesState());
 
   // Pick a directory, add it as a profile, and switch to it.
   registerIpcHandler('profiles:add', async (event) => {
-    const dir = await pickDirectory(event);
-    if (!dir) return { added: false, profileId: null };
-
-    const profile = upsertProfileForPath(dir);
-    await openWorkspace(dir, profile.id);
-    await broadcastProfilesChanged();
-    return { added: true, profileId: profile.id };
+    const profile = await chooseWorkspace(event);
+    return { added: !!profile, profileId: profile?.id ?? null };
   });
 
   // Switch to an existing profile by id.
   registerIpcHandler('profiles:activate', async (_event, id: string) => {
     const profile = getProfileById(id);
     if (!profile) return { ok: false, error: 'not_found' };
-    if (!fs.existsSync(profile.path)) return { ok: false, error: 'missing_path' };
-    if (getActiveProfileId() === id) return { ok: true };
-
-    await openWorkspace(profile.path, id);
-    await broadcastProfilesChanged();
-    return { ok: true };
+    if (!await isFolderAvailable(profile.path)) return { ok: false, error: 'missing_path' };
+    return await switchTo(profile) ? { ok: true } : { ok: false, error: 'open_failed' };
   });
 
   // Cycle to the next profile in order (used by the logo + hotkey).
-  registerIpcHandler('profiles:cycle', async () => {
-    const next = getNextProfile();
-    if (!next) return { ok: false };
-    if (!fs.existsSync(next.path)) return { ok: false };
-
-    await openWorkspace(next.path, next.id);
-    await broadcastProfilesChanged();
-    return { ok: true, profileId: next.id };
-  });
+  registerIpcHandler('profiles:cycle', () => cycleProfile());
 
   // Update a profile's name override and/or tint color.
   registerIpcHandler('profiles:update', async (_event, id: string, patch: { name?: string | null; tint?: string | null }) => {
@@ -368,22 +214,7 @@ export function registerWorkspaceHandlers(): void {
   });
 
   // Remove a profile. If it was active, switch to another or go fresh-start.
-  registerIpcHandler('profiles:remove', async (_event, id: string) => {
-    const wasActive = getActiveProfileId() === id;
-    if (wasActive) {
-      const remaining = getProfiles().filter(profile => profile.id !== id);
-      const fallback = remaining.find(profile => fs.existsSync(profile.path));
-      if (fallback) {
-        await openWorkspace(fallback.path, fallback.id);
-      } else {
-        (await enterFreshStartWorkspaceState());
-      }
-    }
-    removeProfileById(id);
-
-    await broadcastProfilesChanged();
-    return { ok: true };
-  });
+  registerIpcHandler('profiles:remove', (_event, id: string) => removeProfile(id));
 
   // ── Git sync handlers ──────────────────────────────────
 
@@ -397,8 +228,7 @@ export function registerWorkspaceHandlers(): void {
     const workspace = getConfigValue('workspace');
     if (!workspace) return { error: 'No workspace selected' };
     const result = await gitPush(workspace);
-    // Refresh status after push
-    pollGitSync();
+    refreshGitSync();
     return result;
   });
 
@@ -406,13 +236,7 @@ export function registerWorkspaceHandlers(): void {
     const workspace = getConfigValue('workspace');
     if (!workspace) return { error: 'No workspace selected' };
     const result = await gitPull(workspace);
-    // Refresh status after pull
-    pollGitSync();
+    refreshGitSync();
     return result;
   });
-
-  // Start polling if workspace is already configured on startup
-  if (getConfigValue('workspace')) {
-    startSyncPolling();
-  }
 }

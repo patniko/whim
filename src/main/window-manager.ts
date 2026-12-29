@@ -1,1079 +1,799 @@
-import { registerIpcHandler } from './ipc/registry';
-import { BrowserWindow, screen, ipcMain, shell, app, dialog } from 'electron';
-import { flushEditors } from './lifecycle';
+import { app, BrowserWindow, screen, shell, type Rectangle, type WebContents } from 'electron';
 import { EventEmitter } from 'events';
-import { getConfigValue, setConfigValue, type SnapPosition } from './config';
-import { getSpace } from './storage';
 import * as fs from 'fs';
-import * as nodePath from 'path';
-import type { SettingsTarget, WindowToggleSource } from '../shared/ipc-contract';
-const readyRenderers = new WeakSet<BrowserWindow>();
-const trackedRenderers = new WeakSet<BrowserWindow>();
-const pendingRendererActions = new WeakMap<BrowserWindow, () => void>();
+import * as path from 'path';
+import { fileURLToPath } from 'url';
+import { autoHideHold } from './auto-hide';
+import { getConfigValue, setConfigValue, type SnapPosition } from './config';
+import { askUser } from './ipc/dialog-utils';
+import { callRegisteredHandler, registerIpcHandler } from './ipc/registry';
+import { registerMessage } from './ipc/typed-handler';
+import { flushEditors, quit } from './lifecycle';
+import { isPathInside } from './path-inside';
+import { isRendererReady, markRendererReady, trackRenderer } from './renderer-ready';
+import { getSpace } from './storage';
+import type { IpcEventChannel, IpcEvents, SettingsTarget, WindowToggleSource } from '../shared/ipc-contract';
+import type { CanvasTarget } from '../shared/types';
 
-export function whenRendererReady(win: BrowserWindow, action: () => void): void {
-  if (!trackedRenderers.has(win)) {
-    trackedRenderers.add(win);
-    win.webContents.on('did-start-loading', () => readyRenderers.delete(win));
-  }
-  if (readyRenderers.has(win) && !win.webContents.isLoading()) action();
-  else pendingRendererActions.set(win, action);
-}
+const APP_PAGE = 'copilot-whim://app/renderer/index.html';
 
-function getWindowIconPath(): string | undefined {
-  if (process.platform === 'darwin') return undefined;
-  const iconName = process.platform === 'win32' ? 'icon.ico' : 'copilot.png';
-  if (app.isPackaged) {
-    return nodePath.join(process.resourcesPath, 'assets', iconName);
-  }
-  return nodePath.join(__dirname, '..', '..', 'src', 'assets', iconName);
-}
-
-// ── Geometry constants ───────────────────────────────────
-const WINDOW_WIDTH = 420;
-const WINDOW_HEIGHT = 520;
-const EXPANDED_WIDTH = 720;
-const EXPANDED_HEIGHT = 700;
+// ── Geometry ─────────────────────────────────────────────
+const PANEL_WIDTH = 420;
+const PANEL_HEIGHT = 520;
+const PANEL_MIN_WIDTH = 320;
 const SNAP_MARGIN = 12;
 const CANVAS_WIDTH = 780;
 const CANVAS_HEIGHT = 700;
-
-// ── Geometry constants (settings window) ─────────────────
 const SETTINGS_WIDTH = 900;
 const SETTINGS_HEIGHT = 680;
 
-// ── Module state ─────────────────────────────────────────
+/** How long a page may take to slide out before its window is hidden anyway. */
+const HIDE_LIMIT_MS = 400;
+/** How long a saved canvas may take to let go of its document before its window is closed anyway. */
+const CLOSE_LIMIT_MS = 5_000;
+/** A page that crashes again this soon would only crash after another reload. */
+const CRASH_LOOP_MS = 30_000;
+
+let preloadPath = '';
+
+function windowIcon(): { icon?: string } {
+  if (process.platform === 'darwin') return {};
+  const name = process.platform === 'win32' ? 'icon.ico' : 'copilot.png';
+  return {
+    icon: app.isPackaged
+      ? path.join(process.resourcesPath, 'assets', name)
+      : path.join(__dirname, '..', '..', 'src', 'assets', name),
+  };
+}
+
+function pageOptions(): Electron.WebPreferences {
+  return { preload: preloadPath, contextIsolation: true, nodeIntegration: false };
+}
+
+function cursorWorkArea(): Rectangle {
+  return screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+}
+
+function centeredInWorkArea(width: number, height: number): Rectangle {
+  const area = cursorWorkArea();
+  return {
+    x: Math.round(area.x + (area.width - width) / 2),
+    y: Math.round(area.y + (area.height - height) / 2),
+    width,
+    height,
+  };
+}
+
+/** Every open window that shows whim's own pages. */
+function whimWindows(): BrowserWindow[] {
+  return [mainWindow, settingsWindow, ...[...canvases.values()].map(canvas => canvas.win)]
+    .filter((win): win is BrowserWindow => !!win && !win.isDestroyed());
+}
+
+function broadcast<C extends IpcEventChannel>(
+  channel: C, ...args: IpcEvents[C] extends void ? [] : [payload: IpcEvents[C]]
+): void {
+  for (const win of whimWindows()) win.webContents.send(channel, ...args);
+}
+
+/** A page that crashed stays blank until it is loaded again. */
+function reloadAfterCrash(win: BrowserWindow, onCrash: () => void = () => {}): void {
+  let lastCrash = 0;
+  win.webContents.on('render-process-gone', (_event, { reason, exitCode }) => {
+    if (reason === 'clean-exit' || win.isDestroyed()) return;
+    console.error(`[windows] A page stopped (${reason}, exit code ${exitCode})`);
+    onCrash();
+    const repeated = Date.now() - lastCrash < CRASH_LOOP_MS;
+    lastCrash = Date.now();
+    if (!repeated) {
+      win.webContents.reload();
+      return;
+    }
+    win.destroy(); // Opening it again starts afresh.
+    void askUser(null, {
+      message: 'A whim window keeps crashing',
+      detail: 'Restarting whim usually fixes this. Everything you saved is safe.',
+      buttons: ['Restart whim', 'Not now'],
+      dismiss: 1,
+    }).then(choice => { if (choice === 0) void quit(true); });
+  });
+}
+
+// ── Panel ────────────────────────────────────────────────
+
 let mainWindow: BrowserWindow | null = null;
-let canvasWindow: BrowserWindow | null = null;
-let canvasWindowAllowClose = false;
-const canvasWindows = new Set<BrowserWindow>();
-const canvasUserPinned = new WeakSet<BrowserWindow>();
-// Last `CanvasTarget`-like payload sent to each canvas window, keyed by
-// `win.id`. Used to label open canvases in the tray menu (canvas windows
-// don't set an OS/document title). Resolved lazily so labels stay fresh.
-const canvasTargets = new Map<number, CanvasTargetLike>();
-// Fires whenever the set of open/visible canvases — or a canvas's target —
-// changes, so the tray menu can rebuild. See `onCanvasWindowsChanged`.
-const canvasChangeEmitter = new EventEmitter();
-let settingsWindow: BrowserWindow | null = null;
-let settingsWindowAllowClose = false;
-let isExpanded = false;
-let isSnapping = false;
-// True while we are programmatically changing the main window bounds. Used to
+/** What to show once the panel's page can take it. */
+let showRequest: { source: WindowToggleSource; agentId?: string } | null = null;
+let onShown: () => void = () => {};
+/** Whether the current panel window has been positioned yet. */
+let panelPlaced = false;
+// True while we are programmatically changing the panel's bounds. Used to
 // distinguish our own setBounds() calls from genuine user drag-resize/move so
 // that the resize-persist and snap-on-move handlers ignore the former. Without
 // this, transparent+resizable+frameless windows on Windows creep a few px on
 // every setBounds, and the move/resize listeners feed that back into another
 // setBounds — an endless slow-growth loop.
 let programmaticBounds = false;
-let clearProgrammaticBoundsTimer: ReturnType<typeof setTimeout> | null = null;
-let showTimestamp = 0;
-let unpinTimestamp = 0;
-let blurHideTimer: ReturnType<typeof setTimeout> | null = null;
-let storedPreloadPath: string = '';
+let programmaticBoundsTimer: ReturnType<typeof setTimeout> | null = null;
+let hideTimer: ReturnType<typeof setTimeout> | null = null;
+/** Showing or moving the window can blur it for a moment. */
+let ignoreBlurUntil = 0;
 
-// ── Window stacking policy ──────────────────────────────
-// Centralized helpers so every callsite agrees on when a window is alwaysOnTop.
-
-function shouldMainBeOnTop(): boolean {
+function panelStaysOnTop(): boolean {
   return getConfigValue('pinned') || getConfigValue('autoHideSidePane');
 }
 
-function shouldBlurHide(): boolean {
-  return getConfigValue('autoHideSidePane') && !getConfigValue('pinned');
+function panelHidesOnBlur(): boolean {
+  return getConfigValue('autoHideSidePane') && !getConfigValue('pinned') && !autoHideHold.active;
 }
 
-function shouldCanvasBeOnTop(win: BrowserWindow): boolean {
-  return canvasUserPinned.has(win);
+function panelSide(): 'left' | 'right' {
+  return (getConfigValue('snapPosition') || 'bottom-right').includes('left') ? 'left' : 'right';
 }
 
-// ── Canvas target tracking (for the tray menu) ───────────
-// Canvas windows render different "targets" (a space, a page, a file, …) but
-// never set an OS/document title, so the main process tracks the last target
-// sent to each window and derives a human label on demand.
-
-type CanvasTargetLike = {
-  kind?: string;
-  id?: string;
-  title?: string;
-  page?: string;
-  spaceId?: string;
-  filePath?: string;
-};
-
-/** Send a load-target to a canvas window and remember it for tray labelling. */
-function sendCanvasTarget(win: BrowserWindow, target: CanvasTargetLike): void {
-  if (win.isDestroyed()) return;
-  canvasTargets.set(win.id, target);
-  win.webContents.send('canvas-window:load-target', target);
-  emitCanvasChange();
+function cancelHide(): void {
+  if (hideTimer) clearTimeout(hideTimer);
+  hideTimer = null;
 }
 
-function emitCanvasChange(): void {
-  canvasChangeEmitter.emit('change');
+/** The panel's place along one edge of a display, at the user's width if that fits. */
+function dockedBounds(area: Rectangle, side: 'left' | 'right'): Rectangle {
+  const width = Math.min(getConfigValue('windowWidth') || PANEL_WIDTH, area.width - SNAP_MARGIN * 2);
+  return {
+    x: side === 'left' ? area.x + SNAP_MARGIN : area.x + area.width - width - SNAP_MARGIN,
+    y: area.y + SNAP_MARGIN,
+    width,
+    height: area.height - SNAP_MARGIN * 2,
+  };
 }
 
-/** Derive a human-readable label for a canvas window from its current target. */
-async function resolveCanvasLabel(winId: number): Promise<string> {
-  const target = canvasTargets.get(winId);
-  if (!target) return 'Canvas';
-  if (typeof target.title === 'string' && target.title.trim()) return target.title.trim();
-  if (target.kind === 'space' && target.id) {
-    try {
-      const space = (await getSpace(target.id));
-      if (space?.description?.trim()) return space.description.trim();
-    } catch { /* DB may not be ready */ }
-  }
-  if (target.kind === 'page' && target.page) return String(target.page);
-  return 'Canvas';
-}
-
-/** Currently *visible* canvas windows, with a label for each. Used by the tray. */
-export async function getOpenCanvases(): Promise<{ winId: number; label: string }[]> {
-  const result: { winId: number; label: string }[] = [];
-  for (const win of canvasWindows) {
-    if (win.isDestroyed() || !win.isVisible()) continue;
-    result.push({ winId: win.id, label: (await resolveCanvasLabel(win.id)) });
-  }
-  return result;
-}
-
-/** Show (if hidden) and focus the canvas window with the given id. */
-export function focusCanvasWindow(winId: number): void {
-  for (const win of canvasWindows) {
-    if (win.id === winId && !win.isDestroyed()) {
-      if (!win.isVisible()) win.show();
-      win.focus();
-      return;
-    }
-  }
-}
-
-/** Subscribe to canvas open/close/show/hide/target changes. Returns unsubscribe. */
-export function onCanvasWindowsChanged(cb: () => void): () => void {
-  canvasChangeEmitter.on('change', cb);
-  return () => { canvasChangeEmitter.off('change', cb); };
-}
-
-export interface OpenAgentChatData {
-  agentId: string;
-  agentPrompt: string;
-  agentStatus: string;
-  agentSource?: 'sdk' | 'cli' | 'cca';
-  spaceId?: string;
+/** Bounds that fit on the nearest display, which may have changed since they were set. */
+function onScreen(bounds: Rectangle): Rectangle {
+  const area = screen.getDisplayMatching(bounds).workArea;
+  const width = Math.min(bounds.width, area.width);
+  const height = Math.min(bounds.height, area.height);
+  return {
+    x: Math.max(area.x, Math.min(bounds.x, area.x + area.width - width)),
+    y: Math.max(area.y, Math.min(bounds.y, area.y + area.height - height)),
+    width,
+    height,
+  };
 }
 
 /**
- * Reveal the main window (if hidden) and open the given agent's chat in it.
- * Shared by the cross-window `main-window:open-agent-chat` IPC handler and the
- * tray menu, so both behave identically.
- */
-export function openAgentChatInMainWindow(data: OpenAgentChatData): void {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (!mainWindow.isVisible()) mainWindow.show();
-  mainWindow.focus();
-  mainWindow.webContents.send('main-window:open-agent-chat', data);
-}
-
-/** Apply the stacking policy to the main window and all canvas windows. */
-function applyStackingPolicy(): void {
-  if (mainWindow && !mainWindow.isDestroyed() && !isExpanded) {
-    mainWindow.setAlwaysOnTop(shouldMainBeOnTop());
-  }
-  for (const win of canvasWindows) {
-    if (!win.isDestroyed()) {
-      win.setAlwaysOnTop(shouldCanvasBeOnTop(win));
-    }
-  }
-}
-
-function cancelBlurTimer(): void {
-  if (blurHideTimer) { clearTimeout(blurHideTimer); blurHideTimer = null; }
-}
-
-/**
- * Apply bounds to the main window without triggering the Windows
- * transparent-window growth bug or the snap/resize-persist feedback loops.
+ * Move the panel without triggering the Windows transparent-window growth bug
+ * or the snap/resize-persist feedback loops.
  *
  * On Windows a frameless + transparent + resizable BrowserWindow grows a few
  * pixels on every setBounds() because Chromium miscalculates the non-client
  * (DWM) area. To neutralise it we temporarily make the window non-resizable
  * around the setBounds, then force the exact pixel size with setSize, then
  * restore resizability so the user can still drag-resize.
- *
- * While this runs, `programmaticBounds` is set so the `move` (snap) and
- * `resize` (persist) listeners ignore the change and don't feed it back into
- * another setBounds.
  */
-function setMainBounds(
-  win: BrowserWindow,
-  bounds: { x: number; y: number; width: number; height: number },
-  animate: boolean,
-): void {
-  if (win.isDestroyed()) return;
+function setPanelBounds(win: BrowserWindow, bounds: Rectangle): void {
   programmaticBounds = true;
-
   if (process.platform === 'win32') {
-    // Windows-only: neutralise the transparent-window growth bug. Make the
-    // window non-resizable around the change, force the exact pixel size, then
-    // restore resizability so the user can still drag-resize.
     const wasResizable = win.isResizable();
     if (wasResizable) win.setResizable(false);
-    win.setBounds(bounds, animate);
-    win.setSize(bounds.width, bounds.height, animate);
+    win.setBounds(bounds);
+    win.setSize(bounds.width, bounds.height);
     if (wasResizable) win.setResizable(true);
   } else {
-    // Other platforms don't exhibit the growth bug; a plain setBounds avoids
-    // stacking a second (setSize) animation on top of the setBounds animation.
-    win.setBounds(bounds, animate);
+    win.setBounds(bounds);
   }
 
-  // Release the guard after the move/resize events emitted by this change have
-  // been delivered (they can fire slightly asynchronously). Until then the
-  // snap/persist listeners treat the change as ours and ignore it.
-  if (clearProgrammaticBoundsTimer) clearTimeout(clearProgrammaticBoundsTimer);
-  clearProgrammaticBoundsTimer = setTimeout(() => {
+  // The move and resize events this causes can arrive slightly later.
+  if (programmaticBoundsTimer) clearTimeout(programmaticBoundsTimer);
+  programmaticBoundsTimer = setTimeout(() => {
     programmaticBounds = false;
-    clearProgrammaticBoundsTimer = null;
+    programmaticBoundsTimer = null;
   }, 200);
 }
 
-// ── Public API ───────────────────────────────────────────
-
-export interface WindowManagerOptions {
-  preloadPath: string;
+/** Put the panel where it belongs. A pinned one stays where the user left it. */
+function placePanel(win: BrowserWindow): void {
+  if (panelPlaced && getConfigValue('pinned')) setPanelBounds(win, onScreen(win.getBounds()));
+  else setPanelBounds(win, dockedBounds(cursorWorkArea(), panelSide()));
+  panelPlaced = true;
 }
 
 export function getMainWindow(): BrowserWindow | null {
   return mainWindow;
 }
 
-/** Create and return the main BrowserWindow. Stores reference internally. */
-export function createMainWindow(options: WindowManagerOptions): BrowserWindow {
-  const iconPath = getWindowIconPath();
+/** Create the panel. It appears once its page is ready. `onShown` runs each time the user brings it back after that. */
+export function createMainWindow(options: { preloadPath: string; onShown?: () => void }): BrowserWindow {
+  preloadPath = options.preloadPath;
+  if (options.onShown) onShown = options.onShown;
+  showRequest ??= { source: 'startup' };
+  panelPlaced = false;
+
   const win = new BrowserWindow({
-    width: WINDOW_WIDTH,
-    height: WINDOW_HEIGHT,
+    width: PANEL_WIDTH,
+    height: PANEL_HEIGHT,
+    minWidth: PANEL_MIN_WIDTH,
     show: false,
     frame: false,
     resizable: true,
-    alwaysOnTop: shouldMainBeOnTop(),
+    alwaysOnTop: panelStaysOnTop(),
     transparent: true,
     vibrancy: 'under-window',
     visualEffectState: 'active',
-    ...(iconPath ? { icon: iconPath } : {}),
-    webPreferences: {
-      preload: options.preloadPath,
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
+    ...windowIcon(),
+    webPreferences: pageOptions(),
   });
-
-  // Load via custom protocol so Web Speech API works (needs a real origin, not file://)
-  win.loadURL('copilot-whim://app/renderer/index.html');
-  attachBlurHide(win);
-  attachResizePersist(win);
-  attachExternalLinkHandler(win);
-
   mainWindow = win;
 
+  // A real origin rather than file://, which the microphone API requires.
+  void win.loadURL(APP_PAGE);
+  hideOnBlur(win);
+  rememberWidth(win);
+  snapAfterDrag(win);
+  openLinksOutside(win);
+  reloadAfterCrash(win);
+  trackRenderer(win, () => {
+    // The page starts slid out of view, so a reload has to bring it back in.
+    if (showRequest || win.isVisible()) present(win, true);
+  });
+  // Closing the panel puts it away. whim runs from the tray until it's quit.
+  win.on('close', event => {
+    if (!isRendererReady(win)) return;
+    event.preventDefault();
+    slideOut(win, 'other');
+  });
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null;
+  });
+  // Windows is signing out or shutting down, and will end whim without asking
+  // it to quit. This is the last chance to save.
+  win.on('query-session-end', () => {
+    flushEditors('quit').then(release => release(), error => console.error('[windows] Could not save before sign-out:', error));
+  });
   return win;
+}
+
+/**
+ * Bring the panel to the user, creating it again if it's gone, and open a
+ * worker's chat in it if one is named.
+ */
+export function showMainWindow({ agentId }: { agentId?: string } = {}): void {
+  showPanel('other', agentId);
+}
+
+function showPanel(source: WindowToggleSource, agentId = showRequest?.agentId): void {
+  // Startup hasn't got to the panel yet. It will show it anyway.
+  if (!preloadPath) return;
+  showRequest = { source, agentId };
+  const win = mainWindow ?? createMainWindow({ preloadPath });
+  if (isRendererReady(win)) present(win, false);
+}
+
+function present(win: BrowserWindow, pageIsNew: boolean): void {
+  const { source, agentId } = showRequest ?? { source: 'other' as const };
+  showRequest = null;
+  // The page may be sliding out at this moment, and would then hide itself.
+  const slidingOut = hideTimer !== null;
+  cancelHide();
+  const wasHidden = !win.isVisible();
+  if (win.isMinimized()) win.restore();
+  if (wasHidden) {
+    placePanel(win);
+    ignoreBlurUntil = Date.now() + 300;
+    win.show();
+  }
+  win.focus();
+  if (wasHidden || slidingOut || pageIsNew || agentId) {
+    win.webContents.send('window:shown', { side: panelSide(), source });
+  }
+  if (agentId) win.webContents.send('main-window:open-agent-chat', { agentId });
+  if (wasHidden && source !== 'startup') onShown();
+}
+
+/**
+ * The global shortcut and the tray icon: put the panel away if it's in front,
+ * or bring it forward. `source` lets the quick-start tour tell the two apart.
+ */
+export function toggleWindow(source: WindowToggleSource = 'other'): void {
+  const win = mainWindow;
+  const inFront = win && win.isVisible() && !win.isMinimized()
+    && (getConfigValue('autoHideSidePane') || win.isFocused());
+  if (inFront) slideOut(win, source);
+  else showPanel(source);
+}
+
+function slideOut(win: BrowserWindow, source: WindowToggleSource): void {
+  win.webContents.send('window:toggle', { source });
+  hideIfUnanswered(win);
+}
+
+/** The page hides its window once it has slid out. This covers one that can't. */
+function hideIfUnanswered(win: BrowserWindow): void {
+  cancelHide();
+  hideTimer = setTimeout(() => {
+    hideTimer = null;
+    if (!win.isDestroyed()) win.hide();
+  }, HIDE_LIMIT_MS);
+}
+
+/** Clicking away hides the panel, unless the page answers that it wants to stay. */
+function hideOnBlur(win: BrowserWindow): void {
+  win.on('blur', () => {
+    if (!panelHidesOnBlur() || Date.now() < ignoreBlurUntil) return;
+    win.webContents.send('window:request-hide');
+    hideIfUnanswered(win);
+  });
+  win.on('focus', cancelHide);
+}
+
+/** Persist the user's preferred width when they resize the panel. */
+function rememberWidth(win: BrowserWindow): void {
+  let debounce: ReturnType<typeof setTimeout> | null = null;
+  win.on('resize', () => {
+    if (programmaticBounds) return;
+    if (debounce) clearTimeout(debounce);
+    debounce = setTimeout(() => {
+      if (!win.isDestroyed()) setConfigValue('windowWidth', win.getBounds().width);
+    }, 300);
+  });
+}
+
+/** Snap the panel to the nearest edge once a drag ends. */
+function snapAfterDrag(win: BrowserWindow): void {
+  let debounce: ReturnType<typeof setTimeout> | null = null;
+  win.on('move', () => {
+    if (programmaticBounds) return;
+    if (debounce) clearTimeout(debounce);
+    debounce = setTimeout(() => {
+      // A pinned panel stays wherever it is dropped.
+      if (win.isDestroyed() || getConfigValue('pinned')) return;
+      const { width, height, ...position } = win.getBounds();
+      const slot = nearestSlot({ ...position, width, height });
+      if (!slot) return;
+      setPanelBounds(win, { ...slotPosition(slot, width, height), width, height });
+      setConfigValue('snapPosition', slot);
+    }, 500);
+  });
+}
+
+function slotPosition(slot: SnapPosition, width: number, height: number): { x: number; y: number } {
+  const area = cursorWorkArea();
+  const top = area.y + SNAP_MARGIN;
+  const middle = Math.round(area.y + (area.height - height) / 2);
+  const bottom = area.y + area.height - height - SNAP_MARGIN;
+  return {
+    x: slot.includes('left') ? area.x + SNAP_MARGIN : area.x + area.width - width - SNAP_MARGIN,
+    y: slot.includes('top') ? top : slot.includes('center') ? middle : bottom,
+  };
+}
+
+/** The snap slot nearest to `bounds`, or null when they aren't close to an edge. */
+function nearestSlot(bounds: Rectangle): SnapPosition | null {
+  const centerX = bounds.x + bounds.width / 2;
+  const centerY = bounds.y + bounds.height / 2;
+  const area = screen.getDisplayNearestPoint({ x: Math.round(centerX), y: Math.round(centerY) }).workArea;
+
+  const threshold = 80;
+  const nearLeft = bounds.x - area.x < threshold;
+  const nearRight = area.x + area.width - (bounds.x + bounds.width) < threshold;
+  const nearTop = bounds.y - area.y < threshold;
+  const nearBottom = area.y + area.height - (bounds.y + bounds.height) < threshold;
+  if (!nearLeft && !nearRight && !nearTop && !nearBottom) return null;
+
+  const side = nearLeft ? 'left' : nearRight ? 'right' : centerX < area.x + area.width / 2 ? 'left' : 'right';
+  const onSide = nearLeft || nearRight;
+  const isMiddle = Math.abs(centerY - (area.y + area.height / 2)) < area.height * 0.2;
+  if (onSide && (isMiddle || (!nearTop && !nearBottom))) return `${side}-center`;
+  return nearTop ? `top-${side}` : `bottom-${side}`;
+}
+
+/** Apply a change to the pin or to the auto-hide setting. */
+function applyPanelPolicy(): void {
+  cancelHide();
+  mainWindow?.setAlwaysOnTop(panelStaysOnTop());
 }
 
 /** Called when the autoHideSidePane setting changes at runtime. */
 export function onAutoHideSidePaneChanged(): void {
-  cancelBlurTimer();
-  applyStackingPolicy();
+  applyPanelPolicy();
+}
+
+function setPinned(pinned: boolean): void {
+  setConfigValue('pinned', pinned);
+  applyPanelPolicy();
+  if (!pinned && mainWindow) {
+    // Return to the edge it was closest to, on the display it was on.
+    ignoreBlurUntil = Date.now() + 500;
+    const bounds = mainWindow.getBounds();
+    const center = { x: Math.round(bounds.x + bounds.width / 2), y: Math.round(bounds.y + bounds.height / 2) };
+    const area = screen.getDisplayNearestPoint(center).workArea;
+    const side = center.x < area.x + area.width / 2 ? 'left' : 'right';
+    setConfigValue('snapPosition', `top-${side}`);
+    setPanelBounds(mainWindow, dockedBounds(area, side));
+  }
+  broadcast('window:pinned-changed', pinned);
+}
+
+// ── Canvas windows ───────────────────────────────────────
+
+interface Canvas {
+  win: BrowserWindow;
+  target: CanvasTarget;
+  /** Kept above other windows. Its document stays put: anything else opens elsewhere. */
+  pinned: boolean;
+  closing: boolean;
+}
+
+const canvases = new Map<number, Canvas>();
+/** The window a click in the panel reuses. */
+let lastCanvas: Canvas | null = null;
+const canvasChanges = new EventEmitter();
+
+function canvasesChanged(): void {
+  canvasChanges.emit('change');
+}
+
+/** Name the window for the taskbar and window switchers. */
+function titleChanged({ win, target }: Canvas): void {
+  void canvasLabel(target).then(label => {
+    if (!win.isDestroyed()) win.setTitle(label);
+  });
+  canvasesChanged();
+}
+
+/** Subscribe to canvases opening, closing or changing their title. Returns an unsubscribe function. */
+export function onCanvasWindowsChanged(cb: () => void): () => void {
+  canvasChanges.on('change', cb);
+  return () => { canvasChanges.off('change', cb); };
+}
+
+function canvasOf(sender: WebContents | undefined): Canvas | null {
+  return [...canvases.values()].find(({ win }) => win.webContents === sender) ?? null;
+}
+
+/** The id the canvas commands use for a document. */
+function documentId(target: CanvasTarget): string {
+  switch (target.kind) {
+    case 'space': return target.id;
+    case 'skill': return `__skill__${target.id}`;
+    case 'page': return `__page__${target.spaceId}/${encodeURIComponent(target.page)}`;
+    case 'file': return `__file__${encodeURIComponent(target.filePath)}`;
+  }
+}
+
+/** Let go of a document whose page can't do it itself. */
+function releaseDocument({ target }: Canvas): void {
+  void callRegisteredHandler('canvas:close', [documentId(target), null]).catch(error => {
+    console.warn('[windows] Could not release a canvas:', error);
+  });
+}
+
+async function canvasLabel(target: CanvasTarget): Promise<string> {
+  if (target.title?.trim()) return target.title.trim();
+  if (target.kind === 'space') {
+    try {
+      const space = await getSpace(target.id);
+      if (space?.description?.trim()) return space.description.trim();
+    } catch { /* the workspace may be closed */ }
+  }
+  return 'Canvas';
+}
+
+/** Visible canvas windows, with a label for each. Used by the tray. */
+export async function getOpenCanvases(): Promise<{ winId: number; label: string }[]> {
+  return Promise.all([...canvases]
+    .filter(([, { win }]) => win.isVisible())
+    .map(async ([winId, { target }]) => ({ winId, label: await canvasLabel(target) })));
+}
+
+export function focusCanvasWindow(winId: number): void {
+  const canvas = canvases.get(winId);
+  if (canvas) reveal(canvas);
+}
+
+function reveal({ win }: Canvas): void {
+  if (win.isMinimized()) win.restore();
+  if (!win.isVisible()) win.show();
+  win.focus();
 }
 
 /**
- * Toggle the main window: show (full-height edge strip) or delegate hide to renderer.
- * `source` records what triggered the toggle so the renderer's quick-start tour can
- * tell a global-hotkey press apart from a tray click.
+ * Show a document. One that is already open is brought forward. Otherwise it
+ * replaces what `reuse` is showing, or gets a window of its own.
  */
-export function toggleWindow(source: WindowToggleSource = 'other'): void {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-
-  const autoHide = getConfigValue('autoHideSidePane');
-
-  if (!autoHide) {
-    // Non-auto-hide mode: toggle the window visibility
-    if (mainWindow.isVisible()) {
-      if (mainWindow.isFocused()) {
-        // Visible and focused — hide via renderer slide-out
-        mainWindow.webContents.send('window:toggle', { source });
-      } else {
-        // Visible but behind other windows — bring to front
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        mainWindow.focus();
-      }
-    } else {
-      const cursorPoint = screen.getCursorScreenPoint();
-      const display = screen.getDisplayNearestPoint(cursorPoint);
-      const { x, y, width, height } = display.workArea;
-
-      const snap = getConfigValue('snapPosition') || 'bottom-right';
-      const isLeft = snap.includes('left');
-      const winWidth = getConfigValue('windowWidth') || WINDOW_WIDTH;
-      const winX = isLeft ? x + SNAP_MARGIN : x + width - winWidth - SNAP_MARGIN;
-      const winY = y + SNAP_MARGIN;
-      const winHeight = height - SNAP_MARGIN * 2;
-
-      setMainBounds(mainWindow, { x: winX, y: winY, width: winWidth, height: winHeight }, false);
-      mainWindow.show();
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-      mainWindow.webContents.send('window:shown', { side: isLeft ? 'left' : 'right', expanded: false, source });
-    }
+export function openCanvas(target: CanvasTarget, reuse: Canvas | null = null): void {
+  const id = documentId(target);
+  const open = [...canvases.values()].find(canvas => !canvas.closing && documentId(canvas.target) === id);
+  if (open) {
+    reveal(open);
     return;
   }
+  const isMain = target.kind === 'space' || target.kind === 'skill';
+  if (reuse && !reuse.pinned && !reuse.closing) {
+    reuse.target = target;
+    if (isRendererReady(reuse.win)) loadTarget(reuse);
+    if (isMain) lastCanvas = reuse;
+    return;
+  }
+  const canvas = createCanvas(target);
+  if (isMain) lastCanvas = canvas;
+}
 
-  if (mainWindow.isVisible()) {
-    // Let the renderer decide: navigate back to list or hide
-    mainWindow.webContents.send('window:toggle', { source });
-  } else {
-    const cursorPoint = screen.getCursorScreenPoint();
-    const display = screen.getDisplayNearestPoint(cursorPoint);
-    const { x, y, width, height } = display.workArea;
+function loadTarget(canvas: Canvas): void {
+  canvas.win.webContents.send('canvas-window:load-target', canvas.target);
+  reveal(canvas);
+  titleChanged(canvas);
+}
 
-    const snap = getConfigValue('snapPosition') || 'bottom-right';
-    const isLeft = snap.includes('left');
-    const winWidth = getConfigValue('windowWidth') || WINDOW_WIDTH;
-    const winX = isLeft ? x + SNAP_MARGIN : x + width - winWidth - SNAP_MARGIN;
-    const winY = y + SNAP_MARGIN;
-    const winHeight = height - SNAP_MARGIN * 2;
+function createCanvas(target: CanvasTarget): Canvas {
+  const win = new BrowserWindow({
+    ...centeredInWorkArea(CANVAS_WIDTH, CANVAS_HEIGHT),
+    show: false,
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 16, y: 20 },
+    vibrancy: 'under-window',
+    visualEffectState: 'active',
+    ...windowIcon(),
+    webPreferences: pageOptions(),
+  });
+  const { id } = win;
+  const canvas: Canvas = { win, target, pinned: false, closing: false };
+  canvases.set(id, canvas);
 
-    showTimestamp = Date.now();
-    cancelBlurTimer();
-    setMainBounds(mainWindow, { x: winX, y: winY, width: winWidth, height: winHeight }, false);
-    mainWindow.show();
-    mainWindow.focus();
-    mainWindow.webContents.send('window:shown', { side: isLeft ? 'left' : 'right', expanded: false, source });
+  void win.loadURL(`${APP_PAGE}?mode=canvas`);
+  openLinksOutside(win);
+  reloadAfterCrash(win, () => releaseDocument(canvas));
+  trackRenderer(win, () => loadTarget(canvas));
+  win.on('show', canvasesChanged);
+  win.on('hide', canvasesChanged);
+  win.on('close', event => {
+    // A page that crashed or never loaded has nothing to save.
+    if (!isRendererReady(win)) return;
+    event.preventDefault();
+    void closeCanvas(canvas);
+  });
+  win.on('closed', () => {
+    canvases.delete(id);
+    if (lastCanvas === canvas) lastCanvas = null;
+    mainWindow?.webContents.send('canvas-window:closed');
+    canvasesChanged();
+  });
+  return canvas;
+}
+
+/** Save a canvas, then have its page let go of the document and close the window. */
+async function closeCanvas(canvas: Canvas): Promise<void> {
+  if (canvas.closing) return;
+  canvas.closing = true;
+  const { win } = canvas;
+  try {
+    await flushEditors('quit', [win]);
+  } catch (error) {
+    const choice = await askUser(win, {
+      message: "This canvas isn't saved",
+      detail: `${(error as Error).message}\n\nIf you close it now, your latest changes are lost.`,
+      buttons: ['Keep open', 'Close without saving'],
+    });
+    if (choice === 0) canvas.closing = false;
+    else abandonCanvas(canvas);
+    return;
+  }
+  if (win.isDestroyed()) return;
+  // Answered with `canvas-window:hide-ready`.
+  win.webContents.send('canvas-window:request-hide');
+  setTimeout(() => abandonCanvas(canvas), CLOSE_LIMIT_MS);
+}
+
+function abandonCanvas(canvas: Canvas): void {
+  if (canvas.win.isDestroyed()) return;
+  releaseDocument(canvas);
+  canvas.win.destroy();
+}
+
+function finishClosing(canvas: Canvas): void {
+  const hadFocus = canvas.win.isFocused();
+  canvas.win.destroy();
+  // Windows doesn't reliably give the focus back to the panel, which would
+  // look ready to type in while the keys go nowhere.
+  if (hadFocus && mainWindow?.isVisible()) mainWindow.focus();
+}
+
+// ── Settings window ──────────────────────────────────────
+
+let settingsWindow: BrowserWindow | null = null;
+let settingsTarget: SettingsTarget = {};
+
+/** Show Settings, optionally at one tab or agent. */
+export function openSettingsWindow(target: SettingsTarget = {}): void {
+  settingsTarget = target;
+  if (!settingsWindow) {
+    settingsWindow = createSettingsWindow();
+    return;
+  }
+  if (settingsWindow.isMinimized()) settingsWindow.restore();
+  settingsWindow.show();
+  settingsWindow.focus();
+  // It was hidden rather than closed, so what it shows may be out of date.
+  if (isRendererReady(settingsWindow)) refreshSettings(settingsWindow);
+}
+
+function refreshSettings(win: BrowserWindow): void {
+  win.webContents.send('settings-window:refresh', settingsTarget);
+}
+
+function createSettingsWindow(): BrowserWindow {
+  const win = new BrowserWindow({
+    ...centeredInWorkArea(SETTINGS_WIDTH, SETTINGS_HEIGHT),
+    show: false,
+    // Settings opens from the panel, which may itself be above other windows.
+    alwaysOnTop: true,
+    title: 'Settings',
+    // macOS: hidden inset title bar; Windows/Linux: frameless
+    ...(process.platform === 'darwin'
+      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 16, y: 20 } }
+      : { frame: false }),
+    vibrancy: 'under-window',
+    visualEffectState: 'active',
+    ...windowIcon(),
+    webPreferences: pageOptions(),
+  });
+
+  void win.loadURL(`${APP_PAGE}?mode=settings`);
+  openLinksOutside(win);
+  reloadAfterCrash(win);
+  trackRenderer(win, () => refreshSettings(win));
+  win.once('ready-to-show', () => win.show());
+  // Hide instead of close so the next open is instant.
+  win.on('close', event => {
+    if (!isRendererReady(win)) return;
+    event.preventDefault();
+    void closeSettings(win);
+  });
+  win.on('closed', () => {
+    if (settingsWindow === win) settingsWindow = null;
+  });
+  return win;
+}
+
+async function closeSettings(win: BrowserWindow): Promise<void> {
+  try {
+    const release = await flushEditors('quit', [win]);
+    if (!win.isDestroyed()) win.hide();
+    release();
+  } catch (error) {
+    const choice = await askUser(win, {
+      message: "Some settings aren't saved",
+      detail: (error as Error).message,
+      buttons: ['Keep editing', 'Discard changes'],
+    });
+    if (choice === 1 && !win.isDestroyed()) win.destroy();
   }
 }
 
-/** Set up snap-on-drop: debounce move events so snap only fires after drag ends. */
-export function setupSnapOnDrop(): void {
-  if (!mainWindow) return;
-
-  let snapDebounce: ReturnType<typeof setTimeout> | null = null;
-  mainWindow.on('move', () => {
-    // Ignore moves we caused via setMainBounds — otherwise our own snap/show
-    // repositioning would schedule another snap, feeding the growth loop.
-    if (programmaticBounds) return;
-    if (snapDebounce) clearTimeout(snapDebounce);
-    snapDebounce = setTimeout(handleWindowMoved, 500);
-  });
+/** Close the windows that show the workspace that was just replaced. Everything in them is saved. */
+export function closeWorkspaceWindows(): void {
+  settingsWindow?.destroy();
+  for (const { win } of canvases.values()) win.destroy();
 }
 
-/** Register all window-related IPC handlers. Call after createMainWindow(). */
-export function registerWindowIpcHandlers(preloadPath: string): void {
-  ipcMain.on('window:renderer-ready', event => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win || win.isDestroyed()) return;
-    readyRenderers.add(win);
-    const action = pendingRendererActions.get(win);
-    pendingRendererActions.delete(win);
-    action?.();
-  });
-  storedPreloadPath = preloadPath;
-
-  ipcMain.on('window:hide', () => {
-    cancelBlurTimer();
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
-  });
-
-  ipcMain.on('window:expand', () => {
-    if (!mainWindow || isExpanded) return;
-    isExpanded = true;
-
-    const cursorPoint = screen.getCursorScreenPoint();
-    const display = screen.getDisplayNearestPoint(cursorPoint);
-    const { x, y, width, height } = display.workArea;
-
-    const newX = Math.round(x + (width - EXPANDED_WIDTH) / 2);
-    const newY = Math.round(y + (height - EXPANDED_HEIGHT) / 2);
-
-    mainWindow.setAlwaysOnTop(false);  // expanded windows are never alwaysOnTop
-    mainWindow.setResizable(true);
-    setMainBounds(mainWindow, { x: newX, y: newY, width: EXPANDED_WIDTH, height: EXPANDED_HEIGHT }, true);
-  });
-
-  ipcMain.on('window:collapse', () => {
-    if (!mainWindow || !isExpanded) return;
-    isExpanded = false;
-
-    mainWindow.setAlwaysOnTop(shouldMainBeOnTop());
-
-    isSnapping = true;
-    const cursorPoint = screen.getCursorScreenPoint();
-    const display = screen.getDisplayNearestPoint(cursorPoint);
-    const { x, y, width, height } = display.workArea;
-
-    const snap = getConfigValue('snapPosition') || 'bottom-right';
-    const isLeft = snap.includes('left');
-    const winWidth = getConfigValue('windowWidth') || WINDOW_WIDTH;
-    const winX = isLeft ? x + SNAP_MARGIN : x + width - winWidth - SNAP_MARGIN;
-    const winY = y + SNAP_MARGIN;
-    const winHeight = height - SNAP_MARGIN * 2;
-
-    setMainBounds(mainWindow, { x: winX, y: winY, width: winWidth, height: winHeight }, true);
-    setTimeout(() => { isSnapping = false; }, 300);
-  });
-
-  // ── Pin toggle ──────────────────────────────────────────
-  registerIpcHandler('window:get-pinned', () => {
-    return getConfigValue('pinned');
-  });
-
-  ipcMain.on('window:set-pinned', (_event, pinned: boolean) => {
-    setConfigValue('pinned', pinned);
-    cancelBlurTimer();
-    applyStackingPolicy();
-
-    if (mainWindow && !isExpanded) {
-      // When unpinning, snap back to full-height edge position
-      if (!pinned) {
-        unpinTimestamp = Date.now();
-        isSnapping = true;
-
-        const bounds = mainWindow.getBounds();
-        const centerX = bounds.x + bounds.width / 2;
-        const centerY = bounds.y + bounds.height / 2;
-        const display = screen.getDisplayNearestPoint({ x: centerX, y: centerY });
-        const area = display.workArea;
-
-        const isLeft = centerX < area.x + area.width / 2;
-        const snap: SnapPosition = isLeft ? 'top-left' : 'top-right';
-        const winWidth = getConfigValue('windowWidth') || WINDOW_WIDTH;
-        const winX = isLeft ? area.x + SNAP_MARGIN : area.x + area.width - winWidth - SNAP_MARGIN;
-        const winY = area.y + SNAP_MARGIN;
-        const winHeight = area.height - SNAP_MARGIN * 2;
-
-        setConfigValue('snapPosition', snap);
-        setMainBounds(mainWindow, { x: winX, y: winY, width: winWidth, height: winHeight }, false);
-        setTimeout(() => { isSnapping = false; }, 500);
-      }
-    }
-    // Notify all windows so UI can update
-    for (const win of BrowserWindow.getAllWindows()) {
-      win.webContents.send('window:pinned-changed', pinned);
-    }
-  });
-
-  // ── Canvas popout window ────────────────────────────────
-  ipcMain.on('canvas-window:open', (_event, target: { kind: string; id: string; title: string }) => {
-    if (canvasWindow && !canvasWindow.isDestroyed()) {
-      // Reuse the (possibly hidden, pre-warmed) primary canvas window. If
-      // the renderer hasn't finished loading yet — e.g. user clicked during
-      // the brief window after pre-warm started but before did-finish-load
-      // — defer the load-target send until the renderer is ready.
-      const reveal = () => {
-        if (!canvasWindow || canvasWindow.isDestroyed()) return;
-        sendCanvasTarget(canvasWindow, target);
-        if (!canvasWindow.isVisible()) canvasWindow.show();
-        canvasWindow.focus();
-      };
-      whenRendererReady(canvasWindow, reveal);
-    } else {
-      canvasWindow = createCanvasWindow(preloadPath, { isPrimary: true });
-      whenRendererReady(canvasWindow, () => {
-        if (canvasWindow) sendCanvasTarget(canvasWindow, target);
-        canvasWindow?.show();
-        canvasWindow?.focus();
-      });
-    }
-  });
-
-  // Renderer ack after flushing unsaved edits in response to
-  // `canvas-window:request-hide`. Actually hide the window here and
-  // broadcast `canvas-window:closed` so the main window's list-refresh
-  // logic still fires (preserves the pre-existing UX where closing the
-  // canvas updates the side pane with any title/body edits).
-  //
-  // On Windows, when a focused window hides, focus does NOT reliably
-  // return to the previously-focused app window — it can fall through to
-  // the OS, leaving the still-visible main window apparently non-typable
-  // (textarea looks focused but keystrokes go nowhere). Explicitly hand
-  // focus back to the main window if it's visible. macOS handles this
-  // natively but the extra focus() call is a no-op there.
-  ipcMain.on('canvas-window:hide-ready', (event) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win || win.isDestroyed()) return;
-    if (win.isVisible()) win.hide();
-    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
-      mainWindow.focus();
-    }
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('canvas-window:closed');
-  });
-
-  // Open a new canvas window (even if one already exists)
-  ipcMain.on('canvas-window:open-new', (_event, target: { kind: string; id: string; title: string }) => {
-    const win = createCanvasWindow(preloadPath);
-    // Track as the "primary" canvas for default reuse
-    canvasWindow = win;
-    whenRendererReady(win, () => {
-      sendCanvasTarget(win, target);
-      win.show();
-    });
-  });
-
-  // Open a child page in a new canvas window
-  ipcMain.on('canvas-window:open-page', (_event, target: { kind: 'page'; spaceId: string; page: string; title: string }) => {
-    openPageInNewWindow(preloadPath, target.spaceId, target.page);
-  });
-
-  ipcMain.on('canvas-window:update-title', (event, title: string) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win || win.isDestroyed()) return;
-    const target = canvasTargets.get(win.id);
-    if (!target) return;
-    canvasTargets.set(win.id, { ...target, title });
-    emitCanvasChange();
-  });
-
-  // Toggle user-pinned state for the calling canvas window.
-  ipcMain.on('canvas-window:set-always-on-top', (event, pinned: boolean) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (win && !win.isDestroyed()) {
-      if (pinned) {
-        canvasUserPinned.add(win);
-      } else {
-        canvasUserPinned.delete(win);
-      }
-      win.setAlwaysOnTop(shouldCanvasBeOnTop(win));
-    }
-  });
-
-  registerIpcHandler('canvas-window:get-always-on-top', (event) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (win && !win.isDestroyed()) {
-      return canvasUserPinned.has(win);
-    }
-    return false;
-  });
-
-  // Forward theme changes to all windows
-  ipcMain.on('canvas-window:theme-changed', (_event, theme: string) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('canvas-window:theme-changed', theme);
-    }
-    for (const win of canvasWindows) {
-      if (!win.isDestroyed()) {
-        win.webContents.send('canvas-window:theme-changed', theme);
-      }
-    }
-    if (settingsWindow && !settingsWindow.isDestroyed()) {
-      settingsWindow.webContents.send('canvas-window:theme-changed', theme);
-    }
-  });
-
-  // ── Settings popout window ─────────────────────────────
-  ipcMain.on('settings-window:open', (_event, target?: SettingsTarget) => openSettingsWindow(target));
-
-  // ── Cross-window agent chat ────────────────────────────
-  // Canvas window requests opening an agent chat in the main panel
-  ipcMain.on('main-window:open-agent-chat', (_event, data: OpenAgentChatData) => {
-    openAgentChatInMainWindow(data);
-  });
+/**
+ * Tell every window that the shortcuts changed. Each keeps a copy for its own
+ * key handling, which would otherwise go stale until the app restarts.
+ */
+export function broadcastHotkeysChanged(): void {
+  broadcast('hotkeys:changed');
 }
 
-// ── Internal helpers ─────────────────────────────────────
+// ── Links ────────────────────────────────────────────────
 
-/** Open external links in the user's default browser instead of inside Electron. */
-function attachExternalLinkHandler(win: BrowserWindow): void {
+/** A link never replaces one of whim's own pages: it opens where it belongs. */
+function openLinksOutside(win: BrowserWindow): void {
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('whim://page/')) {
-      const parts = decodeURIComponent(url.replace('whim://page/', '')).split('/');
-      if (parts.length >= 2) {
-        const [spaceId, ...rest] = parts;
-        const page = rest.join('/');
-        openPageInNewWindow(storedPreloadPath, spaceId, page);
-      }
-    } else if (url.startsWith('whim://space/')) {
-      const spaceId = url.replace('whim://space/', '');
-      navigateCanvasToSpace(win, spaceId);
-    } else if (url.startsWith('file://')) {
-      handleFileUrl(url);
-    } else if (url.startsWith('http://') || url.startsWith('https://')) {
-      shell.openExternal(url);
-    }
+    openLink(win, url);
     return { action: 'deny' };
   });
-
-  win.webContents.on('will-navigate', (event, url) => {
-    if (url.startsWith('whim://page/')) {
-      event.preventDefault();
-      const parts = decodeURIComponent(url.replace('whim://page/', '')).split('/');
-      if (parts.length >= 2) {
-        const [spaceId, ...rest] = parts;
-        const page = rest.join('/');
-        openPageInNewWindow(storedPreloadPath, spaceId, page);
-      }
-    } else if (url.startsWith('whim://space/')) {
-      event.preventDefault();
-      const spaceId = url.replace('whim://space/', '');
-      navigateCanvasToSpace(win, spaceId);
-    } else if (url.startsWith('file://')) {
-      event.preventDefault();
-      handleFileUrl(url);
-    } else if (url.startsWith('http://') || url.startsWith('https://')) {
-      event.preventDefault();
-      shell.openExternal(url);
-    }
+  win.webContents.on('will-navigate', event => {
+    if (event.url === win.webContents.getURL()) return;
+    event.preventDefault();
+    openLink(win, event.url);
   });
 }
 
-/** Handle a file:// URL — open .md files under workspace in canvas, others externally. */
-function handleFileUrl(url: string): void {
+function openLink(from: BrowserWindow, url: string): void {
   try {
-    const filePath = decodeURIComponent(new URL(url).pathname);
-    if (isWorkspaceMdFile(filePath)) {
-      openFileInNewWindow(filePath);
-    } else {
-      shell.openPath(filePath);
+    const { protocol, host, pathname } = new URL(url);
+    if (protocol === 'http:' || protocol === 'https:' || protocol === 'mailto:') {
+      void shell.openExternal(url);
+    } else if (protocol === 'file:') {
+      openLinkedFile(fileURLToPath(url));
+    } else if (protocol === 'whim:') {
+      const [id, ...rest] = pathname.slice(1).split('/').map(decodeURIComponent);
+      if (host === 'space' && id) {
+        openCanvas({ kind: 'space', id, title: '' }, canvasOf(from.webContents) ?? lastCanvas);
+      } else if (host === 'page' && id && rest.length) {
+        const page = rest.join('/');
+        openCanvas({ kind: 'page', spaceId: id, page, title: page });
+      }
     }
-  } catch {
-    // Malformed URL — ignore
+  } catch (error) {
+    console.warn('[windows] Ignored a link that could not be read:', error);
   }
+}
+
+/**
+ * What a link may open directly. Anything else could be a program or script,
+ * and the link may come from an agent, so it's only shown in its folder.
+ */
+const DOCUMENTS = new Set([
+  '.md', '.txt', '.csv', '.json', '.yaml', '.yml', '.log', '.pdf', '.docx', '.xlsx', '.pptx', '.html',
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg',
+]);
+
+/** Open the file behind a link, as far as that is safe. */
+export function openLinkedFile(filePath: string): void {
+  const workspace = getConfigValue('workspace');
+  // Even looking for a file on another computer sends that computer the user's
+  // Windows sign-in, so a link reaches one only if the workspace is there.
+  if (filePath.startsWith('\\\\') && !(workspace && isPathInside(workspace, filePath))) return;
+  if (isWorkspaceMdFile(filePath)) openFileInNewWindow(filePath);
+  else if (DOCUMENTS.has(path.extname(filePath).toLowerCase())) void shell.openPath(filePath);
+  else shell.showItemInFolder(filePath);
 }
 
 /** Check if a file path is a .md file that lives inside the workspace root. */
 export function isWorkspaceMdFile(filePath: string): boolean {
   const workspace = getConfigValue('workspace');
-  if (!workspace) return false;
-  if (!filePath.toLowerCase().endsWith('.md')) return false;
-
+  if (!workspace || path.extname(filePath).toLowerCase() !== '.md') return false;
   try {
-    const realWorkspace = fs.realpathSync(workspace) + nodePath.sep;
-    const realFile = fs.realpathSync(filePath);
-    return realFile.startsWith(realWorkspace);
+    return isPathInside(fs.realpathSync(workspace), fs.realpathSync(filePath));
   } catch {
-    // File doesn't exist or can't resolve — not a workspace md file
-    return false;
+    return false; // It doesn't exist.
   }
 }
 
-/** Navigate a canvas window to a different space by sending a load-target event. */
-function navigateCanvasToSpace(win: BrowserWindow, spaceId: string): void {
-  if (!win.isDestroyed()) {
-    sendCanvasTarget(win, { kind: 'space', id: spaceId, title: '' });
-  }
-}
-
-/** Open a child page in a new canvas window. */
-function openPageInNewWindow(preloadPath: string, spaceId: string, page: string): void {
-  const win = createCanvasWindow(preloadPath);
-  const target = { kind: 'page' as const, spaceId, page, title: page };
-  whenRendererReady(win, () => {
-    sendCanvasTarget(win, target);
-    win.show();
-  });
-}
-
-/** Open a workspace .md file in a new canvas window. */
+/** Open a workspace .md file in its own canvas window. */
 export function openFileInNewWindow(filePath: string): void {
-  const title = filePath.split('/').pop()?.replace(/\.md$/i, '') ?? filePath;
-  const win = createCanvasWindow(storedPreloadPath);
-  const target = { kind: 'file' as const, filePath, title };
-  whenRendererReady(win, () => {
-    sendCanvasTarget(win, target);
-    win.show();
+  openCanvas({ kind: 'file', filePath, title: path.basename(filePath, path.extname(filePath)) });
+}
+
+// ── IPC ──────────────────────────────────────────────────
+
+export function registerWindowIpcHandlers(): void {
+  registerMessage('window:renderer-ready', event => markRendererReady(event.sender));
+
+  registerMessage('window:hide', () => {
+    cancelHide();
+    mainWindow?.hide();
   });
-}
+  registerMessage('window:keep-open', cancelHide);
+  registerIpcHandler('window:get-pinned', () => getConfigValue('pinned'));
+  registerMessage('window:set-pinned', (_event, pinned) => setPinned(pinned));
 
-/** Persist the user's preferred width when they resize the window. */
-function attachResizePersist(win: BrowserWindow): void {
-  let resizeDebounce: ReturnType<typeof setTimeout> | null = null;
-  win.on('resize', () => {
-    if (isExpanded || isSnapping || programmaticBounds) return;
-    if (resizeDebounce) clearTimeout(resizeDebounce);
-    resizeDebounce = setTimeout(() => {
-      if (!win.isDestroyed()) {
-        const { width } = win.getBounds();
-        setConfigValue('windowWidth', width);
-      }
-    }, 300);
+  // Scheduled results emit this themselves, without a sender.
+  registerMessage('canvas-window:open', (event, target) => {
+    openCanvas(target, canvasOf(event?.sender) ?? lastCanvas);
   });
-}
-
-/** Attach blur handler that lets the renderer animate out before hiding. */
-function attachBlurHide(win: BrowserWindow): void {
-  win.on('blur', () => {
-    // Only auto-hide when the policy says so
-    if (!shouldBlurHide()) return;
-
-    // Ignore blur if window was just shown (e.g. from tray menu click)
-    if (Date.now() - showTimestamp < 300) return;
-
-    // Ignore blur caused by setBounds repositioning after unpin
-    if (Date.now() - unpinTimestamp < 500) return;
-
-    // Let renderer decide whether to stay and animate out if hiding
-    win.webContents.send('window:request-hide');
-
-    // Safety: hide even if renderer doesn't respond in time
-    cancelBlurTimer();
-    blurHideTimer = setTimeout(() => {
-      // Re-check policy in case it changed during the delay
-      if (!shouldBlurHide()) { blurHideTimer = null; return; }
-      if (!win.isDestroyed() && win.isVisible()) win.hide();
-      blurHideTimer = null;
-    }, 400);
+  registerMessage('canvas-window:open-new', (_event, target) => openCanvas(target));
+  registerMessage('canvas-window:open-page', (_event, target) => openCanvas(target));
+  registerMessage('canvas-window:hide-ready', event => {
+    const canvas = canvasOf(event.sender);
+    if (canvas) finishClosing(canvas);
   });
-}
-
-/** Derive pixel coordinates from a snap position on the nearest display. */
-function getSnapCoords(snap: SnapPosition, winWidth = WINDOW_WIDTH, winHeight = WINDOW_HEIGHT): { x: number; y: number } {
-  const cursorPoint = screen.getCursorScreenPoint();
-  const display = screen.getDisplayNearestPoint(cursorPoint);
-  const { x, y, width, height } = display.workArea;
-
-  let sx: number;
-  let sy: number;
-
-  switch (snap) {
-    case 'top-left':
-      sx = x + SNAP_MARGIN;
-      sy = y + SNAP_MARGIN;
-      break;
-    case 'top-right':
-      sx = x + width - winWidth - SNAP_MARGIN;
-      sy = y + SNAP_MARGIN;
-      break;
-    case 'bottom-left':
-      sx = x + SNAP_MARGIN;
-      sy = y + height - winHeight - SNAP_MARGIN;
-      break;
-    case 'left-center':
-      sx = x + SNAP_MARGIN;
-      sy = Math.round(y + (height - winHeight) / 2);
-      break;
-    case 'right-center':
-      sx = x + width - winWidth - SNAP_MARGIN;
-      sy = Math.round(y + (height - winHeight) / 2);
-      break;
-    case 'bottom-right':
-    default:
-      sx = x + width - winWidth - SNAP_MARGIN;
-      sy = y + height - winHeight - SNAP_MARGIN;
-      break;
-  }
-
-  return { x: sx, y: sy };
-}
-
-/** Determine the nearest snap slot from arbitrary pixel coordinates. */
-function detectSnapSlot(winX: number, winY: number, winWidth: number, winHeight: number): SnapPosition | null {
-  const centerX = winX + winWidth / 2;
-  const centerY = winY + winHeight / 2;
-  const display = screen.getDisplayNearestPoint({ x: centerX, y: centerY });
-  const area = display.workArea;
-
-  const edgeThreshold = 80;
-  const nearLeft = winX - area.x < edgeThreshold;
-  const nearRight = (area.x + area.width) - (winX + winWidth) < edgeThreshold;
-  const nearTop = winY - area.y < edgeThreshold;
-  const nearBottom = (area.y + area.height) - (winY + winHeight) < edgeThreshold;
-
-  // Must be near at least one edge
-  if (!nearLeft && !nearRight && !nearTop && !nearBottom) return null;
-
-  const midY = area.y + area.height / 2;
-  const isCenterVertical = Math.abs(centerY - midY) < area.height * 0.2;
-
-  if (nearLeft && isCenterVertical) return 'left-center';
-  if (nearRight && isCenterVertical) return 'right-center';
-  if (nearLeft && nearTop) return 'top-left';
-  if (nearRight && nearTop) return 'top-right';
-  if (nearLeft && nearBottom) return 'bottom-left';
-  if (nearRight && nearBottom) return 'bottom-right';
-  if (nearTop) return centerX < area.x + area.width / 2 ? 'top-left' : 'top-right';
-  if (nearBottom) return centerX < area.x + area.width / 2 ? 'bottom-left' : 'bottom-right';
-  if (nearLeft) return 'left-center';
-  if (nearRight) return 'right-center';
-
-  return null;
-}
-
-/** Snap the window to the nearest edge after a user drag. Only operates in collapsed mode. */
-function handleWindowMoved(): void {
-  if (!mainWindow || mainWindow.isDestroyed() || isExpanded || isSnapping || programmaticBounds) return;
-  // Don't snap when pinned — allow free positioning
-  if (getConfigValue('pinned')) return;
-
-  try {
-    const bounds = mainWindow.getBounds();
-    const slot = detectSnapSlot(bounds.x, bounds.y, bounds.width, bounds.height);
-    if (!slot) return;
-
-    isSnapping = true;
-    const coords = getSnapCoords(slot, bounds.width, bounds.height);
-    const x = Math.round(coords.x);
-    const y = Math.round(coords.y);
-    if (!Number.isFinite(x) || !Number.isFinite(y)) {
-      console.warn('[window-manager] Invalid snap coordinates, skipping:', { x, y });
-      isSnapping = false;
-      return;
-    }
-    setMainBounds(mainWindow, { x, y, width: bounds.width, height: bounds.height }, false);
-    setConfigValue('snapPosition', slot);
-
-    // Clear guard after animation
-    setTimeout(() => { isSnapping = false; }, 300);
-  } catch (err) {
-    isSnapping = false;
-    console.warn('[window-manager] handleWindowMoved error:', err);
-  }
-}
-
-function createCanvasWindow(preloadPath: string, options: { isPrimary?: boolean } = {}): BrowserWindow {
-  const cursorPoint = screen.getCursorScreenPoint();
-  const display = screen.getDisplayNearestPoint(cursorPoint);
-  const { x, y, width, height } = display.workArea;
-
-  const iconPath = getWindowIconPath();
-  const win = new BrowserWindow({
-    width: CANVAS_WIDTH,
-    height: CANVAS_HEIGHT,
-    x: Math.round(x + (width - CANVAS_WIDTH) / 2),
-    y: Math.round(y + (height - CANVAS_HEIGHT) / 2),
-    show: false,
-    alwaysOnTop: false,
-    titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 16, y: 20 },
-    vibrancy: 'under-window',
-    visualEffectState: 'active',
-    ...(iconPath ? { icon: iconPath } : {}),
-    webPreferences: {
-      preload: preloadPath,
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
+  registerMessage('canvas-window:update-title', (event, title) => {
+    const canvas = canvasOf(event.sender);
+    if (!canvas) return;
+    canvas.target = { ...canvas.target, title };
+    titleChanged(canvas);
+  });
+  registerMessage('canvas-window:set-always-on-top', (event, pinned) => {
+    const canvas = canvasOf(event.sender);
+    if (!canvas) return;
+    canvas.pinned = pinned;
+    canvas.win.setAlwaysOnTop(pinned);
+  });
+  registerIpcHandler('canvas-window:get-always-on-top', event => canvasOf(event.sender)?.pinned ?? false);
+  registerMessage('canvas-window:theme-changed', (_event, theme) => {
+    broadcast('canvas-window:theme-changed', theme);
   });
 
-  win.loadURL('copilot-whim://app/renderer/index.html?mode=canvas');
-  attachExternalLinkHandler(win);
-
-  canvasWindows.add(win);
-
-  // Keep the tray menu in sync as this canvas is shown/hidden.
-  win.on('show', emitCanvasChange);
-  win.on('hide', emitCanvasChange);
-
-  // Primary canvas window: hide-on-close so the renderer stays warm for the
-  // next open. The renderer flushes any unsaved edits before acking via the
-  // `canvas-window:hide-ready` handler, which then calls win.hide() and
-  // broadcasts `canvas-window:closed` to the main window so its list-refresh
-  // logic still fires. The flag is bypassed during app quit (see
-  // `releaseCanvasWindow`) and during workspace switch (see
-  // `destroyCanvasWindow`).
-  if (options.isPrimary) {
-    win.on('close', (event) => {
-      if (canvasWindowAllowClose) return;
-      if (win.isDestroyed()) return;
-      if (canvasWindow !== win) return;
-      event.preventDefault();
-      win.webContents.send('canvas-window:request-hide');
-    });
-  } else {
-    let closeApproved = false;
-    win.on('close', event => {
-      if (canvasWindowAllowClose || closeApproved || win.isDestroyed()) return;
-      event.preventDefault();
-      void flushEditors('quit', [win]).then(release => {
-        closeApproved = true;
-        if (!win.isDestroyed()) win.close();
-        release();
-      }).catch(error => {
-        dialog.showErrorBox('whim - Document not saved', error instanceof Error ? error.message : String(error));
-      });
-    });
-  }
-
-  win.on('closed', () => {
-    canvasWindows.delete(win);
-    canvasTargets.delete(win.id);
-    if (canvasWindow === win) canvasWindow = null;
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('canvas-window:closed');
-    emitCanvasChange();
-  });
-
-  return win;
-}
-
-/** Show Settings, optionally at one tab or agent. */
-export function openSettingsWindow(target: SettingsTarget = {}): void {
-  let win = settingsWindow;
-  if (win && !win.isDestroyed()) {
-    if (win.isMinimized()) win.restore();
-    win.show();
-    win.focus();
-  } else {
-    win = settingsWindow = createSettingsWindow(storedPreloadPath);
-    win.once('ready-to-show', () => win?.show());
-  }
-  // The window is hidden (not destroyed) on close, so it still shows what it
-  // loaded last time. Ask it to read every setting again.
-  whenRendererReady(win, () => win?.webContents.send('settings-window:refresh', target));
-}
-
-function createSettingsWindow(preloadPath: string): BrowserWindow {
-  const cursorPoint = screen.getCursorScreenPoint();
-  const display = screen.getDisplayNearestPoint(cursorPoint);
-  const { x, y, width, height } = display.workArea;
-
-  const isMac = process.platform === 'darwin';
-  const iconPath = getWindowIconPath();
-
-  const win = new BrowserWindow({
-    width: SETTINGS_WIDTH,
-    height: SETTINGS_HEIGHT,
-    x: Math.round(x + (width - SETTINGS_WIDTH) / 2),
-    y: Math.round(y + (height - SETTINGS_HEIGHT) / 2),
-    show: false,
-    alwaysOnTop: true,
-    title: 'Settings',
-    // macOS: hidden inset title bar; Windows/Linux: frameless
-    ...(isMac
-      ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 20 } }
-      : { frame: false }),
-    autoHideMenuBar: true,
-    vibrancy: 'under-window',
-    visualEffectState: 'active',
-    ...(iconPath ? { icon: iconPath } : {}),
-    webPreferences: {
-      preload: preloadPath,
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  });
-
-  win.loadURL('copilot-whim://app/renderer/index.html?mode=settings');
-  attachExternalLinkHandler(win);
-
-  // Hide instead of destroy so subsequent opens are instant. The renderer
-  // process stays alive in the background; only an explicit `destroy()`
-  // (during app quit, see `releaseSettingsWindow`) actually closes it.
-  win.on('close', (event) => {
-    if (settingsWindowAllowClose) return;
-    if (win.isDestroyed()) return;
-    event.preventDefault();
-    void flushEditors('quit', [win]).then(release => {
-      if (!win.isDestroyed()) win.hide();
-      release();
-    }).catch(error => {
-      dialog.showErrorBox('whim - Settings not saved', error instanceof Error ? error.message : String(error));
-    });
-  });
-
-  win.on('closed', () => {
-    settingsWindow = null;
-  });
-
-  return win;
-}
-
-/**
- * Broadcast a hotkey config change to every live window. Renderers cache the
- * resolved hotkey map for their own key handling, so an edit made in the
- * settings popout would otherwise leave every other window on stale bindings
- * until the app restarts.
- */
-export function broadcastHotkeysChanged(): void {
-  const targets = [mainWindow, settingsWindow, ...canvasWindows];
-  for (const win of targets) {
-    if (win && !win.isDestroyed()) {
-      win.webContents.send('hotkeys:changed');
-    }
-  }
-}
-
-/**
- * Pre-warm the settings window at app start so the first open is instant.
- * Creates the window hidden; the renderer process and bundle load happen
- * in the background. No-op if a settings window already exists.
- */
-export function preWarmSettingsWindow(preloadPath: string): void {
-  if (settingsWindow && !settingsWindow.isDestroyed()) return;
-  settingsWindow = createSettingsWindow(preloadPath);
-}
-
-/**
- * Allow the settings window to actually close (used during app quit so the
- * hide-on-close interceptor doesn't prevent shutdown). After this is
- * called, subsequent close events on the settings window will close it
- * normally. Safe to call multiple times.
- */
-export function releaseSettingsWindow(): void {
-  settingsWindowAllowClose = true;
-}
-
-/**
- * Destroy the (possibly hidden) settings window. Use this when the
- * underlying data the settings window depends on has changed in a way
- * that the cached renderer state can't recover from (e.g. workspace
- * switch) — the next `settings-window:open` will cold-start a fresh
- * renderer with up-to-date data.
- */
-export function destroySettingsWindow(): void {
-  if (!settingsWindow || settingsWindow.isDestroyed()) {
-    settingsWindow = null;
-    return;
-  }
-  const win = settingsWindow;
-  settingsWindowAllowClose = true;
-  try {
-    win.destroy();
-  } finally {
-    // Reset the flag — future settings windows should hide on close,
-    // not destroy, until `releaseSettingsWindow()` is called again.
-    settingsWindowAllowClose = false;
-    settingsWindow = null;
-  }
-}
-
-/**
- * Pre-warm the primary canvas window at app start so the first open is
- * instant. Creates the window hidden; the renderer process and bundle
- * load happen in the background. No-op if a primary canvas window
- * already exists. Mirrors `preWarmSettingsWindow`.
- */
-export function preWarmCanvasWindow(preloadPath: string): void {
-  if (canvasWindow && !canvasWindow.isDestroyed()) return;
-  canvasWindow = createCanvasWindow(preloadPath, { isPrimary: true });
-}
-
-/**
- * Allow the primary canvas window to actually close (used during app quit
- * so the hide-on-close interceptor doesn't prevent shutdown). After this
- * is called, subsequent close events on the canvas window will close it
- * normally. Safe to call multiple times.
- */
-export function releaseCanvasWindow(): void {
-  canvasWindowAllowClose = true;
-}
-
-/**
- * Destroy the (possibly hidden) primary canvas window. Use this when the
- * underlying data the canvas depends on has changed in a way that the
- * cached renderer state can't recover from (e.g. workspace switch) — the
- * next `canvas-window:open` will cold-start a fresh renderer (or hit the
- * next pre-warm if scheduled).
- */
-export function destroyCanvasWindow(): void {
-  if (!canvasWindow || canvasWindow.isDestroyed()) {
-    canvasWindow = null;
-    return;
-  }
-  const win = canvasWindow;
-  canvasWindowAllowClose = true;
-  try {
-    win.destroy();
-  } finally {
-    // Reset the flag — future primary canvas windows should hide on
-    // close, not destroy, until `releaseCanvasWindow()` is called again.
-    canvasWindowAllowClose = false;
-    canvasWindow = null;
-  }
+  registerMessage('settings-window:open', (_event, target) => openSettingsWindow(target));
 }

@@ -3,16 +3,18 @@ import type { MenuItemConstructorOptions } from 'electron';
 import * as path from 'path';
 import {
   toggleWindow,
+  getMainWindow,
   getOpenCanvases,
   focusCanvasWindow,
   onCanvasWindowsChanged,
-  openAgentChatInMainWindow,
+  showMainWindow,
 } from './window-manager';
-import { listTrayWorkers, onAgentListChanged, type TrayWorker } from './agent-service';
+import { getAppRemoteStatus, listTrayWorkers, onAgentListChanged, setAppRemote, type TrayWorker } from './agent-service';
+import { askUser } from './ipc/dialog-utils';
 import { listActiveArtifacts } from './ipc/canvas-artifact-handlers';
 import { openArtifactWindow } from './canvas/artifact-window';
 import { onArtifactPublished } from './canvas/canvas-events';
-import { getConfigValue } from './config';
+import { subscribeWebRemoteEvents } from './web/event-hub';
 
 let tray: Tray | null = null;
 const unsubscribers: Array<() => void> = [];
@@ -49,7 +51,7 @@ function getIconPath(): string {
 }
 
 async function buildContextMenu(): Promise<Menu> {
-  const remoteEnabled = !!getConfigValue('remoteEnabled');
+  const remoteEnabled = getAppRemoteStatus().enabled;
   const template: MenuItemConstructorOptions[] = [];
 
   // Insert a separator only between sections — never as the leading entry.
@@ -66,17 +68,10 @@ async function buildContextMenu(): Promise<Menu> {
     for (const worker of workers) {
       template.push({
         label: workerLabel(worker),
-        click: () =>
-          openAgentChatInMainWindow({
-            agentId: worker.agentId,
-            agentPrompt: worker.selectedText,
-            agentStatus: worker.status,
-            agentSource: worker.source,
-            spaceId: worker.spaceId,
-          }),
+        click: () => showMainWindow({ agentId: worker.agentId }),
       });
     }
-    if (workers.length === 50) template.push({ label: 'More workers are available in Whim', enabled: false });
+    if (workers.length === 50) template.push({ label: 'More workers are available in whim', enabled: false });
   }
 
   // ── Open canvases ────────────────────────────────────
@@ -119,18 +114,27 @@ async function buildContextMenu(): Promise<Menu> {
   pushSeparator();
   template.push(
     {
-      label: remoteEnabled ? '📱 Remote Control ✓' : '📱 Remote Control',
-      click: async () => {
-        const { setAppRemote } = await import('./agent-service');
-        await setAppRemote(!remoteEnabled);
-        (await rebuildTrayMenu());
-      },
+      label: remoteEnabled ? '📱 Remote control ✓' : '📱 Remote control',
+      click: () => switchRemoteControl(!remoteEnabled),
     },
     { type: 'separator' },
     { label: 'Quit', click: () => app.quit() },
   );
 
   return Menu.buildFromTemplate(template);
+}
+
+async function switchRemoteControl(on: boolean): Promise<void> {
+  const result = await setAppRemote(on).catch((error: unknown) => {
+    console.error('[tray] Remote control could not be switched:', error);
+    return { error: 'Something went wrong. Please try again.' };
+  });
+  scheduleRebuild();
+  if ('error' in result) {
+    await askUser(getMainWindow(), {
+      message: `Remote control could not be turned ${on ? 'on' : 'off'}`, detail: result.error, buttons: ['OK'],
+    });
+  }
 }
 
 /** Rebuild the tray context menu (e.g. after remote/worker/canvas state changes). */
@@ -147,7 +151,7 @@ function scheduleRebuild(): void {
   rebuildTimer = setTimeout(() => {
     rebuildTimer = null;
     void rebuildTrayMenu().catch(error => console.error('[tray] Menu refresh failed:', error));
-  }, 250);
+  }, 100);
 }
 
 /** Create and show the system tray icon. Call once after app is ready. */
@@ -166,10 +170,17 @@ export async function createTray(): Promise<void> {
     { label: 'Quit', click: () => app.quit() },
   ]));
 
+  // The pointer gets here just before the menu opens. Completing a space, for
+  // one, takes its reports off the list without an event of its own.
+  tray.on('mouse-enter', scheduleRebuild);
+
   // Keep the menu fresh as workers and canvases come and go.
   unsubscribers.push(onAgentListChanged(scheduleRebuild));
   unsubscribers.push(onCanvasWindowsChanged(scheduleRebuild));
   unsubscribers.push(onArtifactPublished(scheduleRebuild));
+  unsubscribers.push(subscribeWebRemoteEvents(({ channel }) => {
+    if (['app:remote-changed', 'space:deleted', 'workspace:changed'].includes(channel)) scheduleRebuild();
+  }));
   await rebuildTrayMenu();
 }
 

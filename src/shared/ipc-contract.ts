@@ -506,7 +506,8 @@ export interface IpcCommands {
   'profiles:list': { args: []; result: ProfilesState };
   'profiles:add': { args: []; result: { added: boolean; profileId: string | null } };
   'profiles:activate': { args: [id: string]; result: { ok: boolean; error?: string } };
-  'profiles:cycle': { args: []; result: { ok: boolean; profileId?: string } };
+  /** `message` tells the user which profiles were skipped, and why. */
+  'profiles:cycle': { args: []; result: { ok: boolean; profileId?: string; message?: string } };
   'profiles:update': { args: [id: string, patch: { name?: string | null; tint?: string | null }]; result: { ok: boolean } };
   'profiles:remove': { args: [id: string]; result: { ok: boolean } };
   'shell:openPath': { args: [folderPath: string]; result: string };
@@ -644,6 +645,7 @@ export interface IpcCommands {
 
   // ── Window ───────────────────────────────────────────────
   'window:get-pinned': { args: []; result: boolean };
+  'canvas-window:get-always-on-top': { args: []; result: boolean };
 
   // ── Skills ──────────────────────────────────────────────
   'skill:list': { args: []; result: Skill[] };
@@ -674,12 +676,13 @@ export interface IpcMessages {
   'window:hide': { args: [] };
   /** The renderer's reply to `window:request-hide` when it wants to stay open. */
   'window:keep-open': { args: [] };
-  'window:expand': { args: [] };
-  'window:collapse': { args: [] };
   'window:set-pinned': { args: [pinned: boolean] };
+  /** Show a document in the asking canvas, or from the panel in the canvas it opened last. */
   'canvas-window:open': { args: [target: CanvasTarget] };
+  'canvas-window:open-new': { args: [target: CanvasTarget] };
   'canvas-window:open-page': { args: [target: { kind: 'page'; spaceId: string; page: string; title: string }] };
   'canvas-window:update-title': { args: [title: string] };
+  'canvas-window:set-always-on-top': { args: [pinned: boolean] };
   'canvas-window:theme-changed': { args: [theme: string] };
   'canvas-window:hide-ready': { args: [] };
   'settings-window:open': { args: [target?: SettingsTarget] };
@@ -715,17 +718,20 @@ export interface IpcEvents {
   'lifecycle:flush-released': string;
   'chat:event': { agentId: string } & ChatEvent;
   'subagent:changed': { parentAgentId: string };
-  'window:pinned-changed': { pinned: boolean };
+  'window:pinned-changed': boolean;
   'canvas-window:load-target': CanvasTarget;
   'canvas-window:closed': void;
-  'canvas-window:theme-changed': { theme: string };
+  'canvas-window:theme-changed': string;
   'settings:font-changed': { font: import('./fonts').FontChoice };
   'settings-window:refresh': SettingsTarget;
+  'hotkeys:changed': void;
   'canvas-window:request-hide': void;
-  'window:shown': { side: 'left' | 'right'; expanded: boolean; source: WindowToggleSource };
+  'window:shown': { side: 'left' | 'right'; source: WindowToggleSource };
   'window:toggle': { source: WindowToggleSource };
+  'main-window:open-agent-chat': { agentId: string };
   'workspace:committed': void;
-  'workspace:changed': { path: string | null };
+  /** The folder that is open now, or null when none is. */
+  'workspace:changed': string | null;
   'profiles:changed': ProfilesState;
   'workspace:git-sync-changed': GitSyncStatus;
   'agent:status-changed': { agentId: string; status: string; summary?: string; spaceId?: string; threadId?: string | null };
@@ -808,9 +814,6 @@ export type IpcCommandArgs<C extends IpcCommandChannel> = IpcCommands[C]['args']
 
 /** Extract return type for a command */
 export type IpcCommandResult<C extends IpcCommandChannel> = IpcCommands[C]['result'];
-
-/** Extract args tuple for a fire-and-forget message */
-export type IpcMessageArgs<C extends IpcMessageChannel> = IpcMessages[C]['args'];
 
 /** Extract payload for a main→renderer event */
 export type IpcEventPayload<C extends IpcEventChannel> = IpcEvents[C];

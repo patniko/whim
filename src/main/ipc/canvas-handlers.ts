@@ -9,7 +9,7 @@ import { fetchLinkPreview } from '../services/link-preview';
 import { startWatching, stopWatching } from '../canvas-watcher';
 import { mirrorRendererEvent } from '../web/event-hub';
 import { forgetCanvasEditorContent, rememberCanvasEditorContent, writeEditorFileWithMergeAsync, writeMainCanvasWithMergeAsync, type CanvasWriteResult } from '../services/canvas-editor-state';
-import { openFileInNewWindow, isWorkspaceMdFile } from '../window-manager';
+import { openFileInNewWindow, openLinkedFile, isWorkspaceMdFile } from '../window-manager';
 import { readCanvasFile } from '../canvas/canvas-file-root';
 import { resolveLinkTarget, type LinkTarget } from '../canvas/link-target';
 import type { SkillFrontmatter } from '../../shared/types';
@@ -549,8 +549,7 @@ export function registerCanvasHandlers(): void {
         openFileInNewWindow(target.filePath);
         return { action: 'canvas' as const };
       case 'file':
-        // Not a canvas — hand it to whatever the OS opens it with.
-        shell.openPath(target.filePath);
+        openLinkedFile(target.filePath);
         return { action: 'external' as const };
       default:
         return target.reason === 'invalid_url'

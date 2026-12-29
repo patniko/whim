@@ -15,7 +15,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { protocol, session } from 'electron';
+import { session } from 'electron';
 import { isValidArtifactId, resolveArtifactDir } from './artifact-store';
 import { getArtifact } from '../storage';
 
@@ -198,11 +198,6 @@ export const ARTIFACT_SCHEME_PRIVILEGES = {
     stream: false,
   },
 } as const;
-
-/** Register privileges for the artifact scheme. Must run before `app.whenReady()`. */
-export function registerArtifactSchemePrivileges(): void {
-  protocol.registerSchemesAsPrivileged([ARTIFACT_SCHEME_PRIVILEGES]);
-}
 
 /** The isolated, in-memory session artifact windows render in. */
 export function getArtifactSession(): Electron.Session {

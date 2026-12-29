@@ -1330,9 +1330,8 @@ function cycleProfile(): void {
   if ((profilesState?.profiles.length ?? 0) < 2) return;
   attempt("whim couldn't switch profiles. Try again, or pick one in Settings.", async () => {
     // The profiles:changed broadcast updates the logo and tint.
-    if (!(await whimAPI.cycleProfile()).ok) {
-      showStatus("whim couldn't open the next profile. Its folder may have been moved or deleted. Check it in Settings.", true);
-    }
+    const { ok, message } = await whimAPI.cycleProfile();
+    if (message) showStatus(message, !ok);
   });
 }
 

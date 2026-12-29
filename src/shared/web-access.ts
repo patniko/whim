@@ -50,7 +50,6 @@ const UNTYPED_CHANNEL_ACCESS: Record<string, WebAccess> = {
 
   // Native surfaces with no browser meaning.
   'canvas:open-folder': 'desktop-only',
-  'canvas-window:get-always-on-top': 'desktop-only',
 };
 
 export const WEB_ACCESS: Record<IpcCommandChannel, WebAccess> = {
@@ -221,6 +220,7 @@ export const WEB_ACCESS: Record<IpcCommandChannel, WebAccess> = {
   'subagent:cancel': 'allow',
 
   'window:get-pinned': 'desktop-only',
+  'canvas-window:get-always-on-top': 'desktop-only',
 
   // ── Skills — workspace content, same as spaces ──
   'skill:list': 'allow',
