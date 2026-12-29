@@ -560,7 +560,6 @@ export interface IpcCommands {
   'canvas:read-file': { args: [spaceId: string, relativePath: string]; result: { data?: number[]; mimeType?: string; error?: string } };
 
   // ── Canvas export / sharing ───────────────────────────────
-  'canvas:export': { args: [spaceId: string, format: ExportFormat]; result: { path: string } | { error: string } };
   'canvas:share': { args: [spaceId: string, format: ExportFormat]; result: { ok: true; method: 'os-share' | 'reveal' } | { error: string } };
   'canvas:export-to-destination': { args: [spaceId: string, destinationId: string, format?: ExportFormat]; result: { path: string } | { error: string } };
   'export-destinations:list': { args: []; result: ExportDestination[] };

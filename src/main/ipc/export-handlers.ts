@@ -11,11 +11,6 @@ import {
 import { showOpenDialog } from './dialog-utils';
 
 export function registerExportHandlers(): void {
-  // Export a canvas to a temp file and return its path (no sharing/reveal).
-  registerIpcHandler('canvas:export', async (_event, spaceId: string, format: ExportFormat) => {
-    return (await buildExport(spaceId, format));
-  });
-
   // Export a canvas, then hand it to the OS share sheet (macOS) or reveal it in
   // the file manager (Windows/Linux fallback — no native share API in Electron).
   registerIpcHandler('canvas:share', async (event, spaceId: string, format: ExportFormat) => {
@@ -45,8 +40,8 @@ export function registerExportHandlers(): void {
     'canvas:export-to-destination',
     async (_event, spaceId: string, destinationId: string, format?: ExportFormat) => {
       const dest = getExportDestinationById(destinationId);
-      if (!dest) return { error: 'this destination is no longer in Settings.' };
-      if (!fs.existsSync(dest.path)) return { error: `there is no folder at ${dest.path} any more.` };
+      if (!dest) return { error: 'That folder is no longer in Settings.' };
+      if (!fs.existsSync(dest.path)) return { error: `There is no folder at ${dest.path} any more. Check “${dest.label}” in Settings.` };
 
       const result = await buildExport(spaceId, format || dest.defaultFormat, dest.path);
       if ('error' in result) return result;
@@ -72,7 +67,7 @@ export function registerExportHandlers(): void {
   registerIpcHandler('dialog:select-folder', async (event, options?: { title?: string }) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     const dialogOpts = {
-      title: options?.title || 'Select Folder',
+      title: options?.title || 'Choose a folder',
       properties: ['openDirectory', 'createDirectory'] as Array<'openDirectory' | 'createDirectory'>,
     };
     const result = await showOpenDialog(win, dialogOpts);

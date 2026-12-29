@@ -173,7 +173,6 @@ export const WEB_ACCESS: Record<IpcCommandChannel, WebAccess> = {
   'canvas:resolve-link': 'allow',
   'canvas:read-file': 'allow',
   // Export and share write to host filesystem paths chosen on the desktop.
-  'canvas:export': 'deny',
   'canvas:share': 'deny',
   'canvas:export-to-destination': 'deny',
   // Reports are metadata reads, so a remote user can see one exists.

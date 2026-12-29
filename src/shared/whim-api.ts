@@ -158,7 +158,6 @@ export interface WhimAPI {
   getCanvasAgentState(spaceId: string): Promise<CanvasAgentStateSnapshot[]>;
 
   // ── Canvas export / sharing ──────────────────────────────
-  exportCanvas(spaceId: string, format: ExportFormat): Promise<IpcCommandResult<'canvas:export'>>;
   shareCanvas(spaceId: string, format: ExportFormat): Promise<IpcCommandResult<'canvas:share'>>;
   exportCanvasToDestination(spaceId: string, destinationId: string, format?: ExportFormat): Promise<IpcCommandResult<'canvas:export-to-destination'>>;
   /** Published canvas artifacts for a space. */
@@ -453,7 +452,6 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
       ipcRenderer.invoke('canvas:get-agent-state', spaceId),
 
     // ── Canvas export / sharing ──────────────────────────────
-    exportCanvas: (spaceId, format) => ipcRenderer.invoke('canvas:export', spaceId, format),
     shareCanvas: (spaceId, format) => ipcRenderer.invoke('canvas:share', spaceId, format),
     exportCanvasToDestination: (spaceId, destinationId, format) =>
       ipcRenderer.invoke('canvas:export-to-destination', spaceId, destinationId, format),

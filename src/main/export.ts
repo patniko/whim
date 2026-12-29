@@ -1,172 +1,128 @@
 /**
- * Canvas export engine.
- *
- * Turns a canvas (`canvas.md`, a child page, or a workspace `.md` file) into a
- * shareable file in one of three formats:
- *   - `md`   raw Markdown (frontmatter stripped)
- *   - `pdf`  rendered PDF (offscreen BrowserWindow → printToPDF)
- *   - `docx` Word document (Markdown → HTML → html-to-docx, images inlined)
- *
- * The engine is intentionally self-contained so sharing works regardless of
- * editor state — it always renders from the canonical on-disk content.
+ * Turns a canvas into a file to share: Markdown, PDF or Word. It works from
+ * what is on disk, so whoever asks saves the canvas first.
  */
-
-import { BrowserWindow } from 'electron';
+import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { pathToFileURL, fileURLToPath } from 'url';
-import { marked } from 'marked';
+import { fileURLToPath } from 'url';
+import { app, BrowserWindow, net } from 'electron';
 import HTMLtoDOCX from 'html-to-docx';
+import { parseHTML } from 'linkedom';
+import { marked } from 'marked';
+import { writeFileAtomic } from './atomic-file';
 import { getConfigValue } from './config';
-import { isInitialized, getSpace } from './storage';
-import { resolveSpaceFolder, getMimeType } from './workspace';
-import { readCanvas, readPage } from './storage';
-import { parseFrontmatter } from '../shared/frontmatter';
+import { isPathInside } from './path-inside';
+import { getSpace, isInitialized, readCanvas, readPage } from './storage';
+import { isWorkspaceMdFile } from './window-manager';
+import { withTimeout } from './with-timeout';
+import { getMimeType, resolveSpaceFolder } from './workspace';
+import { splitCanvasDocument } from '../shared/canvas-document';
 import type { ExportFormat } from '../shared/types';
 
-export type { ExportFormat };
+const FORMATS: ExportFormat[] = ['pdf', 'docx', 'md'];
+const LOAD_LIMIT_MS = 15_000;
+const PRINT_LIMIT_MS = 60_000;
+const IMAGE_LIMIT_MS = 10_000;
+const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 
-export const EXPORT_FORMATS: ExportFormat[] = ['pdf', 'docx', 'md'];
+/** An error whose message is meant for the user. */
+class ExportError extends Error {}
 
-export const EXPORT_EXTENSIONS: Record<ExportFormat, string> = {
-  pdf: 'pdf',
-  docx: 'docx',
-  md: 'md',
-};
-
-export const EXPORT_LABELS: Record<ExportFormat, string> = {
-  pdf: 'PDF',
-  docx: 'Word',
-  md: 'Markdown',
-};
-
-export interface LoadedCanvas {
+interface LoadedCanvas {
   title: string;
-  /** Markdown content with whim frontmatter stripped. */
+  /** What the user wrote, without its properties and comment threads. */
   body: string;
-  /** Absolute directory used to resolve relative attachment paths. */
+  /** Folder that relative image paths start from. */
   baseDir: string;
+  workspace: string;
 }
 
-/** Mirror of the page-id encoding used by canvas-handlers (kept local on purpose). */
-function parseSyntheticPageId(spaceId: string): { realSpaceId: string; pageName: string } | null {
-  if (!spaceId.startsWith('__page__')) return null;
-  const rest = spaceId.slice('__page__'.length);
-  const slashIdx = rest.indexOf('/');
-  if (slashIdx <= 0) return null;
-  try {
-    return {
-      realSpaceId: rest.slice(0, slashIdx),
-      pageName: decodeURIComponent(rest.slice(slashIdx + 1)),
-    };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Resolve a canvas target (real space, child page, or workspace .md file) to
- * its title, frontmatter-stripped Markdown body, and attachment base directory.
- */
-export async function loadCanvasForExport(spaceId: string): Promise<LoadedCanvas | { error: string }> {
+/** Read the document behind a canvas id: a space, one of its pages, or a workspace file. */
+async function loadCanvasForExport(id: string): Promise<LoadedCanvas> {
   const workspace = getConfigValue('workspace');
-  if (!workspace || !isInitialized()) return { error: 'no_workspace' };
+  if (!workspace || !isInitialized()) throw new ExportError('Open a workspace first.');
 
-  // Workspace .md file pseudo-space.
-  if (spaceId.startsWith('__file__')) {
-    const filePath = decodeURIComponent(spaceId.slice('__file__'.length));
-    try {
-      const content = fs.readFileSync(filePath, 'utf-8');
-      return {
-        title: path.basename(filePath, path.extname(filePath)) || 'Untitled',
-        body: parseFrontmatter(content).body,
-        baseDir: path.dirname(filePath),
-      };
-    } catch {
-      return { error: 'read_failed' };
-    }
-  }
-
-  // Child page pseudo-space.
-  const pageTarget = parseSyntheticPageId(spaceId);
-  if (pageTarget) {
-    const space = (await getSpace(pageTarget.realSpaceId));
-    if (!space || !space.folder) return { error: 'not_found' };
-    const result = (await readPage(workspace, space.folder, pageTarget.pageName));
-    if ('error' in result) return { error: result.error };
+  if (id.startsWith('__file__')) {
+    const filePath = decodeURIComponent(id.slice('__file__'.length));
+    if (!isWorkspaceMdFile(filePath)) throw new ExportError('This file is no longer in the workspace.');
     return {
-      title: pageTarget.pageName.replace(/\.md$/i, '') || 'Untitled',
-      body: parseFrontmatter(result.content).body,
-      baseDir: resolveSpaceFolder(workspace, space.folder),
+      title: path.basename(filePath, path.extname(filePath)),
+      body: splitCanvasDocument(await fs.promises.readFile(filePath, 'utf-8')).body,
+      baseDir: path.dirname(filePath), workspace,
     };
   }
 
-  // Real space canvas.
-  const space = (await getSpace(spaceId));
-  if (!space || !space.folder) return { error: 'not_found' };
-  const content = (await readCanvas(workspace, space.folder));
-  const title = (space.description || '').trim().split('\n')[0].trim() || 'Untitled';
+  const [spaceId, page] = /^__page__([^/]+)\/(.+)$/s.exec(id)?.slice(1) ?? [id];
+  const space = await getSpace(spaceId);
+  if (!space?.folder) throw new ExportError('This canvas has no content yet.');
+  const baseDir = resolveSpaceFolder(workspace, space.folder);
+  if (page) {
+    const name = decodeURIComponent(page);
+    const result = await readPage(workspace, space.folder, name);
+    if ('error' in result) throw new ExportError('This page could not be found.');
+    return { title: name.replace(/\.md$/i, ''), body: splitCanvasDocument(result.content).body, baseDir, workspace };
+  }
   return {
-    title,
-    body: parseFrontmatter(content).body,
-    baseDir: resolveSpaceFolder(workspace, space.folder),
+    title: space.description.trim().split('\n')[0],
+    body: splitCanvasDocument(await readCanvas(workspace, space.folder)).body,
+    baseDir, workspace,
   };
 }
 
-/** Produce a filesystem-safe slug from a canvas title. */
-export function slugifyTitle(title: string): string {
-  const slug = (title || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 80)
-    .replace(/-+$/g, '');
-  return slug || 'canvas';
+// ── File names ──────────────────────────────────────────
+
+/** Names Windows keeps for itself, whatever the extension. */
+const RESERVED_NAME = /^(con|prn|aux|nul|com\d|lpt\d)$/;
+
+/** A file name for a title, in whatever script it's written, that every system accepts. */
+function fileNameFor(title: string): string {
+  const words = title.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '-');
+  let name = '';
+  // File systems limit names by bytes, and one letter can take four.
+  for (const character of words.replace(/^-+/, '')) {
+    if (Buffer.byteLength(name + character) > 120) break;
+    name += character;
+  }
+  name = name.replace(/-+$/, '');
+  return !name || RESERVED_NAME.test(name) ? `canvas${name && `-${name}`}` : name;
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+/** Short and always the same for one canvas. */
+function canvasMark(id: string): string {
+  return createHash('sha256').update(id).digest('hex').slice(0, 8);
 }
 
-const IMG_SRC_RE = /(<img\b[^>]*?\ssrc\s*=\s*)(['"])(.*?)\2/gi;
+const MAX_REMEMBERED_EXPORTS = 500;
 
-/**
- * Replace `<img src>` references to local files with base64 data URIs so the
- * images survive conversion to formats that don't resolve relative/file URLs
- * (notably .docx).
- */
-function inlineLocalImages(html: string, baseDir: string): string {
-  return html.replace(IMG_SRC_RE, (match, prefix: string, quote: string, src: string) => {
-    if (/^(https?:|data:)/i.test(src)) return match;
-
-    let filePath: string;
-    try {
-      if (src.startsWith('file://')) {
-        filePath = fileURLToPath(src);
-      } else if (path.isAbsolute(src)) {
-        filePath = src;
-      } else {
-        filePath = path.join(baseDir, decodeURIComponent(src));
-      }
-    } catch {
-      return match;
-    }
-
-    try {
-      const data = fs.readFileSync(filePath);
-      const mime = getMimeType(filePath);
-      const dataUri = `data:${mime};base64,${data.toString('base64')}`;
-      return `${prefix}${quote}${dataUri}${quote}`;
-    } catch {
-      return match;
-    }
-  });
+/** Which canvas each exported file came from, so that exporting again replaces that file and no other. */
+function readExports(): Record<string, string> {
+  try {
+    const exports: unknown = JSON.parse(fs.readFileSync(exportsFile(), 'utf-8'));
+    return exports && typeof exports === 'object' ? exports as Record<string, string> : {};
+  } catch {
+    return {}; // Nothing was exported yet.
+  }
 }
+
+function exportsFile(): string {
+  return path.join(app.getPath('userData'), 'exports.json');
+}
+
+/** Where to save a canvas in a folder the user chose: under its title, unless that is another file's name. */
+function placeInFolder(folder: string, id: string, name: string, format: ExportFormat): string {
+  const exports = readExports();
+  let target = path.join(folder, `${name}.${format}`);
+  if (fs.existsSync(target) && exports[target] !== id) target = path.join(folder, `${name}-${canvasMark(id)}.${format}`);
+  const { [target]: _previous, ...others } = exports;
+  writeFileAtomic(exportsFile(), JSON.stringify(
+    Object.fromEntries([...Object.entries(others), [target, id]].slice(-MAX_REMEMBERED_EXPORTS)), null, 2,
+  ));
+  return target;
+}
+
+// ── Rendering ───────────────────────────────────────────
 
 const PRINT_CSS = `
   * { box-sizing: border-box; }
@@ -205,116 +161,161 @@ const PRINT_CSS = `
   hr { border: none; border-top: 1px solid #e5e7eb; margin: 1.5em 0; }
 `;
 
-/**
- * Render a loaded canvas to a complete standalone HTML document.
- * When `inlineImages` is set, local images are embedded as data URIs; otherwise
- * a `<base href>` pointing at the attachment folder lets a file:// renderer
- * resolve relative image paths.
- */
-export function renderCanvasHtml(loaded: LoadedCanvas, opts: { inlineImages?: boolean } = {}): string {
-  let inner = marked.parse(loaded.body, { async: false }) as string;
-  let baseTag = '';
-  if (opts.inlineImages) {
-    inner = inlineLocalImages(inner, loaded.baseDir);
+/** A name with a plain `%` in it is not encoded, and can't be decoded either. */
+function decodePath(src: string): string {
+  try {
+    return decodeURIComponent(src);
+  } catch {
+    return src;
+  }
+}
+
+/** The image a canvas refers to as a data URI, or null when it can't be had. */
+async function embedImage(src: string, { baseDir, workspace }: LoadedCanvas): Promise<string | null> {
+  if (/^data:image\//i.test(src)) return src;
+  let mime: string;
+  let data: Buffer;
+  if (/^https?:/i.test(src)) {
+    const response = await net.fetch(src, { credentials: 'omit', signal: AbortSignal.timeout(IMAGE_LIMIT_MS) });
+    if (!response.ok || Number(response.headers.get('content-length')) > MAX_IMAGE_BYTES) return null;
+    mime = (response.headers.get('content-type') ?? '').split(';')[0].trim();
+    data = Buffer.from(await response.arrayBuffer());
   } else {
-    baseTag = `<base href="${pathToFileURL(loaded.baseDir + path.sep).href}">`;
+    const named = src.startsWith('file:') ? fileURLToPath(src) : path.resolve(baseDir, decodePath(src));
+    const file = await fs.promises.realpath(named);
+    // A canvas can be written by an agent, and an export is meant to be sent to
+    // others, so nothing from outside the workspace may end up in one.
+    if (!isPathInside(await fs.promises.realpath(workspace), file)) return null;
+    mime = getMimeType(file);
+    if ((await fs.promises.stat(file)).size > MAX_IMAGE_BYTES) return null;
+    data = await fs.promises.readFile(file);
+  }
+  if (!mime.startsWith('image/') || data.length > MAX_IMAGE_BYTES) return null;
+  return `data:${mime};base64,${data.toString('base64')}`;
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+}
+
+/** The canvas as a page of its own, with its images inside and nothing that loads or runs. */
+async function renderCanvasHtml(canvas: LoadedCanvas, format: 'pdf' | 'docx'): Promise<string> {
+  const { document } = parseHTML('<!doctype html><html><body><article class="whim-export"></article></body></html>');
+  const article = document.querySelector('article')!;
+  article.innerHTML = await marked.parse(canvas.body);
+  for (const element of article.querySelectorAll('script, style, link, meta, base, iframe, object, embed, form')) element.remove();
+
+  await Promise.all([...article.querySelectorAll('img')].map(async image => {
+    const embedded = await embedImage(image.getAttribute('src') ?? '', canvas).catch(() => null);
+    // Word reports a damaged file when it finds any other kind.
+    if (embedded && (format === 'pdf' || /^data:image\/(png|jpeg);/i.test(embedded))) {
+      image.setAttribute('src', embedded);
+      image.removeAttribute('srcset');
+    } else {
+      image.replaceWith(document.createTextNode(image.getAttribute('alt') || 'Image not available'));
+    }
+  }));
+
+  if (format === 'docx') {
+    const texts = document.createTreeWalker(article, 4); // NodeFilter.SHOW_TEXT
+    for (let text = texts.nextNode(); text; text = texts.nextNode()) text.textContent = wordText(text.textContent ?? '');
+    // The converter drops line breaks in code, and checkboxes altogether.
+    for (const code of article.querySelectorAll('pre')) {
+      code.innerHTML = code.innerHTML.replace(/\n(?=(<\/code>)?$)/, '').replace(/\t/g, '    ').replace(/\n/g, '<br>');
+    }
+    for (const box of article.querySelectorAll('input[type="checkbox"]')) {
+      box.replaceWith(document.createTextNode(box.hasAttribute('checked') ? '☑' : '☐'));
+    }
   }
 
+  // The policy comes first, since it only covers what follows it.
   return `<!doctype html>
-<html lang="en">
+<html>
 <head>
 <meta charset="utf-8">
-${baseTag}
-<title>${escapeHtml(loaded.title)}</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
+<title>${escapeHtml(canvas.title)}</title>
 <style>${PRINT_CSS}</style>
 </head>
-<body><article class="whim-export">${inner}</article></body>
+<body>${article.outerHTML}</body>
 </html>`;
 }
 
-async function htmlToPdfBuffer(html: string): Promise<Buffer> {
-  const tmpHtml = path.join(
-    os.tmpdir(),
-    `whim-export-${Date.now()}-${Math.random().toString(36).slice(2)}.html`,
-  );
-  fs.writeFileSync(tmpHtml, html, 'utf-8');
-
+async function printToPdf(html: string): Promise<Buffer> {
+  const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'whim-export-'));
   const win = new BrowserWindow({
     show: false,
-    webPreferences: {
-      // Local, transient render of our own content — allow file:// images
-      // referenced via <base href> to load.
-      webSecurity: false,
-      offscreen: false,
-    },
+    webPreferences: { partition: 'whim-export', sandbox: true, javascript: false },
   });
-
   try {
-    await win.loadFile(tmpHtml);
-    // Give layout + images a brief moment to settle before snapshotting.
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    const pdf = await win.webContents.printToPDF({ printBackground: true });
-    return Buffer.from(pdf);
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', event => event.preventDefault());
+    const file = path.join(folder, 'canvas.html');
+    await fs.promises.writeFile(file, html);
+    await withTimeout(win.loadFile(file), LOAD_LIMIT_MS, 'The page took too long to load');
+    return await withTimeout(win.webContents.printToPDF({ printBackground: true }), PRINT_LIMIT_MS, 'Printing took too long');
   } finally {
-    if (!win.isDestroyed()) win.destroy();
-    try {
-      fs.unlinkSync(tmpHtml);
-    } catch {
-      /* best-effort temp cleanup */
-    }
+    win.destroy();
+    await fs.promises.rm(folder, { recursive: true, force: true }).catch(() => {});
   }
-}
-
-async function htmlToDocxBuffer(html: string, title: string): Promise<Buffer> {
-  const result = await HTMLtoDOCX(html, null, {
-    title,
-    footer: false,
-    table: { row: { cantSplit: true } },
-  });
-  if (Buffer.isBuffer(result)) return result;
-  if (result instanceof ArrayBuffer) return Buffer.from(result);
-  // Blob path (browser only) — not expected in the main process.
-  return Buffer.from(await (result as Blob).arrayBuffer());
 }
 
 /**
- * Build an export file for a canvas in the requested format.
- *
- * @param destDir Optional output directory. When omitted the file is written
- *                to a temp folder (used for OS share). When provided (an export
- *                destination), the file lands there for cloud sync / quick open.
+ * Text the way the Word converter needs it. It takes `&nbsp;` in a text for
+ * markup, which Word can't read, and so are control characters, such as those
+ * in terminal output.
+ */
+function wordText(text: string): string {
+  return text.replace(/[^\t\n\r\x20-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, '').replace(/&/g, '&amp;');
+}
+
+async function convertToWord(html: string, title: string): Promise<Buffer> {
+  return await HTMLtoDOCX(html, null, {
+    // This one goes through XML twice.
+    title: escapeHtml(wordText(title)),
+    footer: false,
+    table: { row: { cantSplit: true } },
+  }) as Buffer; // Only browsers get a Blob.
+}
+
+function describeError(error: unknown): string {
+  if (error instanceof ExportError) return error.message;
+  switch ((error as NodeJS.ErrnoException).code) {
+    case 'EACCES':
+    case 'EPERM':
+    case 'EROFS':
+      return "whim isn't allowed to save in that folder.";
+    case 'EBUSY':
+      return 'The file is open in another app. Close it there and try again.';
+    case 'ENOSPC':
+      return 'The disk is full. Free up some space and try again.';
+    default:
+      return 'The canvas could not be exported. Please try again.';
+  }
+}
+
+/**
+ * Save a canvas as a file of the given format, in `folder` or else in a
+ * temporary place of its own.
  */
 export async function buildExport(
-  spaceId: string,
-  format: ExportFormat,
-  destDir?: string,
+  id: string, format: ExportFormat, folder?: string,
 ): Promise<{ path: string } | { error: string }> {
-  if (!EXPORT_FORMATS.includes(format)) return { error: 'unsupported_format' };
-
-  const loaded = (await loadCanvasForExport(spaceId));
-  if ('error' in loaded) return loaded;
-
-  const outDir = destDir || path.join(os.tmpdir(), 'whim-share');
   try {
-    fs.mkdirSync(outDir, { recursive: true });
-  } catch (err: any) {
-    return { error: err?.message || 'mkdir_failed' };
-  }
+    if (!FORMATS.includes(format)) throw new ExportError("whim can't export to that format.");
+    const canvas = await loadCanvasForExport(id);
+    const content = format === 'md' ? canvas.body
+      : format === 'pdf' ? await printToPdf(await renderCanvasHtml(canvas, format))
+        : await convertToWord(await renderCanvasHtml(canvas, format), canvas.title);
 
-  const outPath = path.join(outDir, `${slugifyTitle(loaded.title)}.${EXPORT_EXTENSIONS[format]}`);
-
-  try {
-    if (format === 'md') {
-      fs.writeFileSync(outPath, loaded.body, 'utf-8');
-    } else if (format === 'pdf') {
-      const buf = await htmlToPdfBuffer(renderCanvasHtml(loaded));
-      fs.writeFileSync(outPath, buf);
-    } else {
-      const buf = await htmlToDocxBuffer(renderCanvasHtml(loaded, { inlineImages: true }), loaded.title);
-      fs.writeFileSync(outPath, buf);
-    }
-    return { path: outPath };
-  } catch (err: any) {
-    return { error: err?.message || 'export_failed' };
+    const name = fileNameFor(canvas.title);
+    const temporary = path.join(os.tmpdir(), 'whim-share', canvasMark(id));
+    if (!folder) await fs.promises.mkdir(temporary, { recursive: true });
+    const target = folder ? placeInFolder(folder, id, name, format) : path.join(temporary, `${name}.${format}`);
+    await fs.promises.writeFile(target, content);
+    return { path: target };
+  } catch (error) {
+    console.error('[export] Failed:', error);
+    return { error: describeError(error) };
   }
 }
