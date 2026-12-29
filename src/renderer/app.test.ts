@@ -718,3 +718,68 @@ describe('the quick start', () => {
     expect(press('a').defaultPrevented).toBe(false);
   });
 });
+
+describe('setup', () => {
+  const options = () => [...$<HTMLSelectElement>('#welcome-model-select').options].map(({ text }) => text);
+  const startButton = () => $<HTMLButtonElement>('#welcome-start-btn');
+
+  beforeEach(() => {
+    settings = { quick_start_completed: '1' };
+    answers['auth:get-state'] = () => ({ signedIn: true, login: 'octo', host: null, source: 'sign-in' });
+    answers['workspace:select'] = () => ({ selected: true, path: '/work/notes' });
+    // So that a test can skip the time between two attempts.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each([
+    ['stays empty', 'Copilot returned no models', () => ({ models: [], error: 'Copilot returned no models for this GitHub account.' })],
+    ['never arrives', 'Check your connection', () => new Promise(() => {})],
+  ])('can be finished when the list of models %s', async (_what, reason, answer) => {
+    answers['models:list-detailed'] = answer;
+    await start();
+    await click('#welcome-workspace-btn');
+    expect(startButton().disabled).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(options()).toEqual(['Default model']);
+    expect($('#welcome-model-hint').textContent).toContain(reason);
+    await click(startButton());
+    expect(sentTo('settings:set')).toContainEqual(['model', '']);
+    expect(isShown('#main-view')).toBe(true);
+  });
+
+  it('keeps a model chosen earlier when the list stays empty', async () => {
+    settings.model = 'gpt-large';
+    answers['models:list-detailed'] = () => ({ models: [], error: null });
+    await start();
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(options()).toEqual(['Default model', 'gpt-large']);
+    expect($<HTMLSelectElement>('#welcome-model-select').value).toBe('gpt-large');
+  });
+
+  it('offers the default model above the list and preselects one from it', async () => {
+    answers['models:list-detailed'] = () => ({ models: [{ id: 'gpt-large', name: 'GPT Large' }, { id: 'gpt-small', name: 'GPT Small' }], error: null });
+    await start();
+    await click('#welcome-workspace-btn');
+    expect(options()).toEqual(['Default model', 'GPT Large', 'GPT Small']);
+    expect($<HTMLSelectElement>('#welcome-model-select').value).toBe('gpt-large');
+
+    $<HTMLSelectElement>('#welcome-model-select').value = '';
+    $('#welcome-model-select').dispatchEvent(new Event('change', { bubbles: true }));
+    expect(startButton().disabled).toBe(false);
+  });
+
+  it('goes on once main answers again after leaving a workspace', async () => {
+    settings.workspace_root = '/work/notes';
+    await start();
+    let refused = 0;
+    answers['auth:get-state'] = () => {
+      if (refused++ === 0) throw new Error('The workspace is changing');
+      return { signedIn: false, login: null, host: null, source: null };
+    };
+    emit('workspace:changed', null);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(isShown('#welcome-signin-btn')).toBe(true);
+  });
+});

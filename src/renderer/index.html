@@ -139,10 +139,10 @@
           <div class="welcome-step" id="welcome-step-model">
             <div class="step-number">3</div>
             <div class="step-body">
-              <div class="step-label">Choose a default model</div>
+              <div class="step-label" id="welcome-model-label">Choose a model</div>
               <div class="step-hint" id="welcome-model-hint">Reads what you capture, and runs every agent that doesn't choose its own.</div>
               <div class="step-action">
-                <select id="welcome-model-select" aria-label="Default model">
+                <select id="welcome-model-select" aria-labelledby="welcome-model-label" aria-describedby="welcome-model-hint">
                   <option value="">Loading models…</option>
                 </select>
               </div>

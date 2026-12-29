@@ -3668,7 +3668,7 @@ function finishTour(): void {
   // Setup goes on even when this can't be saved. The tour would only show once more.
   void whimAPI.setSetting('quick_start_completed', '1').catch(() => {});
   if (tourReturnTo === 'welcome') {
-    void showWelcomeView();
+    showWelcomeView();
   } else {
     mainView.classList.remove('hidden');
     descInput.focus();
@@ -3702,38 +3702,35 @@ tourTrayHideFallback.addEventListener('click', () => {
 for (const button of [tourTrayNext, tourTraySkip, tourSkipAll]) button.addEventListener('click', finishTour);
 
 // ── Welcome / Onboarding ────────────────────────────────
+const WELCOME_RETRY_MS = 2_000;
 let welcomeWorkspaceSelected = false;
 let welcomeSignedIn = false;
-let welcomeModelSelected = false;
+let welcomeModelsOffered = false;
 let welcomeAccount: ReturnType<typeof mountGitHubAccount> | null = null;
 
 function updateWelcomeStartBtn(): void {
-  welcomeStartBtn.disabled = !(welcomeWorkspaceSelected && welcomeSignedIn && welcomeModelSelected);
+  welcomeStartBtn.disabled = !(welcomeWorkspaceSelected && welcomeSignedIn && welcomeModelsOffered);
 }
 
-async function showWelcomeView(): Promise<void> {
+function showWelcomeWorkspace(path: string | null): void {
+  welcomeWorkspaceSelected = !!path;
+  welcomeWorkspaceHint.textContent = path || 'A folder where your spaces, skills and workers’ files will live.';
+  welcomeWorkspaceHint.title = path || '';
+  welcomeWorkspaceBtn.textContent = path ? 'Change…' : 'Choose folder…';
+  welcomeWorkspaceCheck.classList.toggle('hidden', !path);
+  welcomeStepWorkspace.classList.toggle('done', !!path);
+  updateWelcomeStartBtn();
+}
+
+function showWelcomeView(): void {
   if (isChatOpen()) closeAgentChat();
   mainView.classList.add('hidden');
   welcomeView.classList.remove('hidden');
-  const savedWorkspace = await whimAPI.getSetting('workspace_root');
-  welcomeWorkspaceSelected = !!savedWorkspace;
   welcomeSignedIn = false;
-  welcomeModelSelected = false;
-
-  // Reset step states
-  welcomeWorkspaceHint.textContent = savedWorkspace || 'A folder where your spaces, skills and workers’ files will live.';
-  welcomeWorkspaceHint.title = savedWorkspace || '';
-  welcomeWorkspaceBtn.textContent = savedWorkspace ? 'Change…' : 'Choose folder…';
-  welcomeWorkspaceCheck.classList.toggle('hidden', !savedWorkspace);
-  welcomeStepWorkspace.classList.toggle('done', !!savedWorkspace);
   welcomeSignInCheck.classList.add('hidden');
   welcomeStepSignIn.classList.remove('done');
-  welcomeModelCheck.classList.add('hidden');
-  welcomeStepModel.classList.remove('done');
-  welcomeModelHint.textContent = WELCOME_MODEL_HINT;
-  welcomeModelHint.style.color = '';
-  showOnlyModelOption('Waiting for sign-in…');
-  updateWelcomeStartBtn();
+  waitForModels('Waiting for sign-in…');
+  showWelcomeWorkspace(currentWorkspacePath);
 
   // Copilot runs inside whim, so the only setup it needs is a GitHub account.
   // Models load once the account is known.
@@ -3746,7 +3743,20 @@ async function showWelcomeView(): Promise<void> {
     codeValue: document.getElementById('welcome-signin-code-value') as HTMLElement,
     copyCode: document.getElementById('welcome-signin-code-copy') as HTMLButtonElement,
   }, onWelcomeAuthState);
-  await welcomeAccount.refresh();
+  void loadWelcomeAccount();
+}
+
+/** Main refuses commands while it changes workspace, and leaving one is what can bring the user here. */
+async function loadWelcomeAccount(): Promise<void> {
+  while (!welcomeView.classList.contains('hidden')) {
+    try {
+      await welcomeAccount!.refresh();
+      return;
+    } catch (error) {
+      console.error('[welcome] could not read the GitHub account', error);
+      await new Promise(resolve => setTimeout(resolve, WELCOME_RETRY_MS));
+    }
+  }
 }
 
 function onWelcomeAuthState(state: CopilotAuthState): void {
@@ -3754,62 +3764,77 @@ function onWelcomeAuthState(state: CopilotAuthState): void {
   welcomeSignedIn = state.signedIn;
   welcomeSignInCheck.classList.toggle('hidden', !state.signedIn);
   welcomeStepSignIn.classList.toggle('done', state.signedIn);
-  if (state.signedIn && !wasSignedIn) {
-    showOnlyModelOption('Loading models…');
-    void loadWelcomeModels();
-  } else if (!state.signedIn) {
-    welcomeModelLoadToken++;
-    welcomeModelSelected = false;
-    welcomeModelCheck.classList.add('hidden');
-    welcomeStepModel.classList.remove('done');
-    showOnlyModelOption('Waiting for sign-in…');
-  }
+  if (state.signedIn && !wasSignedIn) void loadWelcomeModels();
+  else if (!state.signedIn) waitForModels('Waiting for sign-in…');
   updateWelcomeStartBtn();
 }
 
-/** Generation counter so a stale retry chain can't clobber a newer load. */
-let welcomeModelLoadToken = 0;
+const MODEL_RETRIES = 5;
+/** Which load of the models is the latest, so that an older one can't replace what it shows. */
+let welcomeModelLoad = 0;
 
-/** Fill the model list with a single line that says what is going on. */
-function showOnlyModelOption(text: string): void {
-  welcomeModelSelect.replaceChildren(new Option(text, ''));
+function modelOption(label: string, id = ''): HTMLOptionElement {
+  const item = document.createElement('option');
+  item.value = id;
+  item.textContent = label;
+  return item;
 }
 
-async function loadWelcomeModels(retries = 5, token = ++welcomeModelLoadToken): Promise<void> {
-  const [{ models, error }, saved] = await Promise.all([
-    whimAPI.listModelsDetailed().catch(() => ({ models: [], error: undefined })),
-    whimAPI.getSetting('model').catch(() => null),
-  ]);
-  if (token !== welcomeModelLoadToken) return;
-
-  if (models.length === 0) {
-    welcomeModelSelected = false;
-    updateWelcomeStartBtn();
-    if (retries > 0) {
-      showOnlyModelOption('Loading models…');
-      setTimeout(() => {
-        if (token === welcomeModelLoadToken) void loadWelcomeModels(retries - 1, token);
-      }, 2000);
-      return;
-    }
-    // Say *why* rather than a dead-end "No models available" — usually an
-    // account without Copilot access or a runtime that failed to start.
-    console.error('[welcome] no models', error);
-    showOnlyModelOption('No models available');
-    welcomeModelHint.textContent = describeError(error, {
-      fallback: "whim couldn't load any models. Check that this GitHub account has Copilot, then restart whim.",
-    });
-    welcomeModelHint.style.color = 'var(--color-warning-text)';
-    return;
-  }
+/** Show a single line that says what the list of models is waiting for. Ends any load. */
+function waitForModels(reason: string): void {
+  welcomeModelLoad++;
+  welcomeModelsOffered = false;
+  welcomeModelSelect.replaceChildren(modelOption(reason));
   welcomeModelHint.textContent = WELCOME_MODEL_HINT;
   welcomeModelHint.style.color = '';
-  welcomeModelSelect.replaceChildren(...models.map(({ id, name }) => new Option(name || id, id)));
-  welcomeModelSelect.value = models.some(({ id }) => id === saved) ? saved : models[0].id;
-  welcomeModelSelected = true;
+  welcomeModelCheck.classList.add('hidden');
+  welcomeStepModel.classList.remove('done');
+}
+
+/** Let the user choose. Without a list they can still go on: no model means the account's default. */
+function offerModels(models: Array<{ id: string; name?: string }>, saved: string | null, problem?: unknown): void {
+  const listed = models.length > 0;
+  // A model chosen earlier isn't lost because the list is.
+  const choices: typeof models = listed || !saved ? models : [{ id: saved }];
+  welcomeModelSelect.replaceChildren(modelOption('Default model'), ...choices.map(({ id, name }) => modelOption(name || id, id)));
+  welcomeModelSelect.value = (choices.find(({ id }) => id === saved) ?? choices[0])?.id ?? '';
+  welcomeModelHint.textContent = listed ? WELCOME_MODEL_HINT : `${describeError(problem, {
+    fallback: "whim couldn't load the list of models. Check your connection, and that this GitHub account has Copilot.",
+  })} You can start now and choose a model later in Settings.`;
+  welcomeModelHint.style.color = listed ? '' : 'var(--color-warning-text)';
+  welcomeModelsOffered = true;
   welcomeModelCheck.classList.remove('hidden');
   welcomeStepModel.classList.add('done');
   updateWelcomeStartBtn();
+}
+
+async function loadWelcomeModels(): Promise<void> {
+  waitForModels('Loading models…');
+  const load = welcomeModelLoad;
+  const isCurrent = (): boolean => load === welcomeModelLoad;
+  let saved: string | null = null;
+  let problem: unknown;
+  const goOnWithout = (): void => { if (isCurrent()) offerModels([], saved, problem); };
+  // A runtime that is slow to start may not have answered even once by then. Its list still appears later.
+  const limit = setTimeout(goOnWithout, (MODEL_RETRIES + 1) * WELCOME_RETRY_MS);
+
+  for (let attempt = 0; attempt <= MODEL_RETRIES && isCurrent(); attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, WELCOME_RETRY_MS));
+    try {
+      const [{ models, error }, stored] = await Promise.all([whimAPI.listModelsDetailed(), whimAPI.getSetting('model')]);
+      saved = stored;
+      problem = error;
+      if (models.length === 0) continue;
+      clearTimeout(limit);
+      if (isCurrent()) offerModels(models, saved);
+      return;
+    } catch (cause) {
+      console.error('[welcome] could not list models', cause);
+      problem = cause;
+    }
+  }
+  clearTimeout(limit);
+  goOnWithout();
 }
 
 function hideWelcomeView(): void {
@@ -3821,40 +3846,18 @@ function hideWelcomeView(): void {
 welcomeWorkspaceBtn.addEventListener('click', () => {
   attempt("whim couldn't open that folder. Choose another one.", async () => {
     const { selected, path } = await whimAPI.selectWorkspace();
-    if (!selected || !path) return;
-    welcomeWorkspaceSelected = true;
-    welcomeWorkspaceHint.textContent = path;
-    welcomeWorkspaceHint.title = path;
-    welcomeWorkspaceBtn.textContent = 'Change…';
-    welcomeWorkspaceCheck.classList.remove('hidden');
-    welcomeStepWorkspace.classList.add('done');
-    updateWelcomeStartBtn();
+    if (selected) showWelcomeWorkspace(path);
   });
-});
-
-welcomeModelSelect.addEventListener('change', () => {
-  const model = welcomeModelSelect.value;
-  welcomeModelSelected = !!model;
-  if (model) {
-    welcomeModelCheck.classList.remove('hidden');
-    welcomeStepModel.classList.add('done');
-  } else {
-    welcomeModelCheck.classList.add('hidden');
-    welcomeStepModel.classList.remove('done');
-  }
-  updateWelcomeStartBtn();
 });
 
 welcomeStartBtn.addEventListener('click', () => {
-  if (!welcomeWorkspaceSelected || !welcomeSignedIn || !welcomeModelSelected) return;
-  attempt("whim couldn't save that model. Try again.", async () => {
-    await whimAPI.setSetting('model', welcomeModelSelect.value);
-    hideWelcomeView();
-    void refreshVisibleCollections();
-    void loadSkillsSnapshot(whimAPI);
-    void refreshGitSync();
-    await maybeShowFirstRunHelp();
-  });
+  // Setup goes on even when this can't be saved. A message says so, and the default model works meanwhile.
+  void whimAPI.setSetting('model', welcomeModelSelect.value).catch(() => {});
+  hideWelcomeView();
+  void refreshVisibleCollections();
+  void loadSkillsSnapshot(whimAPI);
+  void refreshGitSync();
+  void maybeShowFirstRunHelp();
 });
 
 // ── Help / shortcuts overlay (first-run coach + on-demand) ──
@@ -4013,7 +4016,9 @@ async function openWorkspace(): Promise<void> {
       // form, so the user can never lose the window without knowing how to get
       // it back. Returning users (tour already done) go straight to setup.
       const quickStartDone = await whimAPI.getSetting('quick_start_completed');
-      if (isCurrent()) void (quickStartDone ? showWelcomeView() : showTourView('welcome'));
+      if (!isCurrent()) return;
+      if (quickStartDone) showWelcomeView();
+      else void showTourView('welcome');
       return;
     }
     const readiness = await waitForCaptureStorage(whimAPI, isCurrent);
@@ -4068,8 +4073,9 @@ whimAPI.onWorkspaceChanged((path) => {
     void loadFocus(whimAPI, () => generation === getWorkspaceGeneration())
       .catch(error => console.error('[focus] could not load the focused space', error));
     void refreshGitSync();
+    if (!welcomeView.classList.contains('hidden')) showWelcomeWorkspace(path);
   } else {
-    void showWelcomeView();
+    showWelcomeView();
   }
 });
 
