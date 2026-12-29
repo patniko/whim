@@ -119,7 +119,7 @@ function ensureWorker(): Worker {
   worker = instance;
   instance.on('message', (reply: StorageReply | StorageNotification) => {
     if ('notification' in reply) {
-      if (worker === instance) withWorkspaceContext(() => notifyAllWindows(reply.channel, ...reply.args));
+      if (worker === instance) withWorkspaceContext(() => notifyAllWindows(reply.channel, ...reply.args as [never]));
       return;
     }
     const entry = pending.get(reply.id);

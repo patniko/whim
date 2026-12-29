@@ -2,7 +2,7 @@ import { app, BrowserWindow, type WebContents } from 'electron';
 import { randomUUID } from 'crypto';
 import type { EditorFlushRequest } from '../shared/ipc-contract';
 import { askUser } from './ipc/dialog-utils';
-import { registerMessage } from './ipc/typed-handler';
+import { registerMessage } from './ipc/registry';
 import { isRendererReady } from './renderer-ready';
 
 const FLUSH_LIMIT_MS = 15_000;

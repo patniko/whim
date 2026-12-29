@@ -11,7 +11,7 @@ import { type CanvasArtifact } from '../canvas/artifact-store';
 import { listArtifacts } from '../storage';
 import { buildArtifactUrl } from '../canvas/artifact-protocol';
 import { openArtifactWindow } from '../canvas/artifact-window';
-import { registerHandler } from './typed-handler';
+import { registerIpcHandler } from './registry';
 import type { SpaceCanvasArtifact } from '../../shared/types';
 
 function toPublic(artifact: CanvasArtifact): SpaceCanvasArtifact {
@@ -83,13 +83,13 @@ export async function listActiveArtifacts(spaceIds?: string[], limit?: number): 
 }
 
 export function registerCanvasArtifactHandlers(): void {
-  registerHandler('canvas-artifact:list', async (_event, spaceId) => ({
+  registerIpcHandler('canvas-artifact:list', async (_event, spaceId) => ({
     artifacts: (await listSpaceArtifacts(spaceId)),
   }));
 
-  registerHandler('canvas-artifact:list-all', async (_event, spaceIds) => ({ artifacts: (await listActiveArtifacts(spaceIds)) }));
+  registerIpcHandler('canvas-artifact:list-all', async (_event, spaceIds) => ({ artifacts: (await listActiveArtifacts(spaceIds)) }));
 
-  registerHandler('canvas-artifact:open', async (_event, spaceId, artifactId) => {
+  registerIpcHandler('canvas-artifact:open', async (_event, spaceId, artifactId) => {
     const artifact = (await listSpaceArtifacts(spaceId)).find(a => a.artifactId === artifactId);
     if (!artifact) return { error: 'Report not found' };
 

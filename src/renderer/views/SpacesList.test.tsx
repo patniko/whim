@@ -16,7 +16,7 @@ function space(id: string, source_skill_id: string | null = 'messages'): Space {
   return {
     id, description: id, source_skill_id, body: '', raw_text: '', client: null,
     due_at: null, due_at_utc: null, recurrence: null, completed_at: null, folder: null,
-    session_id: null, attachments: [], status: 'captured', created_at: '', updated_at: '',
+    attachments: [], status: 'captured', created_at: '', updated_at: '',
   };
 }
 function scheduledSkill(status: ScheduledRunStatus = 'ready'): Skill {

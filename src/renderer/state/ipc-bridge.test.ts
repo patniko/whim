@@ -161,7 +161,7 @@ function space(id: string): Space {
   return {
     id, description: id, body: null, raw_text: null, client: null,
     due_at: null, due_at_utc: null, recurrence: null, completed_at: null,
-    folder: null, session_id: null, source_skill_id: null, attachments: [],
+    folder: null, source_skill_id: null, attachments: [],
     status: 'captured', created_at: '', updated_at: '',
   };
 }
@@ -328,7 +328,7 @@ describe('ipc-bridge', () => {
   });
 
   it('onSpaceTitleUpdated updates the store and debounces a spaces snapshot', async () => {
-    const space = { id: 's1', description: 'Old title', body: null, raw_text: null, client: null, due_at: null, due_at_utc: null, recurrence: null, completed_at: null, folder: null, session_id: null, source_skill_id: null, attachments: [], status: 'captured' as const, created_at: '', updated_at: '' };
+    const space = { id: 's1', description: 'Old title', body: null, raw_text: null, client: null, due_at: null, due_at_utc: null, recurrence: null, completed_at: null, folder: null, source_skill_id: null, attachments: [], status: 'captured' as const, created_at: '', updated_at: '' };
     const m = makeMock({ list: [{ ...space, description: 'New title' }] });
     spaceStore.upsertSpace(space);
     installIpcBridge(m.api);
@@ -827,7 +827,7 @@ describe('snapshot loaders', () => {
   // -- loadSpacesSnapshot ----------------------------------------------------
 
   it('loadSpacesSnapshot loads spaces and workers', async () => {
-    const space = { id: 's1', description: 'hi', body: null, raw_text: null, client: null, due_at: null, due_at_utc: null, recurrence: null, completed_at: null, folder: null, session_id: null, source_skill_id: null, attachments: [], status: 'captured' as const, created_at: '', updated_at: '' };
+    const space = { id: 's1', description: 'hi', body: null, raw_text: null, client: null, due_at: null, due_at_utc: null, recurrence: null, completed_at: null, folder: null, source_skill_id: null, attachments: [], status: 'captured' as const, created_at: '', updated_at: '' };
     const agent = { agentId: 'a1', sessionId: 'sess', status: 'running' as const, summary: '', selectedText: '', quotedText: '', anchor: { quote: '', prefix: '', suffix: '' }, spaceId: 's1', createdAt: '', pendingApprovalId: null, pendingPermissionKind: null, pendingIntention: null, pendingPath: null, source: 'sdk' as const, personaHandle: null, yoloMode: false };
     const m = makeMock({ list: [space], listAllAgents: [agent] });
 
@@ -857,7 +857,7 @@ describe('snapshot loaders', () => {
   });
 
   it('loadSpacesSnapshot still applies space results when only agentStore is bumped (cross-invalidation guard)', async () => {
-    const space = { id: 's1', description: '', body: null, raw_text: null, client: null, due_at: null, due_at_utc: null, recurrence: null, completed_at: null, folder: null, session_id: null, source_skill_id: null, attachments: [], status: 'captured' as const, created_at: '', updated_at: '' };
+    const space = { id: 's1', description: '', body: null, raw_text: null, client: null, due_at: null, due_at_utc: null, recurrence: null, completed_at: null, folder: null, source_skill_id: null, attachments: [], status: 'captured' as const, created_at: '', updated_at: '' };
 
     let resolveAgents!: (v: unknown[]) => void;
     const slowAgents = new Promise<unknown[]>(r => { resolveAgents = r; });
@@ -879,7 +879,7 @@ describe('snapshot loaders', () => {
   });
 
   it('loadSpacesSnapshot tolerates partial failures (Promise.allSettled)', async () => {
-    const space = { id: 's1', description: '', body: null, raw_text: null, client: null, due_at: null, due_at_utc: null, recurrence: null, completed_at: null, folder: null, session_id: null, source_skill_id: null, attachments: [], status: 'captured' as const, created_at: '', updated_at: '' };
+    const space = { id: 's1', description: '', body: null, raw_text: null, client: null, due_at: null, due_at_utc: null, recurrence: null, completed_at: null, folder: null, source_skill_id: null, attachments: [], status: 'captured' as const, created_at: '', updated_at: '' };
     const m = makeMock({ list: [space] });
     m.calls.listAllAgents.mockRejectedValueOnce(new Error('boom'));
 

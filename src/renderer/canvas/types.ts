@@ -75,6 +75,7 @@ export type CanvasAgentInteraction =
       message: string;
       requestedSchema?: any;
       mode?: 'form' | 'url';
+      url?: string;
       elicitationSource?: string;
       responded?: boolean;
       action?: 'accept' | 'decline' | 'cancel';

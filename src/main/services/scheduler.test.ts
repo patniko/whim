@@ -10,7 +10,6 @@ vi.mock('../storage', async () => ({
   ...(await import('../workspace')),
   ...(await import('./skill-schedule-store')),
   ...(await import('../canvas/artifact-store')),
-  documentMatches: (await import('../storage-documents')).documentMatches,
   getStorageGeneration: () => 0,
   withWorkspaceContext: (run: () => unknown) => run(),
   withStorageGeneration: (_generation: number, run: () => unknown) => run(),

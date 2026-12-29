@@ -24,7 +24,7 @@ function fixture() {
   const space = (id: string): Space => ({
     id, description: id, body: null, raw_text: null, client: null, due_at: null, due_at_utc: null,
     recurrence: null, completed_at: restored.has(id) ? null : '2026-09-10T12:00:00Z',
-    folder: null, session_id: null, source_skill_id: null, attachments: [],
+    folder: null, source_skill_id: null, attachments: [],
     status: restored.has(id) ? 'captured' : 'done', created_at: '2026-09-09T12:00:00Z', updated_at: '2026-09-10T12:00:00Z',
   });
   const row = (id: string): ActivityRow => ({
@@ -60,8 +60,8 @@ function fixture() {
     listCanvasArtifacts: vi.fn().mockResolvedValue({ artifacts: [] }),
     setSetting: vi.fn().mockResolvedValue(null),
     unarchive: vi.fn(async (id: string) => { restored.add(id); return space(id); }),
-    onSpaceIndexChanged: (callback: typeof indexChanged) => { indexChanged = callback; },
-    onAgentStatusChanged: (callback: typeof agentChanged) => { agentChanged = callback; },
+    onSpaceIndexChanged: (callback: typeof indexChanged) => { indexChanged = callback; return () => {}; },
+    onAgentStatusChanged: (callback: typeof agentChanged) => { agentChanged = callback; return () => {}; },
     onAgentApprovalNeeded: vi.fn(), onAgentApprovalResolved: vi.fn(),
     onAgentYoloChanged: vi.fn(), onAgentRemoteChanged: vi.fn(),
     onAgentUserInputRequested: vi.fn(), onAgentUserInputResolved: vi.fn(),

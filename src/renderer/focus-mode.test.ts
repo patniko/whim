@@ -5,7 +5,7 @@ import { spaceStore } from './state/space-store';
 
 const space = (id: string): Space => ({
   id, description: `Space ${id}`, body: null, raw_text: null, client: null, due_at: null, due_at_utc: null,
-  recurrence: null, completed_at: null, folder: null, session_id: null, source_skill_id: null, attachments: [],
+  recurrence: null, completed_at: null, folder: null, source_skill_id: null, attachments: [],
   status: 'captured', created_at: '', updated_at: '',
 });
 const focused = () => {
@@ -17,7 +17,7 @@ describe('focus mode', () => {
   let settings: Map<string, string>;
   const api = {
     getSetting: async (key: string) => settings.get(key) ?? null,
-    setSetting: vi.fn(async (key: string, value: string) => { settings.set(key, value); return null; }),
+    setSetting: vi.fn(async (key: string, value: string) => { settings.set(key, value); return { ok: true as const }; }),
     getSpace: async (id: string) => id === 'deleted' ? null : space(id),
   };
   beforeEach(() => {

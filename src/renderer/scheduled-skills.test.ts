@@ -21,7 +21,7 @@ async function mount(value = skill, overrides: Partial<SchedulePickerAPI> = {}) 
   const api = {
     listSkillScheduleSources: vi.fn(async () => [{ name: 'Slack' }, { name: 'GitHub' }]),
     setSkillSchedule: vi.fn(async () => scheduled),
-    clearSkillSchedule: vi.fn(async () => ({ success: true })),
+    clearSkillSchedule: vi.fn(async () => ({ success: true as const })),
     ...overrides,
   };
   const actions = { onClose: vi.fn(), onSaved: vi.fn(), onRunNow: vi.fn() };

@@ -19,7 +19,7 @@ async function processSpace(id: string, body: string, createdVersion: string): P
       due_at: parsed.due_at,
       due_at_utc: parsed.due_at_utc,
     }));
-    notifyAllWindows('space:processed', id);
+    notifyAllWindows('space:processed', { spaceId: id });
 
     const workspace = getConfigValue('workspace');
     if (workspace) scheduleAutoCommit(workspace);

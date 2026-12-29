@@ -28,10 +28,10 @@ vi.mock('electron-log/main', () => ({ default: { info: () => {}, error: () => {}
 vi.mock('./config', () => ({ getConfigValue: () => true }));
 vi.mock('./lifecycle', () => ({ prepareShutdown: mocks.prepareShutdown, startAgain: mocks.startAgain }));
 vi.mock('./ipc/dialog-utils', () => ({ askUser: mocks.askUser }));
-vi.mock('./ipc/typed-handler', () => ({
-  registerHandler: (channel: string, handler: () => unknown) => { mocks.handlers.set(channel, handler); },
-  sendToAllWindows: (_channel: string, state: UpdateState) => { mocks.announced.push(state); },
+vi.mock('./ipc/registry', () => ({
+  registerIpcHandler: (channel: string, handler: () => unknown) => { mocks.handlers.set(channel, handler); },
 }));
+vi.mock('./notify', () => ({ notifyAllWindows: (_channel: string, state: UpdateState) => { mocks.announced.push(state); } }));
 
 const platform = process.platform;
 const run = (channel: string) => mocks.handlers.get(channel)!();

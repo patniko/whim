@@ -1,9 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('electron', () => ({
-  BrowserWindow: { getAllWindows: () => [] },
-}));
-
 vi.mock('uuid', () => ({
   v4: vi.fn(() => 'agent-1'),
 }));
@@ -19,7 +15,6 @@ vi.mock('./storage', async () => ({
   ...(await import('./workspace')),
   ...(await import('./services/skill-schedule-store')),
   ...(await import('./canvas/artifact-store')),
-  documentMatches: (await import('./storage-documents')).documentMatches,
   getStorageGeneration: () => 0,
   withWorkspaceContext: (run: () => unknown) => run(),
   withStorageGeneration: (_generation: number, run: () => unknown) => run(),
@@ -32,9 +27,7 @@ vi.mock('./storage', async () => ({
   updateAgentSessionStatus: vi.fn(),
 }));
 
-vi.mock('./web/event-hub', () => ({
-  mirrorRendererEvent: vi.fn(),
-}));
+vi.mock('./notify', () => ({ notifyAllWindows: vi.fn() }));
 
 import {
   getCloudJobStatus,
@@ -57,7 +50,7 @@ import {
   stopAllCloudPollers,
   stopCloudJobPoller,
 } from './cloud-agent-poller';
-import { mirrorRendererEvent } from './web/event-hub';
+import { notifyAllWindows } from './notify';
 
 const runningStatus = {
   jobId: 'job-1',
@@ -113,12 +106,11 @@ describe('cloud-agent-poller', () => {
 
     expect(getCloudJobStatus).toHaveBeenCalledTimes(4);
     expect(updateAgentSessionStatus).not.toHaveBeenCalled();
-    expect(mirrorRendererEvent).toHaveBeenCalledWith(
+    expect(notifyAllWindows).toHaveBeenCalledWith(
       'agent:status-changed',
       expect.objectContaining({
         agentId: 'agent-1',
         status: 'running',
-        trackingError: true,
       }),
     );
     expect(stopCloudJobPoller('agent-1')).toBe(true);
@@ -168,9 +160,9 @@ describe('cloud-agent-poller', () => {
 
     await restoreActiveCloudPollers();
     expect(updateAgentSessionStatus).not.toHaveBeenCalled();
-    expect(mirrorRendererEvent).toHaveBeenCalledWith(
+    expect(notifyAllWindows).toHaveBeenCalledWith(
       'agent:status-changed',
-      expect.objectContaining({ status: 'running', trackingError: true }),
+      expect.objectContaining({ status: 'running', summary: expect.stringContaining('Sign in to GitHub') }),
     );
 
     await vi.advanceTimersByTimeAsync(30_000);
@@ -204,12 +196,11 @@ describe('cloud-agent-poller', () => {
       'running',
       expect.stringContaining('may still be running'),
     );
-    expect(mirrorRendererEvent).toHaveBeenCalledWith(
+    expect(notifyAllWindows).toHaveBeenCalledWith(
       'agent:status-changed',
       expect.objectContaining({
         agentId: 'legacy',
         status: 'running',
-        trackingError: true,
       }),
     );
   });

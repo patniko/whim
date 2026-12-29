@@ -29,7 +29,7 @@ it('offers a completed space that matches, however many are open', async () => {
   await searchForRecall('new', 'Renew TLS certificate again');
   expect(offered()?.[0]).toBe('completed');
   expect(offered()).not.toContain('new');
-  expect(notifyAllWindows).toHaveBeenCalledWith('space:recall', 'new', { space_id: 'completed' });
+  expect(notifyAllWindows).toHaveBeenCalledWith('space:recall', { spaceId: 'new', match: { space_id: 'completed' } });
 });
 
 it('offers the latest spaces when no words match, for the model to judge', async () => {

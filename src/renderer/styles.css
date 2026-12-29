@@ -8276,8 +8276,9 @@ body.dark.canvas-window .canvas-pin-top-btn.active {
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
-  font-size: 15px;
-  line-height: 18px;
+  display: grid;
+  place-items: center;
+  padding: 0;
   opacity: 0;
   transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
 }
@@ -8344,21 +8345,14 @@ body.dark.canvas-window .canvas-pin-top-btn.active {
   box-shadow: 0 0 6px rgba(220, 160, 40, 0.3);
 }
 
-.worker-dot.completed {
-  font-size: var(--fs-caption);
+.worker-dot:is(.completed, .failed) {
+  display: grid;
   width: auto;
   height: auto;
-  color: var(--color-success-text);
-  font-weight: 600;
 }
 
-.worker-dot.failed {
-  font-size: var(--fs-caption);
-  width: auto;
-  height: auto;
-  color: var(--color-danger-text);
-  font-weight: 600;
-}
+.worker-dot.completed { color: var(--color-success-text); }
+.worker-dot.failed { color: var(--color-danger-text); }
 
 /* The name is the button, but the whole tile can be clicked. */
 .worker-tile-task {

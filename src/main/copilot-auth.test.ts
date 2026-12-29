@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { shell, dialog, ai, sendToAllWindows, login, accounts, client } = vi.hoisted(() => {
+const { shell, dialog, ai, notifyAllWindows, login, accounts, client } = vi.hoisted(() => {
   const login = { begin: vi.fn(), advance: vi.fn(), cancel: vi.fn(async () => {}) };
   const accounts = { login, set: vi.fn(async () => ({ ok: true })) };
   const session = { sessionId: 'auth-session', rpc: { accounts }, disconnect: vi.fn(async () => {}) };
@@ -18,14 +18,14 @@ const { shell, dialog, ai, sendToAllWindows, login, accounts, client } = vi.hois
       initCopilot: vi.fn(async () => {}),
       resetAfterAuthChange: vi.fn(async () => {}),
     },
-    sendToAllWindows: vi.fn(),
+    notifyAllWindows: vi.fn(),
     login, accounts, client,
   };
 });
 
 vi.mock('electron', () => ({ shell, dialog, BrowserWindow: { getFocusedWindow: () => null } }));
 vi.mock('./ai', () => ai);
-vi.mock('./ipc/typed-handler', () => ({ sendToAllWindows }));
+vi.mock('./notify', () => ({ notifyAllWindows }));
 
 import { cancelGitHubSignIn, getCopilotAuthState, signInToGitHub, signOutOfGitHub } from './copilot-auth';
 
@@ -63,7 +63,7 @@ describe('copilot-auth', () => {
     const state = { signedIn: true, login: 'octocat', host: 'https://github.com', source: 'sign-in' };
     expect(result).toEqual({ ok: true, state });
     expect(ai.resetAfterAuthChange).toHaveBeenCalled();
-    expect(sendToAllWindows).toHaveBeenCalledWith('auth:changed', state);
+    expect(notifyAllWindows).toHaveBeenCalledWith('auth:changed', state);
     expect(login.cancel).not.toHaveBeenCalled();
     // The session that hosted the flow must not linger in the CLI's session list.
     expect(client.deleteSession).toHaveBeenCalledWith('auth-session');
@@ -107,7 +107,7 @@ describe('copilot-auth', () => {
 
     await expect(signInToGitHub('web', vi.fn())).resolves.toEqual({ ok: false, error: 'The authorization request was denied.' });
     expect(login.cancel).toHaveBeenCalledWith({ flowId: 'f4' });
-    expect(sendToAllWindows).not.toHaveBeenCalled();
+    expect(notifyAllWindows).not.toHaveBeenCalled();
   });
 
   it('resolves as cancelled when the user cancels while waiting on the browser', async () => {
@@ -160,6 +160,6 @@ describe('copilot-auth', () => {
     expect(accounts.set).toHaveBeenCalledWith({ command: { kind: 'logout' } });
     expect(state).toEqual({ signedIn: false, login: null, host: null, source: null });
     expect(ai.resetAfterAuthChange).toHaveBeenCalled();
-    expect(sendToAllWindows).toHaveBeenCalledWith('auth:changed', state);
+    expect(notifyAllWindows).toHaveBeenCalledWith('auth:changed', state);
   });
 });

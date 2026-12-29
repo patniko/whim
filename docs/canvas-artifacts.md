@@ -22,7 +22,7 @@ keep writing. When the report is ready it opens, and two links to it appear: in 
 ```markdown
 ## Reports
 
-- [Q3 churn drivers](whim://artifact/space-1/comment-7) — 3 drivers
+- [Q3 churn drivers](whim://artifact/space-1/comment-7): 3 drivers
 ```
 
 You can move that link anywhere in your text, or reword it. It keeps opening the latest report.

@@ -4,6 +4,7 @@ import { getOpenWorkspace, getSpace, prepareSpaceFolder, saveAttachment, createP
 import { scheduleAutoCommit, getDocumentHistory, getDocumentVersion, whyNoHistory } from '../workspace';
 import { describeDocumentError, openDocument, readDocumentText, resolveDocument, restoreDocument, saveDocument } from '../services/canvas-editor-state';
 import { parseSyntheticPageId } from '../services/comment-launch-target';
+import { showFolder } from '../show-folder';
 import { openFileInNewWindow, openLinkedFile, isWorkspaceMdFile } from '../window-manager';
 import { readCanvasFile } from '../canvas/canvas-file-root';
 import { resolveLinkTarget, type LinkTarget } from '../canvas/link-target';
@@ -87,7 +88,7 @@ export function registerCanvasHandlers(): void {
   // ── Open the document's folder in OS file manager ─────
   registerIpcHandler('canvas:open-folder', async (_event, documentId: string) => {
     const { folder } = await resolveDocument(documentId);
-    if (folder) await shell.openPath(folder);
+    return folder ? showFolder(folder) : {};
   });
 
   // ── Version history ─────────────────────────────────────
@@ -149,8 +150,7 @@ export function registerCanvasHandlers(): void {
         openFileInNewWindow(target.filePath);
         return { action: 'canvas' as const };
       case 'file':
-        openLinkedFile(target.filePath);
-        return { action: 'external' as const };
+        return { action: await openLinkedFile(target.filePath) ? 'external' as const : 'none' as const };
       default:
         return target.reason === 'invalid_url'
           ? { action: 'none' as const, error: 'invalid_url' }

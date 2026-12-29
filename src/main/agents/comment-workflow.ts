@@ -60,7 +60,7 @@ export async function launchCommentAgent(
     spaceId,
     selectedText: commentBody,
     anchor: { quote: quotedText, prefix: anchor.prefix || '', suffix: anchor.suffix || '' },
-    summary: 'Starting...',
+    summary: 'Starting…',
     canvasSnapshot: { path: canvasPath, hashBefore: readCanvasFile(canvasPath).hash },
     commentContext: {
       threadId,
@@ -129,13 +129,7 @@ function commentPlan(
     hooks: {
       onArtifactPublished: async ({ artifactId, title, status }) => {
         const report = { artifactId, title, ...(status ? { status } : {}) };
-        await linkArtifactIntoDocument({
-          workspaceRoot,
-          spaceId: realSpaceId,
-          folder: path.basename(workingDir),
-          ...(pageTarget ? { pageName: pageTarget.pageName } : {}),
-          link: { spaceId: realSpaceId, ...report },
-        });
+        await linkArtifactIntoDocument(spaceId, { spaceId: realSpaceId, ...report });
         const context = record.commentContext!;
         context.publishedArtifacts = [
           ...context.publishedArtifacts.filter(published => published.artifactId !== artifactId), report,
@@ -207,7 +201,7 @@ export async function handleCommentAgentCompletion(record: AgentRecord, changedC
 export async function replyInThread(documentId: string, threadId: string, body: string): Promise<void> {
   const workspace = getConfigValue('workspace');
   if (!workspace) return;
-  await editDocument({ documentId }, content => {
+  await editDocument(documentId, content => {
     const document = splitComments(content);
     const thread = document.threads.find(({ id }) => id === threadId);
     // The user may have deleted the thread in the meantime.
@@ -224,7 +218,7 @@ function replyText(record: AgentRecord, { publishedArtifacts }: CommentAgentCont
   // looking at this thread, not at the space list where the chip appears.
   if (publishedArtifacts.length > 0) {
     return publishedArtifacts.map(({ artifactId, title, status }) => (
-      `[${title}](${buildArtifactLinkUrl(page?.realSpaceId ?? record.spaceId, artifactId)})${status ? ` — ${status}` : ''}`
+      `[${title}](${buildArtifactLinkUrl(page?.realSpaceId ?? record.spaceId, artifactId)})${status ? `: ${status}` : ''}`
     )).join('\n');
   }
   return [

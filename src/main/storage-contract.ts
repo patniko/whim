@@ -1,3 +1,4 @@
+import type { IpcEventChannel } from '../shared/ipc-contract';
 import type * as Database from './database';
 import type { getActivityStats } from './activity-stats';
 import type { initWorkspace } from './workspace';
@@ -29,7 +30,7 @@ export type StorageCommands = Omit<typeof Database, 'getDatabase' | 'isInitializ
   queryRuntimeHistory: RuntimeHistory['page'];
   removeRuntimeHistory: RuntimeHistory['remove'];
 };
-export interface StorageNotification { notification: true; channel: string; args: unknown[]; }
+export interface StorageNotification { notification: true; channel: IpcEventChannel; args: unknown[] }
 export type StorageMethod = keyof StorageCommands;
 export interface StorageRequest {
   id: number;

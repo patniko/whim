@@ -31,7 +31,6 @@ vi.mock('./storage', async () => ({
   ...(await import('./workspace')),
   ...(await import('./services/skill-schedule-store')),
   ...(await import('./canvas/artifact-store')),
-  documentMatches: (await import('./storage-documents')).documentMatches,
   readDocument: (await import('./storage-documents')).readDocument,
   writeDocument: (await import('./storage-documents')).writeDocument,
   readSkillDocument: (await import('./storage-skills')).readSkillDocument,

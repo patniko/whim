@@ -3,7 +3,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
-import { CopilotSession, type SessionEvent } from '@microsoft/copilot-sdk';
+import { CopilotSession, type PermissionHandler, type SessionEvent } from '@microsoft/copilot-sdk';
 import { InteractionBroker } from './interaction-broker';
 import { AgentNotifier } from './agent-notifier';
 import { AgentPersistence } from './agent-persistence';
@@ -38,19 +38,19 @@ it('shows one request in the saved and the live conversation, and answers it onc
   const events: SessionEvent[] = [];
   const live: ChatEvent[] = [];
   const notifier = new AgentNotifier();
-  vi.spyOn(notifier, 'notifyRenderer').mockImplementation((channel: string, event: ChatEvent) => {
-    if (channel === 'chat:event:agent') live.push(event);
+  vi.spyOn(notifier, 'notifyRenderer').mockImplementation((channel: string, event?: unknown) => {
+    if (channel === 'chat:event:agent') live.push(event as ChatEvent);
   });
   vi.spyOn(notifier, 'showApprovalNotification').mockImplementation(() => {});
   const broker = new InteractionBroker(notifier, new AgentPersistence());
   const rpc = vi.fn().mockResolvedValue({});
   const session = Reflect.construct(CopilotSession, ['session', { sendRequest: rpc }]) as CopilotSession & {
     _dispatchEvent(event: SessionEvent): void;
+    registerPermissionHandler(handler: PermissionHandler): void;
   };
   const record: AgentRecord = {
     agentId: 'agent', sessionId: session.sessionId, session, spaceId: '__workspace__',
-    selectedText: '', anchor: { quote: '', prefix: '', suffix: '' }, status: 'running',
-    pendingApprovalId: null, pendingPermissionKind: null, pendingApprovals: new Map(), summary: '',
+    selectedText: '', anchor: { quote: '', prefix: '', suffix: '' }, status: 'running', summary: '',
   };
   session.registerPermissionHandler(request => broker.requestPermission(record, request));
   session.on(event => {

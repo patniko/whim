@@ -306,7 +306,7 @@ describe('sole persistence worker', () => {
 
   it('settles overlapping closes after a worker failure and allows reopening', async () => {
     const saved = await createSpace({ body: 'saved before worker failure' });
-    await startedWorkers.at(-1).terminate();
+    await startedWorkers.at(-1)!.terminate();
     const first = closeDatabase();
     const second = closeDatabase();
     expect(second).toBe(first);

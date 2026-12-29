@@ -3,6 +3,8 @@ import { showNotification, type NotificationButton } from '../notifications';
 import { mirrorRendererEvent } from '../web/event-hub';
 import { getMainWindow, showMainWindow } from '../window-manager';
 import { assertWorkspaceContext, workspaceCallback } from '../workspace-context';
+import type { ChatEvent } from '../../shared/chat-types';
+import type { IpcEventArgs, IpcEventChannel } from '../../shared/ipc-contract';
 
 interface Prompt {
   agentId: string;
@@ -46,15 +48,19 @@ export class AgentNotifier {
   /** Takes down the notification of a prompt, by request id. */
   private prompts = new Map<string, () => void>();
 
-  /** Send an event to all renderer windows */
-  notifyRenderer(channel: string, ...args: any[]): void {
+  /** Send an event to every window and browser. What happens in a chat goes by the name of its agent. */
+  notifyRenderer<C extends IpcEventChannel>(channel: C, ...args: IpcEventArgs<C>): void;
+  notifyRenderer(channel: `chat:event:${string}`, event: ChatEvent): void;
+  notifyRenderer(channel: `subagent:changed:${string}`): void;
+  notifyRenderer(channel: string, payload?: unknown): void {
     assertWorkspaceContext();
+    const args = payload === undefined ? [] : [payload];
     mirrorRendererEvent(channel, ...args);
     for (const win of BrowserWindow.getAllWindows()) {
       win.webContents.send(channel, ...args);
     }
     // Answered, wherever that happened, so there is nothing left to ask.
-    if (channel.endsWith('-resolved')) this.takeDown(args[0]?.requestId);
+    if (channel.endsWith('-resolved')) this.takeDown((payload as Prompt).requestId);
   }
 
   showApprovalNotification(options: ApprovalNotificationOptions): void {

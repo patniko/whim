@@ -45,7 +45,7 @@ export async function handleRecurrence(space: Space): Promise<void> {
     clearTimeout(undoable.get(space.id)?.timer);
     const timer = setTimeout(workspaceCallback(() => settle(space.id)), UNDO_WINDOW_MS);
     undoable.set(space.id, { completed, rescheduled, timer });
-    notifyAllWindows('space:recurrence', space.id, result);
+    notifyAllWindows('space:recurrence', { spaceId: space.id, result });
   } catch (err) {
     console.error('[recurrence] Evaluation failed:', err);
   }
@@ -54,7 +54,7 @@ export async function handleRecurrence(space: Space): Promise<void> {
 /** End the undo window. Clients hide the offer and reload their lists. */
 function settle(spaceId: string): void {
   clearTimeout(undoable.get(spaceId)?.timer);
-  if (undoable.delete(spaceId)) notifyAllWindows('space:recurrence-applied', spaceId);
+  if (undoable.delete(spaceId)) notifyAllWindows('space:recurrence-applied', { spaceId });
 }
 
 /** Take a reschedule back: the space stays completed, as it was. */

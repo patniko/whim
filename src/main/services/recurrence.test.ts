@@ -47,7 +47,7 @@ afterEach(async () => {
 describe('a recurring space', () => {
   it('comes back with its next date and its folder, even if whim quits right away', async () => {
     await handleRecurrence(completed);
-    expect(events()).toEqual([['space:recurrence', completed.id, weekly]]);
+    expect(events()).toEqual([['space:recurrence', { spaceId: completed.id, result: weekly }]]);
     await closeDatabase();
     await initDatabase(getDbPath(app.workspace), getLogRoot(app.workspace));
     expect(await getSpace(completed.id)).toMatchObject({
@@ -64,7 +64,7 @@ describe('a recurring space', () => {
     expect(await getSpace(completed.id)).toMatchObject(asItWas);
     expect(fs.existsSync(openFolder(completed))).toBe(false);
     expect(await completions()).toBe(1);
-    expect(events().at(-1)).toEqual(['space:recurrence-applied', completed.id]);
+    expect(events().at(-1)).toEqual(['space:recurrence-applied', { spaceId: completed.id }]);
   });
 
   it('stops offering to undo it after a few seconds', async () => {
@@ -73,7 +73,7 @@ describe('a recurring space', () => {
     await vi.advanceTimersByTimeAsync(4900);
     expect(events()).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(200);
-    expect(events().at(-1)).toEqual(['space:recurrence-applied', completed.id]);
+    expect(events().at(-1)).toEqual(['space:recurrence-applied', { spaceId: completed.id }]);
     await dismissRecurrence(completed.id);
     expect(await getSpace(completed.id)).toMatchObject({ status: 'captured' });
   });

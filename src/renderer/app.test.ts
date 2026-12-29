@@ -92,7 +92,7 @@ const page = <T>(items: T[]) => ({ items, total: items.length, nextCursor: null 
 function addSpace(id: string, content = `# ${id}\n\nText of ${id}.\n`): string {
   spaces.set(id, {
     id, description: id, client: null, due_at: null, due_at_utc: null, recurrence: null, completed_at: null, folder: id,
-    session_id: null, source_skill_id: null, status: 'captured', created_at: now, updated_at: now,
+    source_skill_id: null, status: 'captured', created_at: now, updated_at: now,
   });
   files.set(id, content);
   return content;

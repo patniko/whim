@@ -6,8 +6,7 @@ import { fileURLToPath } from 'url';
 import { autoHideHold } from './auto-hide';
 import { getConfigValue, setConfigValue, type SnapPosition } from './config';
 import { askUser } from './ipc/dialog-utils';
-import { callRegisteredHandler, registerIpcHandler } from './ipc/registry';
-import { registerMessage } from './ipc/typed-handler';
+import { callRegisteredHandler, registerIpcHandler, registerMessage } from './ipc/registry';
 import { flushEditors, quit } from './lifecycle';
 import { isPathInside } from './path-inside';
 import { isRendererReady, markRendererReady, trackRenderer } from './renderer-ready';
@@ -704,7 +703,7 @@ function openLink(from: BrowserWindow, url: string): void {
     if (protocol === 'http:' || protocol === 'https:' || protocol === 'mailto:') {
       void shell.openExternal(url);
     } else if (protocol === 'file:') {
-      openLinkedFile(fileURLToPath(url));
+      void openLinkedFile(fileURLToPath(url));
     } else if (protocol === 'whim:') {
       const [id, ...rest] = pathname.slice(1).split('/').map(decodeURIComponent);
       if (host === 'space' && id) {
@@ -728,15 +727,17 @@ const DOCUMENTS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg',
 ]);
 
-/** Open the file behind a link, as far as that is safe. */
-export function openLinkedFile(filePath: string): void {
+/** Open the file behind a link, as far as that is safe. Resolves false when nothing could be opened. */
+export async function openLinkedFile(filePath: string): Promise<boolean> {
   const workspace = getConfigValue('workspace');
   // Even looking for a file on another computer sends that computer the user's
   // Windows sign-in, so a link reaches one only if the workspace is there.
-  if (filePath.startsWith('\\\\') && !(workspace && isPathInside(workspace, filePath))) return;
+  if (filePath.startsWith('\\\\') && !(workspace && isPathInside(workspace, filePath))) return false;
+  if (!fs.existsSync(filePath)) return false;
   if (isWorkspaceMdFile(filePath)) openFileInNewWindow(filePath);
-  else if (DOCUMENTS.has(path.extname(filePath).toLowerCase())) void shell.openPath(filePath);
+  else if (DOCUMENTS.has(path.extname(filePath).toLowerCase())) return !await shell.openPath(filePath);
   else shell.showItemInFolder(filePath);
+  return true;
 }
 
 /** Check if a file path is a .md file that lives inside the workspace root. */

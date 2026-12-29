@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
-import { subscribeWebRemoteEvents } from './web/event-hub';
+import { notifyAllWindows } from './notify';
 
 // ── Capture handlers registered via ipcMain.handle ──────────────────
 const handlers = new Map<string, Function>();
@@ -302,18 +302,9 @@ describe('IPC handlers', () => {
 
   describe('settings:set', () => {
     it('font: saves an installed family and tells every window', async () => {
-      const listener = vi.fn();
-      const unsubscribe = subscribeWebRemoteEvents(listener);
-      try {
-        expect(await invoke('settings:set', 'font', 'local:Apex Serif')).toEqual({ ok: true });
-      } finally {
-        unsubscribe();
-      }
+      expect(await invoke('settings:set', 'font', 'local:Apex Serif')).toEqual({ ok: true });
       expect(storeConfig).toHaveBeenCalledWith({ font: 'local:Apex Serif' });
-      expect(listener).toHaveBeenCalledWith(expect.objectContaining({
-        channel: 'settings:font-changed',
-        payload: { font: 'local:Apex Serif' },
-      }));
+      expect(notifyAllWindows).toHaveBeenCalledWith('settings:font-changed', { font: 'local:Apex Serif' });
     });
 
     it.each(['local:Removed', 'not-a-font'])('font: refuses %s without saving', async font => {

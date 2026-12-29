@@ -32,7 +32,7 @@ describe('upsertArtifactLink', () => {
   });
 
   it('produces a link the canvas can route, with the status alongside it', () => {
-    expect(buildArtifactLinkLine(link)).toBe('- [Q3 churn](whim://artifact/space-1/comment-7) — 3 drivers');
+    expect(buildArtifactLinkLine(link)).toBe('- [Q3 churn](whim://artifact/space-1/comment-7): 3 drivers');
   });
 
   it('adds to the existing section rather than starting a second one', () => {
@@ -67,7 +67,7 @@ describe('upsertArtifactLink', () => {
 
   it('keeps the bullet the editor uses, and a sentence the user moved the link into', () => {
     const url = buildArtifactLinkUrl('space-1', 'comment-7');
-    expect(upsertArtifactLink(`* [Old](${url}) — 1 driver\n`, link)).toBe(`* [Q3 churn](${url}) — 3 drivers\n`);
+    expect(upsertArtifactLink(`* [Old](${url}) — 1 driver\n`, link)).toBe(`* [Q3 churn](${url}): 3 drivers\n`);
     const sentence = `Dana, see [the churn report](${url}) before Friday.\n`;
     expect(upsertArtifactLink(sentence, link)).toBe(sentence);
   });
@@ -89,12 +89,12 @@ describe('upsertArtifactLink', () => {
 
   it('escapes a title that would otherwise break out of the link label', () => {
     const line = buildArtifactLinkLine({ ...link, title: 'Costs [Q3](evil)' });
-    expect(line).toBe('- [Costs \\[Q3\\](evil)](whim://artifact/space-1/comment-7) — 3 drivers');
+    expect(line).toBe('- [Costs \\[Q3\\](evil)](whim://artifact/space-1/comment-7): 3 drivers');
   });
 
   it('handles an empty document without leading blank lines', () => {
     expect(upsertArtifactLink('', link)).toBe(
-      `${REPORTS_HEADING}\n\n- [Q3 churn](whim://artifact/space-1/comment-7) — 3 drivers\n`,
+      `${REPORTS_HEADING}\n\n- [Q3 churn](whim://artifact/space-1/comment-7): 3 drivers\n`,
     );
   });
 });
@@ -102,8 +102,7 @@ describe('upsertArtifactLink', () => {
 describe('linkArtifactIntoDocument', () => {
   let space: Space;
   const file = (name: string) => path.join(app.workspace, space.folder!, name);
-  const linkInto = (params: { spaceId?: string; pageName?: string } = {}) =>
-    linkArtifactIntoDocument({ workspaceRoot: app.workspace, folder: space.folder!, spaceId: space.id, link, ...params });
+  const linkInto = (documentId = space.id) => linkArtifactIntoDocument(documentId, link);
 
   beforeEach(async () => {
     app.workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'whim-linkback-'));
@@ -142,15 +141,15 @@ describe('linkArtifactIntoDocument', () => {
 
   it('links into the child page the comment was left on, and tells the open editor', async () => {
     await createPage(app.workspace, space.folder!, 'Research');
-    await linkInto({ pageName: 'research' });
+    await linkInto(`__page__${space.id}/research`);
     const content = fs.readFileSync(file('research.md'), 'utf8');
     expect(content).toContain('comment-7');
     expect(app.sent).toEqual([['canvas:content-updated', { spaceId: `__page__${space.id}/research`, content }]]);
   });
 
   it('rejects publication when the document is gone', async () => {
-    await expect(linkInto({ pageName: 'nope' })).rejects.toThrow();
-    await expect(linkInto({ spaceId: 'missing' })).rejects.toThrow('This space was deleted.');
+    await expect(linkInto(`__page__${space.id}/nope`)).rejects.toThrow();
+    await expect(linkInto('missing')).rejects.toThrow('This space was deleted.');
     expect(fs.existsSync(file('nope.md'))).toBe(false);
   });
 });

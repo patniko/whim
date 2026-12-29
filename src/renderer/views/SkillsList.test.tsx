@@ -78,7 +78,7 @@ describe('SkillsList scheduled outcomes', () => {
       { ...skill, id: 'broken', schedule: null, schedule_details: undefined, problem: 'The settings at the top of SKILL.md have a mistake near line 3.' },
       { ...skill, id: 'suggests', schedule: null, schedule_details: undefined, suggested_schedule: { frequency: 'daily', time: '09:00', day: null } },
     ]);
-    act(() => root.render(<SkillsList {...actions} />));
+    act(() => root.render(<SkillsList actions={actions} />));
     expect(host.querySelector('.skill-problem')?.textContent).toContain('mistake near line 3');
     expect(host.textContent).toContain('Suggested: Daily at 9 AM');
   });

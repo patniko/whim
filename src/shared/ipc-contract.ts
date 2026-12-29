@@ -5,7 +5,7 @@
  * This file is **types only** — no runtime code.
  */
 
-import type { Space, CreateSpaceInput, AgentAnchor, RecurrenceResult, RecallMatch, Skill, SkillInvocationInput, SkillInvocationResult, SkillScheduleFrequency, CanvasTarget, SpaceCanvasArtifact, UpdateState, ExportFormat, ExportDestination, ActivityStats } from './types';
+import type { Space, CreateSpaceInput, AgentAnchor, RecurrenceResult, RecallMatch, Skill, SkillInvocationInput, SkillInvocationResult, SkillScheduleFrequency, CanvasAgentStateSnapshot, CanvasTarget, SpaceCanvasArtifact, UpdateState, ExportFormat, ExportDestination, ActivityStats } from './types';
 import type { ChatEvent, ElicitationSchema, ElicitationFieldValue, SandboxBlock, SandboxDecision } from './chat-types';
 import type { SubagentInfo } from './subagent-types';
 import type { ScheduleOptions } from './skill-schedule';
@@ -386,7 +386,7 @@ export interface CloudJobPollResult {
 export interface IpcCommands {
   'storage:status': { args: []; result: StorageStatus };
   // ── Intents ──────────────────────────────────────────────
-  'space:create': { args: [input: CreateSpaceInput]; result: Space };
+  'space:create': { args: [input: CreateSpaceInput]; result: Space | { error: string } };
   'space:list-page': { args: [request?: SpacePageRequest]; result: SpacePage };
   'space:get': { args: [id: string]; result: Space | null };
   'activity:list-page': { args: [request?: import('./paging').ActivityPageRequest]; result: import('./paging').ActivityPage };
@@ -457,7 +457,7 @@ export interface IpcCommands {
   'profiles:cycle': { args: []; result: { ok: boolean; profileId?: string; message?: string } };
   'profiles:update': { args: [id: string, patch: { name?: string | null; tint?: string | null }]; result: { ok: boolean } };
   'profiles:remove': { args: [id: string]; result: { ok: boolean } };
-  'shell:openPath': { args: [folderPath: string]; result: string };
+  'shell:openPath': { args: [folder: string]; result: { error?: string } };
   'shell:openExternal': { args: [url: string]; result: { ok: true } };
 
   // ── Git sync ────────────────────────────────────────────
@@ -496,6 +496,8 @@ export interface IpcCommands {
   // ── Canvas child pages ────────────────────────────────────
   'canvas:create-page': { args: [spaceId: string, pageName: string]; result: { success: boolean; page: string; error?: string } };
   'canvas:list-pages': { args: [spaceId: string]; result: { pages: string[]; error?: string } };
+  'canvas:open-folder': { args: [documentId: string]; result: { error?: string } };
+  'canvas:get-agent-state': { args: [spaceId: string]; result: CanvasAgentStateSnapshot[] };
   'canvas:open-link': { args: [spaceId: string, url: string]; result: { action: 'canvas' | 'external' | 'none'; error?: string } };
   /** What a link refers to, without opening it — see main/canvas/link-target.ts. */
   'canvas:resolve-link': { args: [spaceId: string, url: string]; result: CanvasLinkTarget };
@@ -547,6 +549,8 @@ export interface IpcCommands {
   'agent:history-page': { args: [agentId: string, request?: PageRequest]; result: ChatHistoryPage };
   'agent:delete-session': { args: [agentId: string]; result: { ok: true } };
   'agent:cloud-status': { args: [agentId: string]; result: CloudJobPollResult };
+  'agent:disable-sandbox': { args: [agentId: string]; result: { ok: true } | { error: string } };
+  'agent:get-working-dir': { args: [agentId: string]; result: string | null };
   'agent:set-yolo': { args: [agentId: string, enabled: boolean]; result: { ok: true } | { error: string } };
   'agent:enable-remote': { args: [agentId: string]; result: { enabled: boolean; remoteSteerable: boolean; url?: string } | { error: string } };
   'agent:disable-remote': { args: [agentId: string]; result: { ok: true } | { error: string } };
@@ -584,7 +588,7 @@ export interface IpcCommands {
   'skill:create': { args: [name: string]; result: Skill | { error: string; message: string } };
   'skill:create-from-prompt': { args: [description: string]; result: { agentId: string; sessionId: string } | { error: string } };
   'skill:delete': { args: [skillId: string]; result: { success: true } | { error: string; message: string } };
-  'skill:open-folder': { args: [skillId: string]; result: void };
+  'skill:open-folder': { args: [skillId: string]; result: { error?: string } };
   'skill:invoke': { args: [input: SkillInvocationInput]; result: SkillInvocationResult | { error: string } };
   'skill:set-schedule': { args: [skillId: string, frequency: SkillScheduleFrequency, time: string, day: number | null, options?: ScheduleOptions]; result: Skill | { error: string; message: string } };
   'skill:schedule-sources': { args: []; result: Array<{ name: string }> };
@@ -693,7 +697,7 @@ export interface IpcEvents {
   /** `error` says why sharing a new worker was refused, when nobody was waiting for the answer. */
   'agent:remote-changed': { agentId: string; enabled: boolean; remoteSteerable: boolean; url?: string; error?: string };
   'app:remote-changed': { enabled: boolean; agents: Array<{ agentId: string; url?: string }> };
-  'agent:presence-started': { agentId: string; spaceId: string; persona: { name: string; handle: string }; anchor: AgentAnchor; threadId?: string };
+  'agent:presence-started': { agentId: string; spaceId: string; persona: { name: string; handle: string }; anchor: { prefix?: string; suffix?: string }; threadId?: string };
   'agent:presence-ended': { agentId: string; spaceId: string };
   'canvas-artifact:published': { spaceId: string; artifactId: string; title: string };
   'canvas:content-updated': { spaceId: string; content: string };
@@ -727,3 +731,6 @@ export type IpcCommandResult<C extends IpcCommandChannel> = IpcCommands[C]['resu
 
 /** Extract payload for a main→renderer event */
 export type IpcEventPayload<C extends IpcEventChannel> = IpcEvents[C];
+
+/** What an event is sent with: its payload, when it has one. */
+export type IpcEventArgs<C extends IpcEventChannel> = IpcEvents[C] extends void ? [] : [payload: IpcEvents[C]];

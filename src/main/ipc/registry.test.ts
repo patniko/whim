@@ -59,10 +59,7 @@ describe('ipc handler registry', () => {
     const unreachable = Object.entries(WEB_ACCESS)
       .filter(([, access]) => access === 'allow')
       .map(([channel]) => channel)
-      // `registerHandler` (typed-handler.ts) registers through the registry too,
-      // but with a generic channel argument, so match those separately.
-      .filter((channel) => !registered.has(channel))
-      .filter((channel) => !SOURCES.some(({ text }) => text.includes(`registerHandler('${channel}'`)));
+      .filter((channel) => !registered.has(channel));
 
     expect(unreachable).toEqual([]);
   });

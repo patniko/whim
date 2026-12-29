@@ -223,7 +223,7 @@ async function invokeSkillSerialized(input: InvocationInput): Promise<SkillInvoc
   const canvasPath = path.join(workspace, folder, 'canvas.md');
   let canvasContent = '';
   if (reusedSpace && fs.existsSync(canvasPath)) {
-    await editDocument({ documentId: space.id, filePath: canvasPath, workspace }, current => {
+    await editDocument(space.id, current => {
       const existing = parseFrontmatter<Record<string, unknown>>(current);
       return canvasContent = serializeFrontmatter({ ...existing.frontmatter, ...frontmatter }, existing.body);
     });

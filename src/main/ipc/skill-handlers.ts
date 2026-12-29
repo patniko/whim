@@ -1,5 +1,4 @@
 import { registerIpcHandler } from './registry';
-import { shell } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
@@ -13,6 +12,7 @@ import { pickEmoji } from '../emoji-picker';
 import { localTimeZone, validateScheduleOptions } from '../services/skill-schedule-store';
 import { getAllMcpServers } from '../mcp';
 import { notifyAllWindows } from '../notify';
+import { showFolder } from '../show-folder';
 import { invokeSkill } from '../skill-invocation';
 import type { SkillFrontmatter, Skill, SkillInvocationInput, SkillScheduleFrequency } from '../../shared/types';
 import type { ScheduleOptions } from '../../shared/skill-schedule';
@@ -144,12 +144,8 @@ export function registerSkillHandlers(): void {
 
   registerIpcHandler('skill:open-folder', async (_event, skillId: string) => {
     const workspace = getConfigValue('workspace');
-    if (!workspace || !isInitialized()) return;
-
-    const skill = (await getSkill(skillId));
-    if (!skill) return;
-
-    shell.openPath(path.join(workspace, skill.folder));
+    const skill = workspace && isInitialized() ? await getSkill(skillId) : null;
+    return workspace && skill ? showFolder(path.join(workspace, skill.folder)) : {};
   });
 
   registerIpcHandler('skill:create-from-prompt', async (_event, description: string) => {

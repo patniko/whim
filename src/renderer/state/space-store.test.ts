@@ -5,7 +5,7 @@ import { spaceStore } from './space-store';
 function space(id: string, overrides: Partial<SpaceSummary> = {}): SpaceSummary {
   return {
     id, description: id, client: null, due_at: null, due_at_utc: null, recurrence: null, completed_at: null,
-    folder: null, session_id: null, source_skill_id: null, status: 'captured', created_at: '', updated_at: '',
+    folder: null, source_skill_id: null, status: 'captured', created_at: '', updated_at: '',
     ...overrides,
   };
 }

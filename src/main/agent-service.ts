@@ -250,7 +250,7 @@ export async function abortAgent(agentId: string): Promise<void> {
   // One at GitHub may still be running although whim lost track of it.
   if (!isActive(current.status) && !(isCloud && current.status === 'failed' && !record?.aborted)) return;
 
-  const report = async (status: AgentStatus, summary: string, extra: { trackingError?: boolean } = {}) => {
+  const report = async (status: AgentStatus, summary: string) => {
     if (record) {
       Object.assign(record, { status, summary });
       await persistence.updateStatus(record);
@@ -261,11 +261,10 @@ export async function abortAgent(agentId: string): Promise<void> {
       agentId, status, summary,
       spaceId: record?.spaceId ?? saved?.space_id ?? undefined,
       threadId: record?.commentContext?.threadId ?? saved?.comment_thread_id ?? undefined,
-      ...extra,
     });
   };
   const refuse = async (summary: string): Promise<never> => {
-    await report(current.status, summary, { trackingError: true });
+    await report(current.status, summary);
     throw new Error(summary);
   };
 
@@ -307,10 +306,11 @@ export async function abortAgent(agentId: string): Promise<void> {
   if (record.commentContext) notifier.notifyRenderer('agent:presence-ended', { agentId, spaceId: record.spaceId });
 }
 
-/** Stop an agent and remove it with everything whim saved about it. Rejects when it may still be running. */
+/** Stop an agent and remove it with everything saved about it. Rejects when it may still be running. */
 export async function deleteAgent(agentId: string): Promise<void> {
   await abortAgent(agentId);
   const record = registry.get(agentId);
+  const saved = await persistence.getSession(agentId);
   if (record) {
     record.aborted = true;
     // One that had finished still has its session, ready for a follow-up.
@@ -320,6 +320,13 @@ export async function deleteAgent(agentId: string): Promise<void> {
   }
   await deleteAgentSession(agentId);
   await removeRuntimeHistory(agentId);
+  // The runtime keeps the conversation as well, and the Copilot CLI would go on
+  // offering it. Sessions made in a terminal or running at GitHub aren't whim's.
+  if (saved?.source === 'sdk' && saved.run_location !== 'cloud') {
+    await getCopilotClient()?.deleteSession(saved.session_id).catch(error => {
+      console.warn(`[agent-service] The runtime could not delete the session of ${agentId}:`, error);
+    });
+  }
   // Canvas and sub-agent bookkeeping is keyed by agent id, and would otherwise
   // stay behind for the life of the process.
   releaseCanvasInstances(agentId);

@@ -7,10 +7,11 @@ vi.mock('../storage', () => ({ withWorkspaceContext: (run: () => unknown) => run
 
 import { invokeWebRemoteCommand } from './gateway';
 import { registerIpcHandler } from '../ipc/registry';
+import type { Space } from '../../shared/types';
 
 describe('web remote gateway', () => {
   it('runs the desktop handler for an allowed command, with every argument as sent', async () => {
-    const create = vi.fn((_event: unknown, ..._args: unknown[]) => ({ id: 'space-1' }));
+    const create = vi.fn((_event: unknown, ..._args: unknown[]) => ({ id: 'space-1' }) as Space);
     registerIpcHandler('space:create', create);
 
     // An empty body is how the capture box starts a blank canvas.
@@ -21,7 +22,7 @@ describe('web remote gateway', () => {
 
   it('refuses commands a browser may not use, although the desktop registered them', async () => {
     const run = vi.fn();
-    for (const channel of ['workspace:clear', 'personas:save', 'agent:disable-sandbox']) {
+    for (const channel of ['workspace:clear', 'personas:save', 'agent:disable-sandbox'] as const) {
       registerIpcHandler(channel, run);
       await expect(invokeWebRemoteCommand(channel, [])).rejects.toMatchObject({ code: 'channel_not_allowed', status: 403 });
     }
@@ -32,10 +33,10 @@ describe('web remote gateway', () => {
 
   it('opens settings one key at a time', async () => {
     registerIpcHandler('settings:get', () => 'dark');
-    registerIpcHandler('settings:set', () => undefined);
+    registerIpcHandler('settings:set', () => ({ ok: true as const }));
 
     await expect(invokeWebRemoteCommand('settings:get', ['theme'])).resolves.toBe('dark');
-    await expect(invokeWebRemoteCommand('settings:set', ['focused_intent', 'space-1'])).resolves.toBeUndefined();
+    await expect(invokeWebRemoteCommand('settings:set', ['focused_intent', 'space-1'])).resolves.toEqual({ ok: true });
 
     const refused = { code: 'setting_not_allowed', status: 403 };
     await expect(invokeWebRemoteCommand('settings:get', ['auto_download_updates'])).rejects.toMatchObject(refused);
@@ -47,7 +48,7 @@ describe('web remote gateway', () => {
    * `disable` reaches the same `disableSandboxForSession`.
    */
   it('refuses to disable the sandbox through a sandbox prompt, but allows one operation', async () => {
-    const resolve = vi.fn(() => ({ ok: true }));
+    const resolve = vi.fn(() => ({ ok: true as const }));
     registerIpcHandler('agent:resolve-sandbox', resolve);
 
     await expect(invokeWebRemoteCommand('agent:resolve-sandbox', ['agent-1', 'req-1', 'disable']))

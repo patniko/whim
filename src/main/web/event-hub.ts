@@ -140,19 +140,9 @@ function normalizeEvent(channel: string, args: unknown[]): WebRemoteEvent | null
 
   if (!ALLOWED_EVENT_CHANNELS.has(channel)) return null;
 
-  if (typeof args[0] === 'string' && (channel === 'space:processed' || channel === 'space:recurrence-applied')) {
-    return {
-      channel,
-      payload: { spaceId: args[0] },
-      timestamp: new Date().toISOString(),
-      seq: 0,
-      source: { channel, args },
-    };
-  }
-
   return {
     channel,
-    payload: args.length <= 1 ? args[0] ?? null : args,
+    payload: args[0] ?? null,
     timestamp: new Date().toISOString(),
     seq: 0,
     source: { channel, args },

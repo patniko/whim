@@ -80,7 +80,7 @@ afterEach(() => {
 describe.each([false, true])('publication delivery (template=%s)', template => {
   it.each([false, true])('retries a failed delivery on identical content (new session=%s)', async newSession => {
     const deliver = vi.fn(async () => {
-      await linkArtifactIntoDocument({ workspaceRoot: workspace, folder, spaceId, link });
+      await linkArtifactIntoDocument(spaceId, link);
     });
     const changed = vi.fn();
     const hooks = { onArtifactPublished: deliver, onArtifactChanged: changed };
@@ -117,7 +117,7 @@ describe.each([false, true])('publication delivery (template=%s)', template => {
 
   it('retries an unacknowledged delivery without rewriting or duplicating an existing link', async () => {
     const deliver = vi.fn(async () => {
-      await linkArtifactIntoDocument({ workspaceRoot: workspace, folder, spaceId, link });
+      await linkArtifactIntoDocument(spaceId, link);
     });
     vi.mocked(acknowledgeArtifactPublication).mockRejectedValueOnce(new Error('Acknowledgement write failed'));
     const canvas = setup(template, { onArtifactPublished: deliver });
@@ -148,7 +148,7 @@ describe.each([false, true])('publication delivery (template=%s)', template => {
     const deliver = vi.fn(async () => {
       started();
       await blocked;
-      await linkArtifactIntoDocument({ workspaceRoot: workspace, folder, spaceId, link });
+      await linkArtifactIntoDocument(spaceId, link);
     });
     const first = publish(setup(template, { onArtifactPublished: deliver }), template);
     await delivering;

@@ -4,7 +4,8 @@ import * as path from 'path';
 import type { AppUpdater } from 'electron-updater';
 import { getConfigValue } from './config';
 import { askUser } from './ipc/dialog-utils';
-import { registerHandler, sendToAllWindows } from './ipc/typed-handler';
+import { registerIpcHandler } from './ipc/registry';
+import { notifyAllWindows } from './notify';
 import { prepareShutdown, startAgain } from './lifecycle';
 import * as step from './update-state';
 import { attempt } from './with-timeout';
@@ -30,7 +31,7 @@ function setState(next: UpdateState): void {
 }
 
 function announce(): void {
-  sendToAllWindows('update:state-changed', state);
+  notifyAllWindows('update:state-changed', state);
 }
 
 export function setAutoDownload(enabled: boolean): void {
@@ -90,17 +91,17 @@ async function installFailed(error: unknown): Promise<void> {
 /** These also work without the updater, so that Settings can show the version and why there are no updates. */
 export function registerUpdateHandlers(): void {
   state = { ...state, currentVersion: app.getVersion() };
-  registerHandler('update:get-state', () => state);
-  registerHandler('update:check', () => check('manual'));
-  registerHandler('update:install', install);
+  registerIpcHandler('update:get-state', () => state);
+  registerIpcHandler('update:check', () => check('manual'));
+  registerIpcHandler('update:install', install);
 
-  registerHandler('update:download', () => {
+  registerIpcHandler('update:download', () => {
     if (!updater || state.status !== 'available') return;
     setState(step.downloadProgress(state));
     updater.downloadUpdate().catch(() => {}); // The `error` event has it too.
   });
 
-  registerHandler('update:open-log', async () => {
+  registerIpcHandler('update:open-log', async () => {
     const file = logFile();
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const problem = await shell.openPath(fs.existsSync(file) ? file : path.dirname(file));

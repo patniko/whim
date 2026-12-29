@@ -12,7 +12,7 @@ import { showNotification } from '../notifications';
 import { completeScheduledRun, failScheduledRun, getSkill, getSpace, readDocument, writeDocument } from '../storage';
 import { announceDocument } from '../canvas-watcher';
 import { notifyAllWindows } from '../notify';
-import { resolveSpaceFolder, scheduleAutoCommit } from '../workspace';
+import { scheduleAutoCommit } from '../workspace';
 import { editDocument } from './canvas-editor-state';
 import { INTERRUPTED, reasonRunStopped, sentence, tryAgain } from './scheduled-run-recovery';
 
@@ -343,7 +343,7 @@ export async function persistScheduledCanvas(target: ResolvedCanvasTarget, trans
       const updated = await writeDocument({
         filePath: canvasPath(target), root: workspaceRoot, content, expected: current, spaceId, strict: true,
       });
-      if (updated.titleChanged) notifyAllWindows('space:title-updated', { spaceId, title: updated.title });
+      if (updated.titleChanged && updated.title) notifyAllWindows('space:title-updated', { spaceId, title: updated.title });
       announceDocument({ documentId: spaceId, workspace: workspaceRoot, filePath: canvasPath(target), folder: target.workingDir, spaceId }, content);
       scheduleAutoCommit(workspaceRoot);
       return;
@@ -444,10 +444,7 @@ export async function reportFailedRun(
 
 export async function addRunNotice(workspaceRoot: string, spaceId: string, result: FinishedResult): Promise<void> {
   try {
-    const space = await getSpace(spaceId);
-    if (!space?.folder) return;
-    const filePath = path.join(resolveSpaceFolder(workspaceRoot, space.folder), 'canvas.md');
-    await editDocument({ documentId: spaceId, filePath, workspace: workspaceRoot }, content => withNotice(content, result));
+    await editDocument(spaceId, content => withNotice(content, result));
     scheduleAutoCommit(workspaceRoot);
   } catch (error) {
     console.error('[schedule] Could not explain the failure in its space:', error);

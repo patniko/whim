@@ -138,7 +138,7 @@ describe('saving', () => {
     await call('canvas:read', space.id);
 
     const answered = { ...thread, comments: [...thread.comments, { body: 'Because.', updatedAt: '2026-01-02' }] };
-    expect(await editDocument({ documentId: space.id }, text => joinComments(splitCanvasDocument(text).body, [answered]))).toBe(true);
+    expect(await editDocument(space.id, text => joinComments(splitCanvasDocument(text).body, [answered]))).toBe(true);
     const { content } = await call('canvas:write', space.id, base.replace('Second', 'Second, typed'), base);
     expect(splitCanvasDocument(content)).toMatchObject({ body: '# Plan\n\nFirst\n\nSecond, typed', threads: [answered] });
     expect(await textOf(space.id)).toBe(content);
@@ -176,7 +176,7 @@ describe('saving', () => {
     let release!: () => void;
     // Both have found the file by now, and wait to use it.
     const busy = withDocumentFile(file, () => new Promise<void>(resolve => { release = resolve; }));
-    const reply = editDocument({ documentId: space.id }, text => `${text}Reply\n`);
+    const reply = editDocument(space.id, text => `${text}Reply\n`);
     const opened = call('canvas:read', space.id);
     await getSpaceSummary(space.id);
     await completeSpace(space, {});

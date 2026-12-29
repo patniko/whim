@@ -11,9 +11,7 @@
  * forgets to link has produced output nobody sees, and that failure is
  * invisible from the outside. Doing it host-side makes it unconditional.
  */
-import * as path from 'path';
 import { joinCanvasDocument, splitCanvasDocument } from '../../shared/canvas-document';
-import { resolvePagePath, resolveSpaceFolder } from '../workspace';
 import { editDocument } from '../services/canvas-editor-state';
 
 /** Heading of the section links are collected under. */
@@ -39,7 +37,7 @@ function escapeLinkText(text: string): string {
 /** Render one report as a list item. */
 export function buildArtifactLinkLine(link: ArtifactLink): string {
   const label = escapeLinkText(link.title) || 'Report';
-  const suffix = link.status ? ` — ${escapeLinkText(link.status)}` : '';
+  const suffix = link.status ? `: ${escapeLinkText(link.status)}` : '';
   return `- [${label}](${buildArtifactLinkUrl(link.spaceId, link.artifactId)})${suffix}`;
 }
 
@@ -82,35 +80,13 @@ export function upsertArtifactLink(document: string, link: ArtifactLink): string
   return lines.join('\n');
 }
 
-export interface LinkArtifactParams {
-  workspaceRoot: string;
-  /** Real space id — never a synthetic page id. */
-  spaceId: string;
-  folder: string;
-  link: ArtifactLink;
-  /**
-   * Page the comment was left on, when it was a child page rather than the
-   * space's main canvas. The link follows the user to where they were reading.
-   */
-  pageName?: string;
-}
-
 /**
- * Write a report's link into the document the run was launched from. The user
- * is very likely still typing in it, so this changes the document on disk and
- * lets every open copy take the change in.
+ * Write a report's link into the document its run was launched from, a canvas
+ * or a page. The user is very likely still typing in it, so this changes the
+ * document on disk and lets every open copy take the change in.
  */
-export async function linkArtifactIntoDocument(params: LinkArtifactParams): Promise<void> {
-  const { workspaceRoot, spaceId, folder, link, pageName } = params;
-  let documentId = spaceId;
-  let filePath = path.join(resolveSpaceFolder(workspaceRoot, folder), 'canvas.md');
-  if (pageName) {
-    const page = resolvePagePath(workspaceRoot, folder, pageName);
-    if ('error' in page) throw new Error(page.error);
-    documentId = `__page__${spaceId}/${encodeURIComponent(pageName)}`;
-    filePath = page.path;
-  }
-  await editDocument({ documentId, filePath, workspace: workspaceRoot }, content => {
+export async function linkArtifactIntoDocument(documentId: string, link: ArtifactLink): Promise<void> {
+  await editDocument(documentId, content => {
     // Only the text. The thread that asked for the report links to it as well.
     const document = splitCanvasDocument(content);
     const body = upsertArtifactLink(document.body, link);

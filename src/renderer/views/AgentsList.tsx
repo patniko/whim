@@ -37,7 +37,7 @@ export interface AgentsListActions {
 const NO_PROMPTS: AgentPrompt[] = [];
 const NO_STEPS: AgentStep[] = [];
 /** Summaries that only repeat the status. */
-const PLAIN_SUMMARIES = ['Completed', 'Failed', 'Starting...', ''];
+const PLAIN_SUMMARIES = ['Completed', 'Failed', 'Starting…', ''];
 const STATUS_WORDS: Record<AgentListAllItem['status'], string> = {
   running: 'Working', 'waiting-approval': 'Needs you', completed: 'Done', failed: 'Failed',
 };

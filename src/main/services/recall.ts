@@ -22,7 +22,7 @@ export async function searchForRecall(spaceId: string, description: string): Pro
     if (candidates.length === 0) return;
 
     const match = await findSimilarSpace(description, candidates);
-    if (match) notifyAllWindows('space:recall', spaceId, match);
+    if (match) notifyAllWindows('space:recall', { spaceId, match });
   } catch (err) {
     console.error('[recall] Search failed:', err);
   }

@@ -159,8 +159,8 @@ export function mountSettings(host: SettingsHost) {
   updateWorkspaceDisplay(host.currentWorkspacePath);
 
   const openFolder = (path: string) => attempt(async () => {
-    const problem = await api.openPath(path);
-    if (problem) showStatus(`${path} could not be opened: ${problem}`, true);
+    const { error } = await api.openPath(path);
+    if (error) showStatus(error, true);
   });
 
   async function loadWorkspaceSetting(): Promise<void> {

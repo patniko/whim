@@ -1483,7 +1483,7 @@ function openReport(spaceId: string, artifactId: string): void {
 
 // Listen for recurrence evaluation results
 let clearRecurrence: () => void = () => {};
-whimAPI.onRecurrenceResult((spaceId, result) => {
+whimAPI.onRecurrenceResult(({ spaceId, result }) => {
   if (!result.should_recur) return;
   clearRecurrence = status.show(`Repeats. Next due ${result.next_due || result.next_due_utc || 'soon'}.`, {
     lasting: true,
@@ -1498,7 +1498,7 @@ whimAPI.onRecurrenceResult((spaceId, result) => {
 whimAPI.onRecurrenceApplied(() => clearRecurrence());
 
 // Listen for recall hints
-whimAPI.onRecallHint((spaceId, match) => {
+whimAPI.onRecallHint(({ spaceId, match }) => {
   spaceStore.setRecallHint(spaceId, match);
   setTimeout(() => spaceStore.setRecallHint(spaceId, null), 5000);
 });
@@ -2054,8 +2054,8 @@ async function saveOrThrow(save = saveCanvasEditor): Promise<void> {
 }
 
 onCanvasAction('canvas-open-folder', ['space', 'page', 'skill'], target =>
-  attempt("whim couldn't open that folder.", () => target.kind === 'skill'
-    ? whimAPI.openSkillFolder(target.id) : whimAPI.openSpaceFolder(owningSpaceId(target)!)));
+  attempt("whim couldn't open that folder.", async () => unlessFailed(await (target.kind === 'skill'
+    ? whimAPI.openSkillFolder(target.id) : whimAPI.openSpaceFolder(owningSpaceId(target)!)), "whim couldn't open that folder.")));
 
 for (const id of ['canvas-launch', 'canvas-skill-launch']) {
   onCanvasAction(id, ['space', 'skill'], target => {
@@ -3188,6 +3188,7 @@ whimAPI.onAgentElicitationRequested((data) => {
     message: data.message,
     requestedSchema: data.requestedSchema,
     mode: data.mode,
+    url: data.url,
     elicitationSource: data.elicitationSource,
   }, data.threadId);
 });
@@ -3955,7 +3956,8 @@ function startMainWindow(): void {
         onSchedule: openSchedulePicker,
         onOpenResult: (spaceId) => openSpace(spaceId, true),
         onCreateSpace: (skillId) => attempt("whim couldn't make that space. Try again.", () => runSkill({ skillId, run: false, source: 'skill-card' })),
-        onOpenFolder: (skillId) => attempt("whim couldn't open that folder.", () => whimAPI.openSkillFolder(skillId)),
+        onOpenFolder: (skillId) => attempt("whim couldn't open that folder.", async () =>
+          unlessFailed(await whimAPI.openSkillFolder(skillId), "whim couldn't open that folder.")),
         onDelete: deleteSkill,
       },
       activity: { onOpen: openSpace, onRestore: restoreToSpaces },

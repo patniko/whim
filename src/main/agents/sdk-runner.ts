@@ -163,14 +163,13 @@ function notifyChat(record: AgentRecord, event: ChatEvent): void {
   notifier.notifyRenderer(`chat:event:${record.agentId}`, event);
 }
 
-function announceStatus(record: AgentRecord, extra: { trackingError?: boolean } = {}): void {
+function announceStatus(record: AgentRecord): void {
   notifier.notifyRenderer('agent:status-changed', {
     agentId: record.agentId,
     status: record.status,
     summary: record.summary,
     spaceId: record.spaceId,
     threadId: record.commentContext?.threadId,
-    ...extra,
   });
 }
 
@@ -444,7 +443,7 @@ async function stopCancelledLaunch(record: AgentRecord, session: CopilotSession)
     setupAgentEventListeners(session, record);
   }
   await persistence.updateStatus(record);
-  announceStatus(record, stopped ? {} : { trackingError: true });
+  announceStatus(record);
 }
 
 async function failLaunch(record: AgentRecord, error: unknown): Promise<void> {
@@ -455,7 +454,7 @@ async function failLaunch(record: AgentRecord, error: unknown): Promise<void> {
     record.summary = 'The first message could not be sent, and this cloud agent could not be stopped. It may still be running: stop it again before you delete it.';
     broker.clearPendingInteractions(record);
     await persistence.updateStatus(record);
-    announceStatus(record, { trackingError: true });
+    announceStatus(record);
     notifyChat(record, { type: 'session.error', message: record.summary });
     return;
   }
@@ -512,7 +511,7 @@ export async function launchQuickAgent(
   const record = newAgentRecord(persona, {
     spaceId: WORKSPACE,
     selectedText: prompt,
-    summary: persona ? `Starting as @${persona.handle}...` : 'Starting...',
+    summary: persona ? `Starting as @${persona.handle}…` : 'Starting…',
   }, options);
   const result = await startAgent(
     { record, workingDir, persona, tools: getCustomTools(record, broker, workspaceTools) },
@@ -522,17 +521,17 @@ export async function launchQuickAgent(
   return result;
 }
 
-const SUPERVISOR_PROMPT = 'You are the remote management assistant for this workspace. Help the user manage their spaces and workers. Start by listing the current spaces and any active workers.';
-
 /** Launch the agent the user steers from GitHub to look after the others. */
 export function launchRemoteSupervisor(workspaceRoot: string): Promise<LaunchResult> {
   const record = newAgentRecord(undefined, {
-    spaceId: WORKSPACE, selectedText: SUPERVISOR_PROMPT, summary: 'Starting...', appRemoteSupervisor: true,
+    spaceId: WORKSPACE, selectedText: 'Remote control', summary: 'Starting…', appRemoteSupervisor: true,
   });
-  return startAgent(
-    { record, workingDir: workspaceRoot, tools: getCustomTools(record, broker, workspaceTools) },
-    { prompt: SUPERVISOR_PROMPT },
-  );
+  return startAgent({
+    record,
+    workingDir: workspaceRoot,
+    context: 'You are the remote management assistant for this workspace. Help the user, who writes to you from GitHub, manage their spaces and workers.',
+    tools: getCustomTools(record, broker, workspaceTools),
+  }, { prompt: 'Show me my spaces and the workers that are active.' });
 }
 
 /** Launch an agent on a whole canvas, using the space folder as its working directory. */
@@ -579,8 +578,8 @@ export async function launchDocumentAgent(
     const record = newAgentRecord(persona, {
       spaceId,
       selectedText: truncate(scheduledResult ? `Scheduled skill: ${deriveMarkdownTitle(canvas.content)}` : canvas.content, 500),
-      summary: scheduledResult ? 'Preparing the scheduled result...'
-        : persona ? `Executing document as @${persona.handle}...` : 'Executing document...',
+      summary: scheduledResult ? 'Preparing the scheduled result…'
+        : persona ? `Working on this canvas as @${persona.handle}…` : 'Working on this canvas…',
       canvasSnapshot: { path: canvasPath, hashBefore: canvas.hash },
       ...(scheduledResult ? { scheduledResult, scheduledResultEditor: editor } : {}),
       ...(scheduledRun
@@ -719,7 +718,7 @@ async function sendChatTurn(
     if (restarted) {
       notifyChat(record, {
         type: 'session.restarted',
-        message: 'Previous session expired — started a fresh session with context from the original conversation.',
+        message: 'This worker\'s session had expired. A new one carries on from the saved conversation.',
       });
     }
     const messageId = await session.send({ prompt, ...(attachments.length ? { attachments } : {}) });
@@ -1160,7 +1159,7 @@ function setupAgentEventListeners(session: CopilotSession, record: AgentRecord):
     const { toolCallId, toolName, arguments: args } = event.data;
     const canvas = record.canvasSnapshot;
     if (canvas && !READING_TOOLS.has(toolName) && JSON.stringify(args ?? '').includes(path.basename(canvas.path))) canvas.touched = true;
-    record.summary = `Using ${toolName}...`;
+    record.summary = `Using ${toolName}…`;
     announceStatus(record);
     notifyChat(record, {
       type: 'tool.start', toolCallId, toolName, args: (args ?? {}) as Record<string, unknown>,

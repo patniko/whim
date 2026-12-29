@@ -16,7 +16,7 @@ import { readSetting } from '../services/settings';
 import { isFontChoice } from '../../shared/fonts';
 import { DEFAULT_HOTKEYS } from '../../shared/hotkeys';
 import type { HotkeyConfig, SandboxPolicy } from '../../shared/ipc-contract';
-import { sendToAllWindows } from './typed-handler';
+import { notifyAllWindows } from '../notify';
 import { listInstalledFonts } from '../services/fonts';
 
 const HANDLE_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -91,7 +91,7 @@ export function registerSettingsHandlers(): void {
           return { error: 'That font is not installed any more. Choose another one.' };
         }
         storeConfig({ font: value });
-        sendToAllWindows('settings:font-changed', { font: value });
+        notifyAllWindows('settings:font-changed', { font: value });
         break;
       case 'model':
         storeConfig({ model: value || null });
@@ -160,7 +160,7 @@ export function registerSettingsHandlers(): void {
 
   registerIpcHandler('auth:sign-in', (_event, method: unknown) =>
     signInToGitHub(method === 'device-code' ? 'device-code' : 'web', (progress) => {
-      sendToAllWindows('auth:sign-in-progress', progress);
+      notifyAllWindows('auth:sign-in-progress', progress);
     }));
 
   registerIpcHandler('auth:cancel-sign-in', async () => {
@@ -343,7 +343,7 @@ export function registerSettingsHandlers(): void {
     }
 
     storeConfig({ personas: validated });
-    return { ok: true };
+    return { ok: true as const };
   });
 
   // ── MCP Servers ──────────────────────────────────────────
@@ -359,7 +359,7 @@ export function registerSettingsHandlers(): void {
     const result = validateMcpServers(servers);
     if ('error' in result) return result;
     storeConfig({ mcpServers: result });
-    return { ok: true };
+    return { ok: true as const };
   });
 
   // ── CLI Tool Definitions ─────────────────────────────────
@@ -371,7 +371,7 @@ export function registerSettingsHandlers(): void {
     const result = validateCliTools(tools);
     if ('error' in result) return result;
     storeConfig({ cliTools: result });
-    return { ok: true };
+    return { ok: true as const };
   });
 
   // ── Sandbox default policy ───────────────────────────────
@@ -383,7 +383,7 @@ export function registerSettingsHandlers(): void {
     const validated = validateSandboxPolicy(policy);
     if ('error' in validated) return validated;
     storeConfig({ sandboxDefaultPolicy: validated });
-    return { ok: true, policy: validated };
+    return { ok: true as const, policy: validated };
   });
 
   // Writes the rules in the form the runtime receives them to a preview file

@@ -16,7 +16,7 @@ import { emitArtifactPublished } from './canvas-events';
 import { resolveCanvasPolicy, type CanvasArtifactPolicy } from './canvas-policy';
 import { buildCanvasSessionConfig, type CanvasSessionConfig, type CanvasSessionHooks } from './canvas-session';
 import type { CanvasArtifact } from './artifact-store';
-import { sendToAllWindows } from '../ipc/typed-handler';
+import { notifyAllWindows } from '../notify';
 import type { CanvasRunContext } from './sdk-canvas-provider';
 
 const WORKSPACE_SPACE_ID = '__workspace__';
@@ -92,7 +92,7 @@ function defaultHooks(run: CanvasRunContext, agentId: string | undefined, extra?
     const event = { spaceId: run.spaceId, artifactId: artifact.artifactId, title: artifact.title };
     emitArtifactPublished(event);
     try {
-      sendToAllWindows('canvas-artifact:published', event);
+      notifyAllWindows('canvas-artifact:published', event);
     } catch { /* the renderer may not exist yet; the list reloads on next read */ }
   };
 

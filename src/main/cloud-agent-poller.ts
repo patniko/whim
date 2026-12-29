@@ -1,6 +1,5 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { BrowserWindow } from 'electron';
 import { v4 as uuid } from 'uuid';
 import { splitComments } from '../shared/canvas-document';
 import {
@@ -19,7 +18,7 @@ import {
   updateAgentSessionCcaResult,
   updateAgentSessionStatus,
 } from './storage';
-import { mirrorRendererEvent } from './web/event-hub';
+import { notifyAllWindows } from './notify';
 import { observeProducer } from './producer-tasks';
 import type { CloudJobPollResult } from '../shared/ipc-contract';
 
@@ -52,13 +51,6 @@ export interface LaunchTrackedCloudAgentOptions {
 
 const activePollers = new Map<string, PollState>();
 let restoreRetryTimer: ReturnType<typeof setTimeout> | null = null;
-
-function notifyAllWindows(channel: string, ...args: any[]): void {
-  mirrorRendererEvent(channel, ...args);
-  for (const win of BrowserWindow.getAllWindows()) {
-    win.webContents.send(channel, ...args);
-  }
-}
 
 function parseRepository(repository: string | null | undefined): { owner: string; repo: string } | null {
   if (!repository) return null;
@@ -105,7 +97,6 @@ function reportTrackingError(state: PollState): void {
     agentId: state.agentId,
     status: 'running',
     summary: `Could not check this job on GitHub. Trying again in ${retrySeconds} seconds.`,
-    trackingError: true,
   });
 }
 
@@ -161,7 +152,7 @@ async function pollCloudJob(state: PollState): Promise<void> {
 
     if (isTerminalStatus(result.status)) {
       stopCloudJobPoller(state.agentId);
-      notifyAllWindows('agent:completed', { agentId: state.agentId, status: mapped.status });
+      notifyAllWindows('agent:completed', { agentId: state.agentId, summary: mapped.summary });
       await answerComment(state.agentId, mapped.summary).catch(error => {
         console.error(`[cloud-poller] The outcome of ${state.jobId} could not be added to its comment thread:`, error);
       });
@@ -296,9 +287,8 @@ export async function launchTrackedCloudAgent(
     agentId,
     status: 'running',
     summary,
-    fallback,
-    spaceId: options.spaceId,
-    threadId: options.threadId ?? null,
+    spaceId: options.spaceId ?? undefined,
+    threadId: options.threadId,
   });
   return { agentId, sessionId: result.sessionId, jobId: result.jobId, fallback };
 }
@@ -334,7 +324,6 @@ export async function restoreActiveCloudPollers(): Promise<void> {
         agentId: session.id,
         status: session.status,
         summary,
-        trackingError: true,
       });
       continue;
     }
@@ -343,7 +332,6 @@ export async function restoreActiveCloudPollers(): Promise<void> {
         agentId: session.id,
         status: session.status,
         summary: 'Sign in to GitHub in Settings → Environment to keep following this job.',
-        trackingError: true,
       });
       continue;
     }

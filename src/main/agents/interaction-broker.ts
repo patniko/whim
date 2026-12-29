@@ -9,7 +9,7 @@ import {
   type PermissionRequestResult,
   type SessionEvent,
 } from '@microsoft/copilot-sdk';
-import type { SandboxBlock, SandboxDecision } from '../../shared/chat-types';
+import type { ChatEvent, SandboxBlock, SandboxDecision } from '../../shared/chat-types';
 import type { AgentPendingInteractions } from '../../shared/ipc-contract';
 import type { PendingCanvasInteraction } from '../../shared/types';
 import { permissionDetail, permissionPath, wasApproved } from '../permission-detail';
@@ -408,9 +408,9 @@ export class InteractionBroker {
     });
   }
 
-  private announce(record: AgentRecord, [channel, type]: readonly [string, string], payload: object): void {
-    this.notifier.notifyRenderer(channel, payload);
-    this.notifier.notifyRenderer(`chat:event:${record.agentId}`, { ...payload, type });
+  private announce(record: AgentRecord, [channel, type]: typeof EVENTS[PromptList]['asked' | 'answered'], payload: object): void {
+    this.notifier.notifyRenderer(channel, payload as never);
+    this.notifier.notifyRenderer(`chat:event:${record.agentId}`, { ...payload, type } as ChatEvent);
   }
 
   private showNotification(list: PromptList, announcement: Announcement<PromptList>): void {

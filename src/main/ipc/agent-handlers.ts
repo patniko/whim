@@ -140,7 +140,7 @@ export function registerAgentHandlers(): void {
   registerIpcHandler('agent:delete-session', async (_event, agentId: string) => {
     const { deleteAgent } = await import('../agent-service');
     await deleteAgent(agentId);
-    return { ok: true };
+    return { ok: true as const };
   });
 
   registerIpcHandler('agent:set-yolo', async (_event, agentId: string, enabled: boolean) => {

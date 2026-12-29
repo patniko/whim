@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { createVoiceCapture, type VoiceCapture, type VoiceState } from './voice-capture';
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -22,7 +22,7 @@ class FakeRecorder {
 
 let microphone: { stop: ReturnType<typeof vi.fn> };
 let getUserMedia: ReturnType<typeof vi.fn>;
-let transcribe: ReturnType<typeof vi.fn>;
+let transcribe: Mock<(samples: number[]) => Promise<string>>;
 let states: VoiceState[];
 let heard: string[];
 let nothing: string[];

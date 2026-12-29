@@ -58,7 +58,7 @@ describe('commands', () => {
     await client.checkSession();
     workspace = 'two';
     fetchMock.mockImplementation(async () => answer(null, { status: 409, error: { code: 'workspace_changed', message: 'Reload.' } }));
-    await expect(client.invoke('space:list')).rejects.toMatchObject({ code: 'workspace_changed' });
+    await expect(client.invoke('space:list-page')).rejects.toMatchObject({ code: 'workspace_changed' });
     expect(lastBody().workspace).toBe('one');
   });
 
@@ -66,20 +66,20 @@ describe('commands', () => {
     const client = new WebRemoteClient();
     const busy = (seconds: string) => answer(null, { status: 429, headers: { 'Retry-After': seconds }, error: { code: 'rate_limited', message: 'Wait a moment.' } });
     fetchMock.mockResolvedValueOnce(busy('2')).mockResolvedValueOnce(answer(['space']));
-    const result = client.invoke('space:list');
+    const result = client.invoke('space:list-page');
     await vi.advanceTimersByTimeAsync(1_900);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(100);
     await expect(result).resolves.toEqual(['space']);
 
     fetchMock.mockReset().mockResolvedValue(busy('60'));
-    await expect(client.invoke('space:list')).rejects.toThrow('Wait a moment.');
+    await expect(client.invoke('space:list-page')).rejects.toThrow('Wait a moment.');
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('say why when whim can not be reached', async () => {
     fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
-    await expect(new WebRemoteClient().invoke('space:list')).rejects.toMatchObject({
+    await expect(new WebRemoteClient().invoke('space:list-page')).rejects.toMatchObject({
       code: 'offline', message: expect.stringContaining("can't be reached"),
     });
   });

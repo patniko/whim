@@ -171,7 +171,7 @@ describe('several editors of one file', () => {
         setTimeout(() => window.document.receive(text), window.lastEvent - Date.now());
       });
       const open = (name: string) => {
-        const window = { name, edits: '', lastEvent: 0, ...openDocument(file, (content, base) => {
+        const window: { name: string; edits: string; lastEvent: number } & ReturnType<typeof openDocument> = { name, edits: '', lastEvent: 0, ...openDocument(file, (content, base) => {
           const job = turn.then(async (): Promise<CanvasSaveResult> => {
             await later(random(60), null);
             if (random(12) === 0) return { success: false, error: 'write_failed' };

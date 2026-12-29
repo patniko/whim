@@ -266,7 +266,7 @@ export async function setAIModel(model: string): Promise<void> {
   console.log(`[copilot-sdk] Model changed to: ${model}`);
 }
 
-export async function listAvailableModels(): Promise<{ id: string; name?: string }[]> {
+export async function listAvailableModels(): Promise<{ id: string; name: string }[]> {
   const { models } = await listModelsDetailed();
   return models;
 }
@@ -280,7 +280,7 @@ export async function listAvailableModels(): Promise<{ id: string; name?: string
  * Also self-heals the common startup race: a call that lands before (or during)
  * the first `initCopilot()` waits for it rather than seeing a null client.
  */
-export async function listModelsDetailed(): Promise<{ models: { id: string; name?: string }[]; error: string | null }> {
+export async function listModelsDetailed(): Promise<{ models: { id: string; name: string }[]; error: string | null }> {
   if (initInFlight) {
     try { await initInFlight; } catch { /* error surfaced via lastInitError */ }
   }

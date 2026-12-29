@@ -123,6 +123,7 @@ class Runtime {
       await this.resume();
       return this.open(id, config, true);
     },
+    deleteSession: vi.fn(async (_id: string): Promise<void> => {}),
     rpc: {
       sandbox: { getHostSupport: async () => ({ capabilities: [], ...this.sandbox }) },
       sessions: { connect: this.connect },
@@ -659,6 +660,7 @@ describe('stopping and removing', () => {
     expect(runtime.last.calls('session.detach')).toHaveLength(1);
     expect(runtime.last.calls('session.abort')).toEqual([]);
     expect(removeRuntimeHistory).toHaveBeenCalledWith(agentId);
+    expect(runtime.client.deleteSession).toHaveBeenCalledWith(runtime.last.session.sessionId);
     expect(row(agentId)).toBeNull();
     runtime.last.emit('assistant.message', { messageId: 'late', content: 'late' });
     await flush();
@@ -916,7 +918,7 @@ describe('an agent called from a comment', () => {
     ok(await sendChatMessage(agentId, 'Never mind'));
     opened.emit('session.idle');
     await flush();
-    expect(replies(read()).at(-1)).toBe('@dev: Done.');
+    expect(replies(read())?.at(-1)).toBe('@dev: Done.');
     expect(row(agentId)?.summary).toBe('Completed');
   });
 
@@ -1019,8 +1021,8 @@ describe('a report made from a comment', () => {
     // One link for each report, however often it was made anew.
     for (const artifact of [first, second]) expect(body.split(link(artifact))).toHaveLength(2);
     expect(threads.map(({ comments }) => comments.slice(1).map(comment => comment.body))).toEqual([
-      [`@analyst: [Churn drivers](${link(first)}) — 3 drivers`, `@analyst: [Churn drivers](${link(first)}) — 3 drivers`],
-      [`@analyst: [Churn drivers](${link(second)}) — 3 drivers`],
+      [`@analyst: [Churn drivers](${link(first)}): 3 drivers`, `@analyst: [Churn drivers](${link(first)}): 3 drivers`],
+      [`@analyst: [Churn drivers](${link(second)}): 3 drivers`],
     ]);
 
     ok(await launchCommentAgent(id, 'fix this', 'churn', {}, dev, 'one', workspace, folder));

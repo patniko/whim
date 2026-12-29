@@ -13,9 +13,10 @@
  * asserts is never true of a channel classified `allow`.
  */
 
-import { ipcMain, type IpcMainInvokeEvent } from 'electron';
+import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
 import { withWorkspaceContext } from '../storage';
 import { runWorkspaceCommand } from '../producer-tasks';
+import type { IpcCommandArgs, IpcCommandChannel, IpcCommandResult, IpcMessageChannel, IpcMessages } from '../../shared/ipc-contract';
 
 type AnyHandler = (event: IpcMainInvokeEvent, ...args: any[]) => unknown;
 
@@ -26,11 +27,21 @@ const handlers = new Map<string, AnyHandler>();
  *
  * Drop-in replacement for `ipcMain.handle`.
  */
-export function registerIpcHandler(channel: string, handler: AnyHandler): void {
+export function registerIpcHandler<C extends IpcCommandChannel>(
+  channel: C,
+  handler: (event: IpcMainInvokeEvent, ...args: IpcCommandArgs<C>) => IpcCommandResult<C> | Promise<IpcCommandResult<C>>,
+): void {
   const scoped: AnyHandler = async (event, ...args) => withWorkspaceContext(
-    () => runWorkspaceCommand(channel, () => handler(event, ...args)));
+    () => runWorkspaceCommand(channel, () => (handler as AnyHandler)(event, ...args)));
   handlers.set(channel, scoped);
   ipcMain.handle(channel, scoped);
+}
+
+/** Listen for a message from a window that expects no answer. Browsers can't send these. */
+export function registerMessage<C extends IpcMessageChannel>(
+  channel: C, listener: (event: IpcMainEvent, ...args: IpcMessages[C]['args']) => void,
+): void {
+  ipcMain.on(channel, listener as (event: IpcMainEvent, ...args: unknown[]) => void);
 }
 
 /**

@@ -606,6 +606,7 @@ export function CommentPopover({
                     message={interaction.message}
                     requestedSchema={interaction.requestedSchema}
                     mode={interaction.mode}
+                    url={interaction.url}
                     elicitationSource={interaction.elicitationSource}
                     responded={!!interaction.responded}
                     action={interaction.action}

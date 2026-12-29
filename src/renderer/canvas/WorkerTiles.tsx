@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Lock, Settings } from 'lucide-react';
+import { Check, Lock, Settings, X } from 'lucide-react';
 import type { AgentListItem, AgentPendingInteractions } from '../../shared/ipc-contract';
 import type { WhimAPI } from '../../shared/whim-api';
 import { describePermission } from '../chat/tiles/ApprovalTile';
@@ -23,11 +23,11 @@ interface Step {
   status: 'running' | 'done' | 'failed';
 }
 
-const STATUS: Record<AgentListItem['status'], { mark: string; text: string }> = {
-  running: { mark: '', text: 'working' },
-  'waiting-approval': { mark: '', text: 'waiting for you' },
-  completed: { mark: '✓', text: 'finished' },
-  failed: { mark: '✗', text: 'stopped' },
+const STATUS: Record<AgentListItem['status'], { mark?: React.ReactElement; text: string }> = {
+  running: { text: 'working' },
+  'waiting-approval': { text: 'waiting for you' },
+  completed: { mark: <Check size={13} strokeWidth={3} />, text: 'finished' },
+  failed: { mark: <X size={13} strokeWidth={3} />, text: 'failed' },
 };
 const NO_PROMPTS: AgentPendingInteractions = { approvals: [], userInputs: [], elicitations: [], sandboxBlocks: [] };
 
@@ -183,7 +183,7 @@ export function WorkerTiles({ spaceId, selectedAgentId, onSelectAgent }: WorkerT
               </div>
               <button type="button" className="worker-tile-delete" title="Delete worker" aria-label={`Delete worker: ${name}`}
                 onClick={() => void remove(agent.agentId)}>
-                ×
+                <X size={13} aria-hidden />
               </button>
             </div>
             {/* Beside the worker rather than inside it, so a few blocked commands don't make its tile huge. */}

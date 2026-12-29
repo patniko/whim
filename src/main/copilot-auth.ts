@@ -1,7 +1,7 @@
 import { BrowserWindow, dialog, shell } from 'electron';
 import type { CopilotSession, GetAuthStatusResponse } from '@microsoft/copilot-sdk';
 import { getCopilotClient, getCopilotInitError, initCopilot, resetAfterAuthChange } from './ai';
-import { sendToAllWindows } from './ipc/typed-handler';
+import { notifyAllWindows } from './notify';
 import type {
   CopilotAuthSource,
   CopilotAuthState,
@@ -78,7 +78,7 @@ async function withAccountsSession<T>(run: (session: CopilotSession) => Promise<
 async function announceAuthChange(): Promise<CopilotAuthState> {
   await resetAfterAuthChange();
   const state = await getCopilotAuthState();
-  sendToAllWindows('auth:changed', state);
+  notifyAllWindows('auth:changed', state);
   return state;
 }
 

@@ -112,7 +112,7 @@ async function writeText(document: DocumentFile, content: string, expected: stri
   const { filePath, workspace: root, spaceId } = document;
   const { titleChanged, title } = await writeDocument({ filePath, root, content, expected, spaceId });
   announceDocument(document, content);
-  if (titleChanged) notifyAllWindows('space:title-updated', { spaceId, title });
+  if (titleChanged && spaceId && title) notifyAllWindows('space:title-updated', { spaceId, title });
 }
 
 /** Long texts merge in a worker. Line endings that a checkout converted are not an edit. */
@@ -167,10 +167,7 @@ export async function saveDocument(documentId: string, content: string, base?: s
  * not a window has the document. The id is enough to find the file, even when
  * the space was completed while the agent worked. Returns whether it changed.
  */
-export async function editDocument(
-  { documentId }: { documentId: string; filePath?: string; workspace?: string },
-  edit: (content: string) => string,
-): Promise<boolean> {
+export async function editDocument(documentId: string, edit: (content: string) => string): Promise<boolean> {
   return withDocument(documentId, async document => {
     const current = await readExisting(document);
     const content = edit(current);

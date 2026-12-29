@@ -12,43 +12,10 @@ import type { IpcCommandChannel } from './ipc-contract';
  *                     a security decision; they simply have no remote meaning
  *                     and should degrade gracefully rather than throw.
  *
- * The previous allowlist was a bare array of 33 strings. Adding a command to
- * the app did not require thinking about the web at all, so the remote surface
- * drifted silently — and the reason any given command was *absent* was never
- * written down. This map is exhaustive by construction: `WEB_ACCESS` is typed
- * as `Record<IpcCommandChannel, WebAccess>`, so a new command will not compile
- * until someone classifies it.
+ * Every command in the contract is classified here, so a new one does not
+ * compile until someone has decided about it.
  */
 export type WebAccess = 'allow' | 'deny' | 'desktop-only';
-
-/**
- * Commands that are registered but absent from `ipc-contract.ts`.
- *
- * "Exhaustive by construction" was only true of channels the contract knows
- * about, and several handlers had been added without one. `webAccessFor` returns
- * `null` for anything it has never heard of, which the gateway treats as
- * denied — so these were refused with no decision ever having been made, and
- * the browser reported them as forbidden rather than as an oversight. Serving
- * the real renderer made that visible: it called one on boot and got an
- * unhandled rejection.
- *
- * These are classified here rather than quietly allowed, and
- * `registry.test.ts` fails if a registered channel appears in neither map, so
- * the next one cannot slip through the same gap. Moving them into the
- * contract is the better end state; classifying them is the part that has to
- * be true today.
- */
-const UNTYPED_CHANNEL_ACCESS: Record<string, WebAccess> = {
-  // Reads: describing state a remote user is already allowed to see.
-  'agent:get-working-dir': 'allow',
-  'canvas:get-agent-state': 'allow',
-
-  // Lowers the sandbox around an agent with shell access on the host.
-  'agent:disable-sandbox': 'deny',
-
-  // Native surfaces with no browser meaning.
-  'canvas:open-folder': 'desktop-only',
-};
 
 export const WEB_ACCESS: Record<IpcCommandChannel, WebAccess> = {
   'storage:status': 'allow',
@@ -152,6 +119,8 @@ export const WEB_ACCESS: Record<IpcCommandChannel, WebAccess> = {
   'canvas:preview-version': 'allow',
   'canvas:create-page': 'allow',
   'canvas:list-pages': 'allow',
+  'canvas:get-agent-state': 'allow',
+  'canvas:open-folder': 'desktop-only',
   'canvas:open-link': 'desktop-only',
   // Deciding what a link means is a question about the workspace, not an
   // action on the host — the browser applies the answer itself.
@@ -186,6 +155,9 @@ export const WEB_ACCESS: Record<IpcCommandChannel, WebAccess> = {
   'agent:quick-launch': 'allow',
   'agent:launch-document': 'allow',
   'agent:delete-session': 'allow',
+  'agent:get-working-dir': 'allow',
+  // Lowers the sandbox around an agent with shell access on this computer.
+  'agent:disable-sandbox': 'deny',
   'agent:cloud-status': 'allow',
   'agent:set-yolo': 'allow',
   'agent:enable-remote': 'allow',
@@ -223,8 +195,6 @@ export const WEB_ACCESS: Record<IpcCommandChannel, WebAccess> = {
   'update:download': 'desktop-only',
   'update:get-state': 'desktop-only',
   'update:open-log': 'desktop-only',
-
-  ...UNTYPED_CHANNEL_ACCESS,
 };
 
 export function webAccessFor(channel: string): WebAccess | null {

@@ -22,7 +22,7 @@ import type {
 } from './ipc-contract';
 import type { ChatEvent } from './chat-types';
 import type { ScheduleOptions } from './skill-schedule';
-import type { AgentAnchor, RecurrenceResult, RecallMatch, SkillScheduleFrequency, CanvasTarget, UpdateState, CanvasAgentStateSnapshot, ExportFormat, ExportDestination } from './types';
+import type { AgentAnchor, SkillScheduleFrequency, CanvasTarget, UpdateState, ExportFormat, ExportDestination } from './types';
 
 
 /**
@@ -119,7 +119,7 @@ export interface WhimAPI {
   // ── Workspace / Shell ────────────────────────────────────
   selectWorkspace(): Promise<IpcCommandResult<'workspace:select'>>;
   clearWorkspace(): Promise<IpcCommandResult<'workspace:clear'>>;
-  openPath(folderPath: string): Promise<IpcCommandResult<'shell:openPath'>>;
+  openPath(folder: string): Promise<IpcCommandResult<'shell:openPath'>>;
   openExternal(url: string): Promise<IpcCommandResult<'shell:openExternal'>>;
 
   // ── Workspace profiles ───────────────────────────────────
@@ -148,9 +148,9 @@ export interface WhimAPI {
   canvasPreviewVersion(spaceId: string, sha: string): Promise<IpcCommandResult<'canvas:preview-version'>>;
   pasteFile(spaceId: string, filename: string, dataArray: number[]): Promise<IpcCommandResult<'canvas:paste-file'>>;
   readFile(spaceId: string, relativePath: string): Promise<{ data?: number[]; mimeType?: string; error?: string }>;
-  openSpaceFolder(spaceId: string): Promise<void>;
+  openSpaceFolder(spaceId: string): Promise<IpcCommandResult<'canvas:open-folder'>>;
   /** Live state of comment-thread agents in a space, for rehydrating a (re)mounted canvas. */
-  getCanvasAgentState(spaceId: string): Promise<CanvasAgentStateSnapshot[]>;
+  getCanvasAgentState(spaceId: string): Promise<IpcCommandResult<'canvas:get-agent-state'>>;
 
   // ── Canvas export / sharing ──────────────────────────────
   shareCanvas(spaceId: string, format: ExportFormat): Promise<IpcCommandResult<'canvas:share'>>;
@@ -173,7 +173,7 @@ export interface WhimAPI {
   respondToUserInput(agentId: string, requestId: string, answer: string, wasFreeform: boolean): Promise<IpcCommandResult<'agent:respond-user-input'>>;
   respondToElicitation(agentId: string, requestId: string, action: 'accept' | 'decline' | 'cancel', content?: Record<string, unknown>): Promise<IpcCommandResult<'agent:respond-elicitation'>>;
   resolveSandboxBlock(...args: IpcCommandArgs<'agent:resolve-sandbox'>): Promise<IpcCommandResult<'agent:resolve-sandbox'>>;
-  disableSandbox(agentId: string): Promise<{ ok?: boolean; error?: string }>;
+  disableSandbox(agentId: string): Promise<IpcCommandResult<'agent:disable-sandbox'>>;
   abortAgent(agentId: string): Promise<IpcCommandResult<'agent:abort'>>;
   openAgentCli(agentId: string): Promise<IpcCommandResult<'agent:open-cli'>>;
   quickLaunchAgent(...args: IpcCommandArgs<'agent:quick-launch'>): Promise<IpcCommandResult<'agent:quick-launch'>>;
@@ -184,7 +184,7 @@ export interface WhimAPI {
   getAgentHistoryPage(agentId: string, request?: import('./paging').PageRequest): Promise<IpcCommandResult<'agent:history-page'>>;
   deleteAgentSession(agentId: string): Promise<IpcCommandResult<'agent:delete-session'>>;
   getCloudJobStatus(agentId: string): Promise<IpcCommandResult<'agent:cloud-status'>>;
-  getAgentWorkingDir(agentId: string): Promise<string | null>;
+  getAgentWorkingDir(agentId: string): Promise<IpcCommandResult<'agent:get-working-dir'>>;
   setAgentYolo(agentId: string, enabled: boolean): Promise<IpcCommandResult<'agent:set-yolo'>>;
   enableRemote(agentId: string): Promise<IpcCommandResult<'agent:enable-remote'>>;
   disableRemote(agentId: string): Promise<IpcCommandResult<'agent:disable-remote'>>;
@@ -275,10 +275,10 @@ export interface WhimAPI {
   onCanvasArtifactPublished(callback: (data: IpcEventPayload<'canvas-artifact:published'>) => void): () => void;
 
   // ── Space events ────────────────────────────────────────
-  onSpaceProcessed(callback: (id: string) => void): () => void;
-  onRecurrenceResult(callback: (spaceId: string, result: RecurrenceResult) => void): () => void;
-  onRecurrenceApplied(callback: (spaceId: string) => void): () => void;
-  onRecallHint(callback: (spaceId: string, match: RecallMatch) => void): () => void;
+  onSpaceProcessed(callback: (data: IpcEventPayload<'space:processed'>) => void): () => void;
+  onRecurrenceResult(callback: (data: IpcEventPayload<'space:recurrence'>) => void): () => void;
+  onRecurrenceApplied(callback: (data: IpcEventPayload<'space:recurrence-applied'>) => void): () => void;
+  onRecallHint(callback: (data: IpcEventPayload<'space:recall'>) => void): () => void;
 
   // ── Skills ──────────────────────────────────────────────
   listSkills(): Promise<IpcCommandResult<'skill:list'>>;

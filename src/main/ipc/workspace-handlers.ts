@@ -7,6 +7,7 @@ import {
 } from '../config';
 import { refreshGitSync } from '../git-sync';
 import { notifyAllWindows } from '../notify';
+import { showFolder } from '../show-folder';
 import {
   describeWorkspaceError, getStorageStatus, getWorkspaceProblem, isFolderAvailable, openConfiguredWorkspace,
   switchWorkspace,
@@ -167,18 +168,18 @@ export function registerWorkspaceHandlers(): void {
   registerIpcHandler('workspace:clear', async () => {
     await switchWorkspace(null, null).catch(error => { throw new Error(describeWorkspaceError(error)); });
     await broadcastProfilesChanged();
-    return { ok: true };
+    return { ok: true as const };
   });
 
   // Open a folder in the system file manager
-  registerIpcHandler('shell:openPath', (_event, folderPath: string) => shell.openPath(folderPath));
+  registerIpcHandler('shell:openPath', (_event, folder: string) => showFolder(folder));
 
   // Open a URL in the user's default browser
   registerIpcHandler('shell:openExternal', async (_event, url: string) => {
     // Other kinds of link can start programs, and the address may come from an agent.
     if (!/^(https?|mailto):/i.test(url)) throw new Error('whim only opens web and mail links.');
     await shell.openExternal(url);
-    return { ok: true };
+    return { ok: true as const };
   });
 
   registerIpcHandler('voice:transcribe', (_event, audioData: number[]) => transcribeAudio(audioData));
