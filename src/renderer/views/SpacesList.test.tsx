@@ -131,6 +131,17 @@ describe('SpacesList', () => {
     expect(host.querySelector('.schedule-history-toggle')).toBeNull();
   });
 
+  it('folds away finished workers when there are many, but none that are at work', () => {
+    const finished = ['a', 'b', 'c', 'd'].map(id => worker(id, 'manual', 'completed'));
+    agentStore.setPage(agentPage([...finished, worker('busy', 'manual', 'running')]));
+    show();
+    const chips = () => [...row('manual')!.querySelectorAll<HTMLElement>('.mini-agent')].map(chip => chip.dataset.agentId ?? chip.textContent);
+    expect(chips()).toEqual(['busy', 'a', 'b', '2 more']);
+    act(() => row('manual')!.querySelector<HTMLButtonElement>('.mini-agent-more')!.click());
+    expect(chips()).toEqual(['a', 'b', 'c', 'd', 'busy', 'Show fewer']);
+    expect(actions.onOpen).not.toHaveBeenCalled();
+  });
+
   it('keeps a space in view while one of its workers needs an answer', () => {
     agentStore.setPage(agentPage([worker('agent', 'older', 'running')]));
     agentStore.addPrompt({ kind: 'question', request: { agentId: 'agent', requestId: 'r', question: 'Which city?', spaceId: '__page__older/Venues' } });

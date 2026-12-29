@@ -59,6 +59,33 @@ function WorkerChip({ agent, needsYou, onOpen }: {
   );
 }
 
+const CHIPS = 3;
+
+/** The workers of a space. The ones at work or waiting always show, and the others as long as there is room. */
+function WorkerChips({ workers, prompts, onOpen }: {
+  workers: AgentListAllItem[];
+  prompts: ReadonlyMap<string, unknown>;
+  onOpen: SpacesListActions['onOpenWorker'];
+}): React.ReactElement {
+  const [all, setAll] = React.useState(false);
+  const isBusy = (agent: AgentListAllItem) => prompts.has(agent.agentId) || agent.status === 'running' || agent.status === 'waiting-approval';
+  const busy = workers.filter(isBusy);
+  const others = workers.filter(agent => !isBusy(agent));
+  const shown = all ? workers : [...busy, ...others.slice(0, Math.max(0, CHIPS - busy.length))];
+  const hidden = workers.length - shown.length;
+  return (
+    <div className="space-agents">
+      {shown.map(agent => <WorkerChip key={agent.agentId} agent={agent} needsYou={prompts.has(agent.agentId)} onOpen={onOpen} />)}
+      {hidden > 0 || all ? (
+        <button type="button" className="mini-agent mini-agent-more" aria-expanded={all}
+          onClick={event => { event.stopPropagation(); setAll(!all); }}>
+          {all ? 'Show fewer' : `${hidden} more`}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 const SpaceRow = React.memo(function SpaceRow({
   space, isFocused, needsYou, prompts, workers, sourceSkill, report, recallHint, actions,
 }: {
@@ -137,13 +164,7 @@ const SpaceRow = React.memo(function SpaceRow({
         {editingDue ? (
           <DueDateField space={space} save={text => actions.onSetDue(space.id, text)} close={stopEditing} />
         ) : null}
-        {workers.length > 0 ? (
-          <div className="space-agents">
-            {workers.map(agent => (
-              <WorkerChip key={agent.agentId} agent={agent} needsYou={prompts.has(agent.agentId)} onOpen={actions.onOpenWorker} />
-            ))}
-          </div>
-        ) : null}
+        {workers.length > 0 ? <WorkerChips workers={workers} prompts={prompts} onOpen={actions.onOpenWorker} /> : null}
         {recallHint ? (
           <div className="recall-hint">
             <Lightbulb size={12} aria-hidden />

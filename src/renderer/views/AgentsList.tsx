@@ -68,9 +68,16 @@ const WorkerCard = React.memo(function WorkerCard({ agent, place, steps, prompts
       <div className="agent-card-header">
         <span className="agent-card-icon" role="img" aria-label={STATUS_WORDS[status]}><AgentStatusIcon status={status} /></span>
         <span className="agent-card-name">{place}</span>
-        {status === 'waiting-approval' ? <span className="session-badge agent-attention"><Hourglass size={11} aria-hidden /> needs you</span> : null}
         {cloud ? <span className="agent-card-source"><Cloud size={12} aria-hidden /> Copilot cloud agent</span> : null}
-        <div className="agent-card-actions">
+        {alive ? (
+          <span className="agent-card-switches">
+            {agent.sandboxed ? <Lock className="on-success" size={13} role="img" aria-label="Sandbox is on" /> : null}
+            {agent.yoloMode ? <Flame className="on-warning" size={13} role="img" aria-label="Yolo mode is on" /> : null}
+            {remote?.enabled ? <Smartphone className="on-info" size={13} role="img" aria-label="Remote control is on" /> : null}
+          </span>
+        ) : null}
+        {status === 'waiting-approval' ? <span className="session-badge agent-attention"><Hourglass size={11} aria-hidden /> needs you</span> : null}
+        <div className="row-actions">
           {alive && agent.sandboxed ? (
             <RowButton icon={Lock} tone="success" pressed
               label="Sandbox is on. Turn it off for this worker" onClick={() => actions.onDisableSandbox(agent.agentId)} />
