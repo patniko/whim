@@ -3,7 +3,8 @@ import { parseFrontmatter, serializeFrontmatter } from './frontmatter';
 export const DEFAULT_MARKDOWN_TITLE = 'Untitled';
 export const MAX_SPACE_TITLE_LENGTH = 80;
 
-export type MarkdownTitleKind = 'h1' | 'legacy-plain';
+/** `block` is what the first list, quote, table, code or picture says. */
+export type MarkdownTitleKind = 'h1' | 'legacy-plain' | 'block';
 
 export interface MarkdownTitleInfo {
   title: string;
@@ -11,10 +12,42 @@ export interface MarkdownTitleInfo {
   lineIndex: number;
 }
 
-const H1_RE = /^#(?!#)\s+(.+?)\s*#*\s*$/;
+/** Enough of a line for a title. These expressions take too long on all of a very long one. */
+const MAX_LINE_LENGTH = 400;
+const H1_RE = /^#\s+(.*)$/;
+const FENCE_RE = /^(?:`{3}|~{3})/;
+const RULE_RE = /^(?:[-*_]\s*){3,}$/;
+const TABLE_PICTURE_OR_HTML_RE = /^(?:\||!\[|<[a-z!/])/i;
+const LIST_OR_QUOTE_RE = /^(?:>|[-*+]\s|\d{1,9}[.)]\s)/;
+const LINK_RE = /(?<!\\)!?\[(?<text>(?:\\.|[^\]\\])*)\]\((?:<[^>]*>|[^\s()]*)(?:\s+"[^"]*")?\)/g;
+const FORMATTED_RES = [
+  /(?<![\\`])(?<sign>`+)(?!`)(?<text>.+?)(?<!`)\k<sign>(?!`)/g,
+  /(?<![\\*])(?<sign>\*{1,3})(?=[^\s*])(?<text>.*?[^\s\\*])\k<sign>(?!\*)/g,
+  /(?<![\\~])~~(?=[^\s~])(?<text>.*?[^\s\\~])~~(?!~)/g,
+  /(?<![\\\p{L}\p{N}_])(?<sign>_{1,3})(?=[^\s_])(?<text>.*?[^\s\\_])\k<sign>(?![\p{L}\p{N}_])/gu,
+];
 
 function normalizeTitle(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
+}
+
+/** What a line of a list, quote, table or code says, or the description of a picture. */
+function blockWords(line: string): string {
+  if (FENCE_RE.test(line) || RULE_RE.test(line)) return '';
+  const text = line.replace(/^(?:>\s*|[-*+]\s+|\d{1,9}[.)]\s+|\[[ x]\]\s+|#+\s+)+/i, '');
+  return normalizeTitle((text.startsWith('|') ? text.replace(/\|/g, ' ') : text)
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/<\/?[a-z][^>]*>/gi, ''));
+}
+
+/** A line of Markdown as it reads, without the signs of links, formatting and backslashes. */
+function plainText(line: string): string {
+  let text = line.slice(0, MAX_LINE_LENGTH).replace(LINK_RE, '$<text>');
+  // Formatting can be nested, as in `**_this_**`.
+  for (let depth = 0; depth < 3; depth += 1) {
+    for (const formatted of FORMATTED_RES) text = text.replace(formatted, '$<text>');
+  }
+  return normalizeTitle(text.replace(/\\([!-/:-@[-`{-~])/g, '$1'));
 }
 
 export function truncateMarkdownTitle(title: string, maxLength = MAX_SPACE_TITLE_LENGTH): string {
@@ -26,19 +59,32 @@ export function truncateMarkdownTitle(title: string, maxLength = MAX_SPACE_TITLE
 export function extractMarkdownTitleInfo(markdown: string): MarkdownTitleInfo | null {
   const { body } = parseFrontmatter(markdown);
   const lines = body.split(/\r?\n/);
+  let isCode = false;
+  let isBlock = false;
 
   for (let i = 0; i < lines.length; i += 1) {
     const trimmed = lines[i].trim();
     if (!trimmed) continue;
     if (trimmed === ':::whim-comments' || trimmed === ':::documint-comments') return null;
 
-    const h1 = trimmed.match(H1_RE);
+    const h1 = isCode ? null : trimmed.match(H1_RE);
     if (h1) {
-      const title = normalizeTitle(h1[1]);
+      const title = normalizeTitle(h1[1].replace(/(?:^|\s)#+$/, ''));
       return title ? { title, kind: 'h1', lineIndex: i } : null;
     }
 
-    const legacyTitle = normalizeTitle(trimmed.replace(/^#+\s*/, ''));
+    const start = trimmed.slice(0, MAX_LINE_LENGTH);
+    isCode ||= FENCE_RE.test(start);
+    isBlock ||= isCode || RULE_RE.test(start) || TABLE_PICTURE_OR_HTML_RE.test(start)
+      || (LIST_OR_QUOTE_RE.test(start) && lines.some((line, index) => index !== i && line.trim()));
+    if (isBlock) {
+      const title = blockWords(start);
+      if (title) return { title, kind: 'block', lineIndex: i };
+      continue;
+    }
+
+    // A single point or quote is a title. A number in front can be part of what it says.
+    const legacyTitle = normalizeTitle(trimmed.replace(/^(?:#+\s*|(?:>\s*|[-*+]\s+|\[[ x]\]\s+)+)/i, ''));
     return legacyTitle ? { title: legacyTitle, kind: 'legacy-plain', lineIndex: i } : null;
   }
 
@@ -50,9 +96,8 @@ export function deriveMarkdownTitle(
   fallback = DEFAULT_MARKDOWN_TITLE,
   maxLength = MAX_SPACE_TITLE_LENGTH,
 ): string {
-  const title = extractMarkdownTitleInfo(markdown)?.title || normalizeTitle(fallback) || DEFAULT_MARKDOWN_TITLE;
-  // The editor writes `2 \* 3` for a title that reads `2 * 3`.
-  return truncateMarkdownTitle(title.replace(/\\([!-/:-@[-`{-~])/g, '$1'), maxLength);
+  const found = plainText(extractMarkdownTitleInfo(markdown)?.title ?? '');
+  return truncateMarkdownTitle(found || normalizeTitle(fallback) || DEFAULT_MARKDOWN_TITLE, maxLength);
 }
 
 export function formatMarkdownH1(title: string): string {
