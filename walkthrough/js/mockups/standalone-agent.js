@@ -1,6 +1,5 @@
 const STYLE_ID = 'mk-standalone-style';
 let timers = [];
-let workerSeq = 1;
 
 function clearTimers() {
   timers.forEach((timer) => clearTimeout(timer));
@@ -27,10 +26,8 @@ function injectStyle() {
   #widget-standalone-agent .win-body { display: flex; flex-direction: column; gap: 12px; height: calc(100% - 38px); }
   #widget-standalone-agent .top-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   #widget-standalone-agent .tabs { flex: 1; min-width: 0; }
-  #widget-standalone-agent .composer { display: none; gap: 9px; align-items: end; padding: 10px;
+  #widget-standalone-agent .composer { display: grid; grid-template-columns: 1fr auto; gap: 9px; align-items: end; padding: 10px;
     border: 1px solid rgba(255,255,255,.10); border-radius: 12px; background: rgba(255,255,255,.045); }
-  #widget-standalone-agent .composer.open { display: grid; grid-template-columns: 112px 1fr auto; }
-  #widget-standalone-agent .composer .field-label { margin-bottom: 4px; }
   #widget-standalone-agent .field { width: 100%; box-sizing: border-box; }
   #widget-standalone-agent .workers { display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow: auto; padding-right: 2px; }
   #widget-standalone-agent .empty-state { border: 1px dashed rgba(255,255,255,.14); border-radius: 14px; padding: 28px 16px;
@@ -39,7 +36,7 @@ function injectStyle() {
   #widget-standalone-agent .worker-card { display: grid; gap: 10px; padding: 12px; }
   #widget-standalone-agent .worker-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
   #widget-standalone-agent .worker-meta { display: grid; gap: 3px; min-width: 0; }
-  #widget-standalone-agent .persona { font-weight: 700; color: var(--whim-text); }
+  #widget-standalone-agent .handle { font-weight: 700; color: var(--whim-text); }
   #widget-standalone-agent .task { color: var(--whim-text-dim); font-size: 12px; line-height: 1.35; }
   #widget-standalone-agent .badge { white-space: nowrap; }
   #widget-standalone-agent .steps { display: grid; gap: 6px; }
@@ -90,7 +87,7 @@ function showApproval(card, resume) {
 
   const action = document.createElement('span');
   action.className = 'approval-text';
-  action.textContent = 'Permission requested: Run npm audit fix';
+  action.textContent = 'Run npm audit fix?';
 
   const approve = document.createElement('button');
   approve.className = 'btn btn-green btn-sm';
@@ -119,7 +116,7 @@ function showApproval(card, resume) {
   });
 }
 
-function startWorker(list, empty, persona, taskText) {
+function startWorker(list, empty, handle, taskText) {
   empty.hidden = true;
 
   const card = document.createElement('div');
@@ -127,14 +124,14 @@ function startWorker(list, empty, persona, taskText) {
   card.innerHTML = `
     <div class="worker-head">
       <div class="worker-meta">
-        <span class="persona"></span>
+        <span class="handle"></span>
         <span class="task"></span>
       </div>
       <span data-badge-slot></span>
     </div>
     <div class="steps" data-steps></div>
   `;
-  card.querySelector('.persona').textContent = `${persona} · worker #${workerSeq++}`;
+  card.querySelector('.handle').textContent = handle;
   card.querySelector('.task').textContent = taskText;
   card.querySelector('[data-badge-slot]').appendChild(makeBadge('running', 'running'));
   list.prepend(card);
@@ -165,7 +162,6 @@ function startWorker(list, empty, persona, taskText) {
 export function init(el) {
   clearTimers();
   injectStyle();
-  workerSeq = 1;
 
   el.innerHTML = `
     <div class="win">
@@ -175,16 +171,14 @@ export function init(el) {
       </div>
       <div class="win-body">
         <div class="top-row">
-          <div class="tabs"><button class="tab">Spaces</button><button class="tab active">Workers</button><button class="tab">Past</button></div>
-          <button class="btn btn-primary" data-new-agent>+ New Agent</button>
+          <div class="tabs"><span class="tab">Spaces</span><span class="tab">Skills</span><span class="tab active">Workers</span><span class="tab">Activity</span></div>
         </div>
-        <div class="composer" data-composer>
-          <label><div class="field-label">Persona</div><select class="field" data-persona><option>@agent</option><option>@dev 🛠️</option><option>@cloud ☁️</option></select></label>
-          <label><div class="field-label">Prompt</div><input class="field" data-prompt value="Audit our dependencies for known vulnerabilities and summarize."></label>
-          <button class="btn btn-primary" data-start>Start</button>
-        </div>
+        <form class="composer" data-composer>
+          <input class="field" data-prompt aria-label="What should the agent do?" value="@dev Audit our dependencies for known vulnerabilities">
+          <button class="btn btn-primary">Start</button>
+        </form>
         <div class="workers" data-workers>
-          <div class="empty-state" data-empty><strong>No canvas needed.</strong>Kick off a standalone worker and watch live tool steps stream here.</div>
+          <div class="empty-state" data-empty><strong>No workers yet.</strong>Press Start to see one work through its steps.</div>
         </div>
       </div>
     </div>
@@ -192,23 +186,18 @@ export function init(el) {
   `;
 
   const composer = el.querySelector('[data-composer]');
-  const newAgent = el.querySelector('[data-new-agent]');
-  const start = el.querySelector('[data-start]');
-  const persona = el.querySelector('[data-persona]');
   const prompt = el.querySelector('[data-prompt]');
   const list = el.querySelector('[data-workers]');
   const empty = el.querySelector('[data-empty]');
   const reset = el.querySelector('[data-reset]');
 
-  newAgent.addEventListener('click', () => {
-    composer.classList.toggle('open');
-    if (composer.classList.contains('open')) prompt.focus();
-  });
-
-  start.addEventListener('click', () => {
-    const text = prompt.value.trim() || 'Audit our dependencies for known vulnerabilities and summarize.';
-    composer.classList.remove('open');
-    startWorker(list, empty, persona.value, text);
+  composer.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const request = prompt.value.trim();
+    if (!request) return;
+    const [, handle = '@agent', task] = /^(@[\w-]+)?\s*(.*)$/.exec(request);
+    prompt.value = '';
+    startWorker(list, empty, handle, task || request);
   });
 
   reset.addEventListener('click', () => init(el));

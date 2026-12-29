@@ -1,4 +1,4 @@
-// Slide mockup — scheduled whim skills spawning Spaces.
+// Slide mockup — scheduled skills writing spaces.
 const STYLE_ID = 'mk-scheduler-style';
 
 function injectStyle() {
@@ -151,7 +151,7 @@ export function init(el) {
           <div class="skill-head">
             <div>
               <div class="skill-name"><span class="skill-icon">📦</span><span>Weekly Dependency Audit</span></div>
-              <div class="skill-sub">Schedule a whim skill to run automatically and spawn a Space.</div>
+              <div class="skill-sub">Runs on its own and writes the result to a new space.</div>
             </div>
             <div class="status-line" data-status></div>
           </div>
@@ -188,7 +188,7 @@ export function init(el) {
           <div class="run-card">
             <div class="next-run" data-next-run>Next run: calculating…</div>
             <div class="run-meta"><span>last_run_at: <strong data-last-run>never</strong></span><span>next_run_at tracked by app</span></div>
-            <div class="caption" data-caption>Scheduler checks for due skills every 60s.</div>
+            <div class="caption" data-caption>Runs while whim is open.</div>
           </div>
 
           <div class="actions">
@@ -197,8 +197,8 @@ export function init(el) {
           </div>
 
           <div class="spawn-area">
-            <div class="spawn-title">Spawned Space</div>
-            <div class="empty-space" data-empty>No Space yet — simulate a due schedule.</div>
+            <div class="spawn-title">New space</div>
+            <div class="empty-space" data-empty>Nothing yet. Run the schedule to see it.</div>
             <div data-spawned></div>
           </div>
         </div>

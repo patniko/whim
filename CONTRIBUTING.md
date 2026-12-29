@@ -1,64 +1,70 @@
 # Contributing to whim
 
-Thanks for your interest in contributing!
+Thanks for helping out.
 
-## Development setup
+## Set up
 
-Prerequisites:
+You need:
 
-- Node.js 20+
-- A GitHub account with Copilot access (Copilot runs in-process and the Copilot CLI is bundled, so neither needs installing)
+- Node.js 22.12 or later (CI uses 24)
+- A GitHub account with Copilot access. Copilot and its CLI are installed with the other packages.
 
 ```bash
 git clone https://github.com/patniko/whim.git
 cd whim
 npm install
-npm run start
+npm run dev
 ```
 
-The app builds, launches, and appears in your system tray. Press `Ctrl+Shift+Space` to open.
+whim starts in your menu bar or system tray. Press `Cmd+Shift+Space` on macOS or `Ctrl+Shift+Space` on Windows to
+open it. `npm run dev` rebuilds and reloads as you edit; `npm start` builds once and runs.
 
-For iterative development:
+A development build uses the same settings and workspace as an installed copy of whim, and only one can run at a time.
+Try risky changes on a throwaway workspace.
+
+## Before you open a pull request
+
+CI runs these on Ubuntu and Windows, so run them first:
 
 ```bash
-npm run dev    # build + tsc watch + esbuild watch + Electron
+npm run typecheck
+npm run lint
+npm test
+npm run build
 ```
 
-## Before opening a pull request
-
-All PRs must pass CI, which runs:
+When you change dependencies, packaging or a workflow, also run:
 
 ```bash
-npm run typecheck   # main, shared, renderer, and web production TypeScript
-npm run lint        # oxlint src/
-npm test            # vitest run
+npm run test:reliability-scripts
+npm run audit:dependencies
+CSC_IDENTITY_AUTO_DISCOVERY=false npm run build:mac && npm run smoke:package -- --platform mac
 ```
 
-Please run these locally before pushing.
+The audit fails when a package that whim ships has a known vulnerability. Problems in build tools are only printed.
 
-Regression tests should exercise the boundaries involved in the change: use
-the real editor for merge races, real storage workers for persistence ordering,
-and lifecycle handlers for workspace recovery. Keep fixtures in disposable
-directories, never an existing user workspace. Coverage reporting includes all
-four source surfaces; `npm test` also runs the renderer and web tests.
+### Tests
 
-### Known issue on Windows
+- Test behaviour through real code: the real editor for merges, a real storage worker for data, real files in a temporary
+  folder. Never use an existing workspace.
+- Add the case that would have caught the bug, in the test file next to the code.
+- Tests must pass on Windows. Build paths with `path`, and expect files to stay locked for a moment after closing.
 
-`src/main/integration.test.ts` has a small number of pre-existing `EBUSY` failures on Windows caused by SQLite file locking during test rebuilds. These are tracked separately and are not caused by your PR if they were already failing on `master`.
+`src/main/integration.test.ts` doesn't run on Windows CI, because SQLite keeps its test database locked during cleanup.
 
-## Filing issues
+## Reporting a problem
 
-Please use [GitHub Issues](https://github.com/patniko/whim/issues). When reporting a bug, include:
+Open a [GitHub issue](https://github.com/patniko/whim/issues) with:
 
-- OS and version (Windows / macOS)
-- whim version (visible in the settings panel)
-- Steps to reproduce
-- Expected vs. actual behavior
+- your operating system and the whim version from **Settings → General**
+- the steps to reproduce it, what you expected, and what happened
 
-## Architecture
+## Finding your way around
 
-See [`docs/architecture.md`](./docs/architecture.md) for an overview of the codebase layout and component responsibilities, and [`docs/user-guide.md`](./docs/user-guide.md) for end-user docs.
+- [Architecture](./docs/architecture.md): how the code is organised and why
+- [User guide](./docs/user-guide.md): what whim does
+- [Releasing](./RELEASING.md): how versions are published
 
 ## License
 
-By contributing, you agree that your contributions will be licensed under the [MIT License](./LICENSE).
+Your contributions are licensed under the [MIT License](./LICENSE).

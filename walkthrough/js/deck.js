@@ -8,7 +8,7 @@ import Reveal from '../node_modules/reveal.js/dist/reveal.esm.js';
 const MOCKUPS = {
   'setup': () => import('./mockups/setup.js'),
   'capture': () => import('./mockups/capture.js'),
-  'personas': () => import('./mockups/personas.js'),
+  'agents': () => import('./mockups/agents.js'),
   'canvas-comment': () => import('./mockups/canvas-comment.js'),
   'standalone-agent': () => import('./mockups/standalone-agent.js'),
   'skill-editor': () => import('./mockups/skill-editor.js'),

@@ -22,7 +22,7 @@
           <p class="subtitle">An interactive walkthrough</p>
         </div>
         <aside class="notes">
-          Welcome. whim is a Copilot-powered system-tray app: capture Spaces, deploy agents,
+          Welcome. whim lives in your menu bar or system tray: capture spaces, put agents to work,
           build and schedule skills. This deck is interactive — try the mockups on each slide.
         </aside>
       </section>
@@ -30,9 +30,9 @@
         <h2>What is whim?</h2>
         <ul class="big-bullets">
           <li><b>Spaces</b> — capture ideas, tasks &amp; goals from a global hotkey</li>
-          <li><b>Agents</b> — Copilot personas that work on your canvas or standalone</li>
+          <li><b>Agents</b> — helpers that work on your canvas or on their own</li>
           <li><b>Skills</b> — reusable instructions you can run &amp; schedule</li>
-          <li><b>Activity log</b> — your Spaces double as a todo list with history</li>
+          <li><b>Activity</b> — what you've finished, day by day</li>
         </ul>
         <p class="hint">▶ Use <kbd>→</kbd> / <kbd>Space</kbd> to advance · <kbd>?</kbd> for help · <kbd>S</kbd> for notes</p>
       </section>
@@ -47,7 +47,7 @@
         <div class="split">
           <div class="split-copy">
             <ol class="steps">
-              <li>Launch whim — it lives in your system tray ⚡</li>
+              <li>Launch whim — it lives in your menu bar or system tray</li>
               <li>Press <kbd>Ctrl/Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> to summon it</li>
               <li>Choose a <b>workspace</b> folder (ideally a git repo)</li>
               <li><b>Sign in with GitHub</b> — Copilot runs inside whim, so there's no CLI to install</li>
@@ -58,18 +58,18 @@
           </div>
         </div>
         <aside class="notes">
-          Prerequisites: Node 20+, a GitHub account with Copilot, and (for cloud agents) gh auth login.
-          The workspace stores Spaces, canvases, the event log, and a SQLite cache.
+          You need a GitHub account with Copilot access. The workspace is a normal folder that holds
+          your canvases, skills and history; use a git repository to back it up and sync it.
         </aside>
       </section>
 
-      <!-- ───────────── 3. Creating a Space ───────────── -->
+      <!-- ───────────── 3. Creating a space ───────────── -->
       <section class="section-divider" data-background-color="#0b1020">
-        <h2 class="grad-title">2 · Creating a Space</h2>
+        <h2 class="grad-title">2 · Creating a space</h2>
         <p class="subtitle">Capture by typing or voice — AI refines it</p>
       </section>
       <section>
-        <h2>Capture a Space</h2>
+        <h2>Capture a space</h2>
         <div class="split">
           <div class="split-copy">
             <ul class="big-bullets">
@@ -85,24 +85,24 @@
         </div>
         <aside class="notes">
           Try it: type into the capture field and press Enter. Watch the raw text get refined into a
-          clean title with extracted client and due date, then slide into the Spaces list.
+          clean title with extracted client and due date, then slide into the list.
         </aside>
       </section>
 
       <!-- ───────────── 4. Built-in agents ───────────── -->
       <section class="section-divider" data-background-color="#0b1020">
         <h2 class="grad-title">3 · Built-in agents</h2>
-        <p class="subtitle">Seeded personas for every kind of work</p>
+        <p class="subtitle">One for every kind of work</p>
       </section>
       <section>
-        <h2>Meet the personas</h2>
-        <p class="lead">Click a persona to see what it does and where it runs.</p>
-        <div class="mockup mockup-wide" id="widget-personas" data-mockup="personas"></div>
+        <h2>Meet the agents</h2>
+        <p class="lead">Click an agent to see what it does and where it runs.</p>
+        <div class="mockup mockup-wide" id="widget-agents" data-mockup="agents"></div>
         <aside class="notes">
-          Built-in personas: @agent (general local), @editor (edits canvas via comments),
-          @dev (code via git worktrees), @pr (cloud Copilot coding agent → PRs),
-          @cloud (ephemeral cloud sandbox), @secret-agent (zero-trace), @sandbox (sandboxed policy).
-          Run locations: Local 💻, Cloud ☁️, Copilot Coding Agent 🤖.
+          Built in: @agent (general), @editor (edits the canvas), @artifact (visual reports),
+          @dev (code in git worktrees), @pr (Copilot cloud agent, opens pull requests),
+          @cloud (temporary cloud environment), @secret-agent (nothing saved), @sandbox (restricted).
+          Change them or add your own in Settings → Agents.
         </aside>
       </section>
 
@@ -112,13 +112,13 @@
         <p class="subtitle">Select text, @mention, and an agent gets to work</p>
       </section>
       <section>
-        <h2>Deploy from the canvas</h2>
+        <h2>Ask from the canvas</h2>
         <div class="split">
           <div class="split-copy">
             <ol class="steps">
-              <li>Open a Space's <b>canvas</b></li>
+              <li>Open a space's <b>canvas</b></li>
               <li><b>Select</b> the text you want worked on</li>
-              <li>Add a <b>comment</b> and <b>@mention</b> a persona</li>
+              <li>Add a <b>comment</b> and <b>@mention</b> an agent</li>
               <li>The agent replies in-thread and edits the canvas</li>
             </ol>
           </div>
@@ -127,24 +127,24 @@
           </div>
         </div>
         <aside class="notes">
-          Select text in the fake canvas, type a comment, pick a persona from the @mention dropdown,
+          Select text in the fake canvas, type a comment, pick an agent from the @mention list,
           and submit. The agent shows a running badge, then replies with what it changed.
         </aside>
       </section>
 
       <!-- ───────────── 6. Standalone agents ───────────── -->
       <section class="section-divider" data-background-color="#0b1020">
-        <h2 class="grad-title">5 · Standalone agents</h2>
-        <p class="subtitle">Kick off an agent without a canvas</p>
+        <h2 class="grad-title">5 · Workers</h2>
+        <p class="subtitle">Start an agent without a canvas</p>
       </section>
       <section>
         <h2>The Workers tab</h2>
         <div class="split">
           <div class="split-copy">
             <ul class="big-bullets">
-              <li>Hit <b>+ New Agent</b> — no canvas required</li>
-              <li>Give it a prompt and a persona</li>
-              <li>Watch <b>live steps</b> stream in the Workers tab</li>
+              <li>Open <b>Workers</b> and type what you need</li>
+              <li>Start with <b>@handle</b> to choose an agent</li>
+              <li>Watch its <b>steps</b> as it works</li>
               <li><b>Approve / deny</b> permission requests inline</li>
             </ul>
           </div>
@@ -153,8 +153,8 @@
           </div>
         </div>
         <aside class="notes">
-          Click New Agent, enter a prompt, and watch the worker card stream tool steps, pause for an
-          approval, then complete. Every agent across every Space shows here.
+          Press Start and watch the worker go through its steps, wait for an approval, then finish.
+          Workers started from any space show up here too.
         </aside>
       </section>
 
@@ -196,8 +196,8 @@
             <ul class="big-bullets">
               <li>Frequency: daily · weekdays · weekly · biweekly · monthly</li>
               <li>Pick a <b>time</b> (and day of week)</li>
-              <li>See the <b>next run</b> — whim checks every 60s</li>
-              <li>When due, it runs and <b>spawns a Space</b></li>
+              <li>It runs while whim is open, and catches up once if it was closed</li>
+              <li>When due, it runs and <b>writes a new space</b></li>
             </ul>
           </div>
           <div class="split-demo">
@@ -206,24 +206,24 @@
         </div>
         <aside class="notes">
           Choose a frequency and time; the "next run" label recomputes live. Trigger it to watch the
-          scheduler create a Space automatically.
+          scheduler create a space on its own.
         </aside>
       </section>
 
-      <!-- ───────────── 9. Spaces as a todo list ───────────── -->
+      <!-- ───────────── 9. Finishing things ───────────── -->
       <section class="section-divider" data-background-color="#0b1020">
-        <h2 class="grad-title">8 · Spaces as a todo list</h2>
-        <p class="subtitle">With a logged activity history</p>
+        <h2 class="grad-title">8 · Finishing things</h2>
+        <p class="subtitle">Complete a space and find it again later</p>
       </section>
       <section>
-        <h2>Track work &amp; history</h2>
+        <h2>Complete and look back</h2>
         <div class="split">
           <div class="split-copy">
             <ul class="big-bullets">
-              <li>Spaces flow: <b>captured → in&nbsp;progress → done</b></li>
-              <li>Toggle complete with a click</li>
-              <li>Every action is appended to an <b>activity log</b></li>
-              <li>Completed Spaces live in the <b>Past</b> tab</li>
+              <li>Click the <b>circle</b> to complete a space</li>
+              <li>Something you do every week? whim suggests the <b>next one</b></li>
+              <li>Finished spaces move to the <b>Activity</b> tab</li>
+              <li>Open or restore them whenever you like</li>
             </ul>
           </div>
           <div class="split-demo">
@@ -231,8 +231,7 @@
           </div>
         </div>
         <aside class="notes">
-          Toggle Spaces between states and watch the activity timeline append entries — the same
-          event log that powers recurrence and the Past view.
+          Complete a space, then bring it back, and watch the activity list keep track.
         </aside>
       </section>
 
@@ -242,10 +241,10 @@
         <div class="split">
           <div class="split-copy">
             <ul class="big-bullets">
-              <li>Capture Spaces from anywhere</li>
-              <li>Deploy agents on canvas or standalone</li>
+              <li>Capture spaces from anywhere</li>
+              <li>Put agents to work on a canvas or on their own</li>
               <li>Build &amp; schedule skills</li>
-              <li>Let your activity log track it all</li>
+              <li>Look back at what you finished</li>
             </ul>
           </div>
           <div class="split-demo">
@@ -253,7 +252,7 @@
               <thead><tr><th>Shortcut</th><th>Action</th></tr></thead>
               <tbody>
                 <tr><td><kbd>Ctrl/Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd></td><td>Toggle whim</td></tr>
-                <tr><td><kbd>Enter</kbd></td><td>Save Space / open canvas</td></tr>
+                <tr><td><kbd>Enter</kbd></td><td>Save a space / open its canvas</td></tr>
                 <tr><td><kbd>Space</kbd></td><td>Voice (empty field)</td></tr>
                 <tr><td><kbd>Shift</kbd>+<kbd>Tab</kbd></td><td>Search</td></tr>
                 <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Switch tabs</td></tr>

@@ -38,13 +38,13 @@ function injectStyle() {
     color: var(--whim-text-dim); background: rgba(124,92,255,.09); border-radius: 0 9px 9px 0; font-size: 12px; line-height: 1.35; }
   #widget-canvas-comment .field { width: 100%; min-height: 78px; resize: none; font: 12px/1.45 var(--whim-font); }
   #widget-canvas-comment .composer-actions { position: relative; display: flex; align-items: center; gap: 7px; margin-top: 9px; }
-  #widget-canvas-comment .persona-menu { position: absolute; left: 0; bottom: 36px; width: 170px; padding: 6px;
+  #widget-canvas-comment .agent-menu { position: absolute; left: 0; bottom: 36px; width: 170px; padding: 6px;
     border: 1px solid var(--whim-border-strong); border-radius: 11px; background: var(--whim-surface-2);
     box-shadow: 0 14px 32px rgba(0,0,0,.34); display: none; }
-  #widget-canvas-comment .persona-menu.show { display: grid; gap: 3px; }
-  #widget-canvas-comment .persona-option { border: 0; width: 100%; display: flex; align-items: center; gap: 8px; text-align: left;
+  #widget-canvas-comment .agent-menu.show { display: grid; gap: 3px; }
+  #widget-canvas-comment .agent-option { border: 0; width: 100%; display: flex; align-items: center; gap: 8px; text-align: left;
     padding: 7px 8px; border-radius: 8px; color: var(--whim-text); background: transparent; cursor: pointer; font: 12px var(--whim-font); }
-  #widget-canvas-comment .persona-option:hover, #widget-canvas-comment .persona-option.suggested { background: rgba(124,92,255,.16); }
+  #widget-canvas-comment .agent-option:hover, #widget-canvas-comment .agent-option.suggested { background: rgba(124,92,255,.16); }
   #widget-canvas-comment .thread { margin-top: 12px; display: grid; gap: 8px; }
   #widget-canvas-comment .comment { padding: 10px 11px; border-radius: 12px; border: 1px solid var(--whim-border);
     background: rgba(255,255,255,.035); }
@@ -98,10 +98,10 @@ export function init(el) {
               <div class="composer-actions">
                 <button class="btn btn-ghost btn-sm" data-mention>@ mention</button>
                 <button class="btn btn-primary btn-sm" data-send>Send</button>
-                <div class="persona-menu" data-menu>
-                  <button class="persona-option" data-persona="@agent">🤖 @agent <span class="spacer"></span></button>
-                  <button class="persona-option suggested" data-persona="@editor">✏️ @editor <span class="badge waiting">suggested</span></button>
-                  <button class="persona-option" data-persona="@dev">🛠️ @dev <span class="spacer"></span></button>
+                <div class="agent-menu" data-menu>
+                  <button class="agent-option" data-agent="@agent">🤖 @agent <span class="spacer"></span></button>
+                  <button class="agent-option suggested" data-agent="@editor">✏️ @editor <span class="badge waiting">suggested</span></button>
+                  <button class="agent-option" data-agent="@dev">🛠️ @dev <span class="spacer"></span></button>
                 </div>
               </div>
             </div>
@@ -121,7 +121,7 @@ export function init(el) {
   const menu = el.querySelector('[data-menu]');
   const sendButton = el.querySelector('[data-send]');
   const thread = el.querySelector('[data-thread]');
-  let selectedPersona = '@editor';
+  let selectedAgent = '@editor';
   let done = false;
   let timer = null;
 
@@ -136,18 +136,18 @@ export function init(el) {
     composer.classList.add('show', 'slide-in');
     commentButton.classList.remove('show');
     textarea.focus();
-    setStep(el, 3, 'mention the editor persona');
+    setStep(el, 3, 'mention @editor');
   }
 
   function showMenu() {
     menu.classList.add('show');
-    setStep(el, 3, 'choose @editor from the persona list');
+    setStep(el, 3, 'choose @editor from the list');
   }
 
-  function insertPersona(persona) {
-    selectedPersona = persona;
+  function insertAgent(handle) {
+    selectedAgent = handle;
     const withoutMentions = textarea.value.replace(/@(agent|editor|dev)\s*/g, '').trim();
-    textarea.value = `${persona} ${withoutMentions}`;
+    textarea.value = `${handle} ${withoutMentions}`;
     menu.classList.remove('show');
     textarea.focus();
     setStep(el, 4, 'send the agent comment');
@@ -158,12 +158,12 @@ export function init(el) {
     done = true;
     menu.classList.remove('show');
     composer.classList.remove('show');
-    setStep(el, 4, `${selectedPersona} is running on the comment`);
+    setStep(el, 4, `${selectedAgent} is running on the comment`);
     thread.innerHTML = `
       <div class="comment fade-in">
         <div class="comment-head"><span class="author">You</span><span class="badge running"><span class="dot-pulse"></span> running</span></div>
-        <p>${escapeHtml(textarea.value.trim() || `${selectedPersona} Make this warmer and more specific to Acme.`)}</p>
-        <div class="agent-line" data-agent-line><span class="badge running"><span class="dot-pulse"></span> running</span><span>${selectedPersona} is working…</span></div>
+        <p>${escapeHtml(textarea.value.trim() || `${selectedAgent} Make this warmer and more specific to Acme.`)}</p>
+        <div class="agent-line" data-agent-line><span class="badge running"><span class="dot-pulse"></span> running</span><span>${selectedAgent} is working…</span></div>
       </div>
     `;
     sendButton.disabled = true;
@@ -204,8 +204,8 @@ export function init(el) {
     if (textarea.value.includes('@')) showMenu();
   });
   menu.addEventListener('click', (event) => {
-    const option = event.target.closest('[data-persona]');
-    if (option) insertPersona(option.dataset.persona);
+    const option = event.target.closest('[data-agent]');
+    if (option) insertAgent(option.dataset.agent);
   });
   sendButton.addEventListener('click', sendComment);
   el.querySelector('[data-reset]').addEventListener('click', () => {
