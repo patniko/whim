@@ -17,6 +17,8 @@ import type { MountCanvasOptions } from './canvas/mount';
 const editor = vi.hoisted(() => ({
   shown: null as null | (MountCanvasOptions & { base: string; edited: boolean }),
   links: [] as string[],
+  /** What each comment says about its worker. */
+  threads: [] as Array<{ threadId: string; label: string }>,
 }));
 
 vi.mock('./canvas/mount', () => {
@@ -48,7 +50,8 @@ vi.mock('./canvas/mount', () => {
     updateCanvasFrontmatter: () => {},
     toggleCanvasMode: () => ({ mode: 'raw' }),
     getCanvasEditorMode: () => 'rendered',
-    setCanvasTheme: () => {}, focusCanvasEditor: () => {}, updateCanvasPresence: () => {}, updateCanvasAgentThreadStatuses: () => {},
+    setCanvasTheme: () => {}, focusCanvasEditor: () => {}, updateCanvasPresence: () => {}, 
+    updateCanvasAgentThreadStatuses: (threads: typeof editor.threads) => { editor.threads = threads; },
     updateCanvasAgentInteractions: () => {}, updateCanvasDecorations: () => {}, updateCanvasAgentUsers: () => {},
   };
 });
@@ -371,6 +374,23 @@ describe('opening and closing documents', () => {
     await settle();
     expect(editor.shown).toBeNull();
     expect($('#canvas-message').textContent).toBe('This space was deleted.');
+  });
+
+  it('says in a comment why its worker failed, until it is asked again', async () => {
+    addSpace('plan');
+    await start('canvas');
+    await openSpace('plan');
+    const worker = { agentId: 'w1', spaceId: 'plan', threadId: 't1' };
+    const status = (status: string, summary: string) => emit('agent:status-changed', { ...worker, status, summary });
+    status('failed', 'Error: Failed native model HTTP request: error sending request for url (https://api.githubcopilot.com)');
+    emit('agent:presence-ended', worker);
+    expect(editor.threads).toMatchObject([{ threadId: 't1', label: "Couldn't reach Copilot. Check your connection and try again." }]);
+
+    status('running', '');
+    expect(editor.threads).toMatchObject([{ threadId: 't1', label: 'Starting…' }]);
+    status('completed', 'Completed');
+    emit('agent:presence-ended', worker);
+    expect(editor.threads).toEqual([]);
   });
 
   it('discards a new space nothing was written in', async () => {

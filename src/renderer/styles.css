@@ -5036,7 +5036,8 @@ body.dark .skill-picker-name {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  border-radius: 999px;
+  /* Round on one line, and still right on two. */
+  border-radius: 13px;
   background: var(--color-accent-subtle);
   color: var(--color-accent-text);
   font-size: var(--fs-label);
@@ -5056,6 +5057,7 @@ body.dark .skill-picker-name {
   color: var(--color-success-text);
 }
 .md-comment-agent-dot {
+  flex: none;
   width: 7px;
   height: 7px;
   border-radius: 999px;

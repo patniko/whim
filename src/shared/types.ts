@@ -128,6 +128,8 @@ export interface CanvasAgentStateSnapshot {
   /** Coarse liveness used to label the thread: cloud agents that survived a
    *  restart are 'active'; local agents whose process is gone are 'failed'. */
   status: 'starting' | 'active' | 'waiting' | 'completed' | 'failed';
+  /** What it last did, or why it stopped. */
+  summary: string;
   /** Content-addressable text anchor for the presence cursor, when known. */
   presenceAnchor?: { prefix?: string; suffix?: string };
   pendingInteractions: PendingCanvasInteraction[];

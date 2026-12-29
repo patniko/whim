@@ -6,7 +6,7 @@ import {
   modifierEventToAccelerator,
 } from './lib/hotkeys';
 import { describeError } from './lib/describe-error';
-import { plainFailure } from './chat/failure-text';
+import { plainFailure, workerSummary } from './chat/failure-text';
 import { icon } from './lib/icon';
 import { isValidTint } from './lib/tint';
 import { DEFAULT_HOTKEYS } from '../shared/hotkeys';
@@ -2837,13 +2837,13 @@ function threadStatusForAgent(agentId: string, status: string): CanvasThreadAgen
   return canvasAgentPresence.has(agentId) ? 'active' : 'starting';
 }
 
-function threadStatusLabel(status: CanvasThreadAgentStatus['status']): string {
+function threadStatusLabel(status: CanvasThreadAgentStatus['status'], summary = ''): string {
   switch (status) {
     case 'starting': return 'Starting…';
     case 'active': return 'Working on this comment';
     case 'waiting': return 'Needs you';
     case 'completed': return 'Done';
-    case 'failed': return 'Failed';
+    case 'failed': return workerSummary({ status, summary }) || 'Failed';
   }
 }
 
@@ -2886,7 +2886,7 @@ async function rehydrateCanvasAgents(spaceId: string): Promise<void> {
   resetCanvasAgentMaps();
 
   for (const agent of snapshot) {
-    const { agentId, threadId, personaHandle, status } = agent;
+    const { agentId, threadId, personaHandle, status, summary } = agent;
     commentThreadAgents.add(agentId);
     commentThreadByAgent.set(agentId, threadId);
     canvasAgentRawStatus.set(
@@ -2898,7 +2898,7 @@ async function rehydrateCanvasAgents(spaceId: string): Promise<void> {
       threadId,
       agentId,
       status,
-      label: threadStatusLabel(status),
+      label: threadStatusLabel(status, summary),
     });
 
     // Show a live presence cursor only for agents that are still alive.
@@ -2924,7 +2924,9 @@ async function rehydrateCanvasAgents(spaceId: string): Promise<void> {
   syncCanvasAgentThreadStatuses();
 }
 
-function updateCommentThreadAgentStatus(agentId: string, rawStatus?: string, explicitThreadId?: string | null): void {
+function updateCommentThreadAgentStatus(
+  agentId: string, rawStatus?: string, explicitThreadId?: string | null, summary?: string,
+): void {
   const threadId = explicitThreadId ?? commentThreadByAgent.get(agentId);
   if (!threadId) return;
   commentThreadAgents.add(agentId);
@@ -2935,7 +2937,7 @@ function updateCommentThreadAgentStatus(agentId: string, rawStatus?: string, exp
     threadId,
     agentId,
     status,
-    label: threadStatusLabel(status),
+    label: threadStatusLabel(status, summary),
   });
   syncCanvasAgentThreadStatuses();
 }
@@ -3019,7 +3021,8 @@ whimAPI.onAgentPresenceStarted((data) => {
 whimAPI.onAgentPresenceEnded((data) => {
   canvasAgentPresence.delete(data.agentId);
   canvasAgentUserMap.delete(data.agentId);
-  clearCommentThreadAgent(data.agentId);
+  // The thread goes on saying why it failed. An answer speaks for itself.
+  if (canvasAgentRawStatus.get(data.agentId) !== 'failed') clearCommentThreadAgent(data.agentId);
   syncCanvasPresence();
 });
 
@@ -3119,7 +3122,7 @@ whimAPI.onAgentStatusChanged((data) => {
   const activeAgentSpaceId = canvasAgentSpaceId();
   if (!data.spaceId || data.spaceId === activeAgentSpaceId) {
     updateAgentPresenceStatus(data.agentId, data.status);
-    updateCommentThreadAgentStatus(data.agentId, data.status, data.threadId);
+    updateCommentThreadAgentStatus(data.agentId, data.status, data.threadId, data.summary);
   }
 
   if (data.status === 'completed' || data.status === 'failed') forgetAppRemote(data.agentId);

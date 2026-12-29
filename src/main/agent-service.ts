@@ -692,6 +692,7 @@ export async function getCanvasAgentState(spaceId: string): Promise<CanvasAgentS
       threadId,
       personaHandle: row.persona_handle ?? '',
       status,
+      summary: live?.summary ?? row.summary,
       ...(live?.commentContext ? { presenceAnchor: live.commentContext.anchor } : {}),
       pendingInteractions: broker.snapshotPendingInteractions(row.id),
     });

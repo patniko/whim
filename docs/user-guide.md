@@ -37,7 +37,8 @@ it open and on top. Drag the pane to the other side of the screen if you'd rathe
 the due date if you mention them. `Shift+Enter` starts a new line.
 
 **Speak** by pressing `Space` while the box is empty, and `Space` again to stop. Your words are turned into text on your
-computer and put in the box, so you can check them first. A recording can be up to 8 minutes long.
+computer and put in the box, so you can check them first. A recording can be up to 8 minutes long, in English. The first one
+takes a little longer, because whim downloads what it needs to understand you.
 
 **Start with a blank page** by pressing `Enter` in an empty box. If you don't write anything, the space is thrown away.
 
