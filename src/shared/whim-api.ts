@@ -65,18 +65,13 @@ export interface WhimAPI {
   list(): Promise<IpcCommandResult<'space:list'>>;
   listSpacePage(request?: import('./paging').SpacePageRequest): Promise<IpcCommandResult<'space:list-page'>>;
   getSpace(id: string): Promise<IpcCommandResult<'space:get'>>;
-  listEventPage(request?: import('./paging').PageRequest): Promise<IpcCommandResult<'space:events-page'>>;
   listActivityPage(request?: import('./paging').ActivityPageRequest): Promise<IpcCommandResult<'activity:list-page'>>;
   update(id: string, updates: IpcCommandArgs<'space:update'>[1]): Promise<IpcCommandResult<'space:update'>>;
   delete(id: string): Promise<IpcCommandResult<'space:delete'>>;
   dismissRecurrence(id: string): Promise<IpcCommandResult<'space:dismiss-recurrence'>>;
-  listEvents(limit?: number): Promise<IpcCommandResult<'space:events'>>;
   activityStats(windowDays?: number): Promise<IpcCommandResult<'activity:stats'>>;
   resolveDate(dateText: string): Promise<IpcCommandResult<'space:resolve-date'>>;
-  classifyInput(text: string): Promise<IpcCommandResult<'space:classify'>>;
-  searchSpaces(query: string): Promise<IpcCommandResult<'space:search'>>;
   unarchive(id: string): Promise<IpcCommandResult<'space:unarchive'>>;
-  summarizeTitle(canvasContent: string): Promise<IpcCommandResult<'space:summarize-title'>>;
 
   // ── Voice ────────────────────────────────────────────────
   transcribe(audioData: number[]): Promise<IpcCommandResult<'voice:transcribe'>>;
@@ -157,7 +152,6 @@ export interface WhimAPI {
   canvasHistory(spaceId: string): Promise<IpcCommandResult<'canvas:history'>>;
   canvasRestore(spaceId: string, sha: string): Promise<IpcCommandResult<'canvas:restore'>>;
   canvasPreviewVersion(spaceId: string, sha: string): Promise<IpcCommandResult<'canvas:preview-version'>>;
-  readActivityLog(spaceId: string): Promise<{ events: any[]; error?: string }>;
   pasteFile(spaceId: string, filename: string, dataArray: number[]): Promise<IpcCommandResult<'canvas:paste-file'>>;
   readFile(spaceId: string, relativePath: string): Promise<{ data?: number[]; mimeType?: string; error?: string }>;
   openSpaceFolder(spaceId: string): Promise<void>;
@@ -179,7 +173,6 @@ export interface WhimAPI {
   selectFolder(options?: { title?: string }): Promise<IpcCommandResult<'dialog:select-folder'>>;
 
   // ── Agent ────────────────────────────────────────────────
-  launchAgent(spaceId: string, selectedText: string, anchor: AgentAnchor, options?: { repo?: string; model?: string }): Promise<IpcCommandResult<'agent:launch'>>;
   launchDocumentAgent(spaceId: string, options?: { personaHandle?: string | null; promptOverride?: string }): Promise<IpcCommandResult<'agent:launch-document'>>;
   launchCommentAgent(spaceId: string, commentBody: string, quotedText: string, anchor: AgentAnchor, personaHandle: string, threadId: string | null): Promise<IpcCommandResult<'agent:launch-from-comment'>>;
   listAgents(spaceId: string): Promise<IpcCommandResult<'agent:list'>>;
@@ -191,16 +184,13 @@ export interface WhimAPI {
   abortAgent(agentId: string): Promise<IpcCommandResult<'agent:abort'>>;
   openAgentCli(agentId: string): Promise<IpcCommandResult<'agent:open-cli'>>;
   quickLaunchAgent(...args: IpcCommandArgs<'agent:quick-launch'>): Promise<IpcCommandResult<'agent:quick-launch'>>;
-  listAllAgents(): Promise<IpcCommandResult<'agent:list-all'>>;
   listAgentPage(request?: import('./paging').AgentPageRequest): Promise<IpcCommandResult<'agent:list-page'>>;
   /** Every prompt still waiting for the user, across all agents. */
   getPendingInteractions(): Promise<IpcCommandResult<'agent:pending-interactions'>>;
   getAgent(agentId: string): Promise<IpcCommandResult<'agent:get'>>;
   getAgentHistoryPage(agentId: string, request?: import('./paging').PageRequest): Promise<IpcCommandResult<'agent:history-page'>>;
   deleteAgentSession(agentId: string): Promise<IpcCommandResult<'agent:delete-session'>>;
-  launchCloudAgent(spaceId: string, prompt: string): Promise<IpcCommandResult<'agent:launch-cloud'>>;
   getCloudJobStatus(agentId: string): Promise<IpcCommandResult<'agent:cloud-status'>>;
-  getAgentHistory(agentId: string): Promise<IpcCommandResult<'agent:get-history'>>;
   getAgentWorkingDir(agentId: string): Promise<string | null>;
   setAgentYolo(agentId: string, enabled: boolean): Promise<IpcCommandResult<'agent:set-yolo'>>;
   enableRemote(agentId: string): Promise<IpcCommandResult<'agent:enable-remote'>>;
@@ -212,9 +202,6 @@ export interface WhimAPI {
   setAppRemote(enabled: boolean): Promise<IpcCommandResult<'app:set-remote'>>;
   getAppRemoteStatus(): Promise<IpcCommandResult<'app:get-remote-status'>>;
   onAppRemoteChanged(callback: (data: { enabled: boolean; agents: Array<{ agentId: string; url?: string }> }) => void): () => void;
-
-  // ── CLI session ──────────────────────────────────────────
-  launchCliSession(): Promise<IpcCommandResult<'cli:launch-session'>>;
 
   // ── Chat ─────────────────────────────────────────────────
   sendChatMessage(...args: IpcCommandArgs<'chat:send-message'>): Promise<IpcCommandResult<'chat:send-message'>>;
@@ -255,9 +242,6 @@ export interface WhimAPI {
 
   // ── Canvas child pages ──────────────────────────────────
   createPage(spaceId: string, pageName: string): Promise<{ success: boolean; page: string; error?: string }>;
-  readPage(spaceId: string, pageName: string): Promise<{ content: string; error?: string }>;
-  writePage(...args: IpcCommandArgs<'canvas:write-page'>): Promise<IpcCommandResult<'canvas:write-page'>>;
-  closePage(...args: IpcCommandArgs<'canvas:close-page'>): Promise<IpcCommandResult<'canvas:close-page'>>;
   listPages(spaceId: string): Promise<{ pages: string[]; error?: string }>;
   openPageWindow(target: { kind: 'page'; spaceId: string; page: string; title: string }): void;
   openLink(spaceId: string, url: string): Promise<{ action: string; error?: string }>;
@@ -297,7 +281,6 @@ export interface WhimAPI {
   onNotificationApprovalClicked(callback: (data: IpcEventPayload<'notification:approval-clicked'>) => void): () => void;
   onAgentPresenceStarted(callback: (data: IpcEventPayload<'agent:presence-started'>) => void): () => void;
   onAgentPresenceEnded(callback: (data: IpcEventPayload<'agent:presence-ended'>) => void): () => void;
-  onAgentReplyReady(callback: (data: IpcEventPayload<'agent:reply-ready'>) => void): () => void;
   onCanvasContentUpdated(callback: (data: IpcEventPayload<'canvas:content-updated'>) => void): () => void;
   /** Fires when a run publishes or updates an artifact. */
   onCanvasArtifactPublished(callback: (data: IpcEventPayload<'canvas-artifact:published'>) => void): () => void;
@@ -310,8 +293,6 @@ export interface WhimAPI {
 
   // ── Skills ──────────────────────────────────────────────
   listSkills(): Promise<IpcCommandResult<'skill:list'>>;
-  readSkill(skillId: string): Promise<IpcCommandResult<'skill:read'>>;
-  writeSkill(skillId: string, frontmatter: Record<string, unknown>, body: string): Promise<IpcCommandResult<'skill:write'>>;
   createSkill(name: string): Promise<IpcCommandResult<'skill:create'>>;
   createSkillFromPrompt(description: string): Promise<IpcCommandResult<'skill:create-from-prompt'>>;
   deleteSkill(skillId: string): Promise<IpcCommandResult<'skill:delete'>>;
@@ -376,19 +357,14 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
     list: () => ipcRenderer.invoke('space:list'),
     listSpacePage: (request) => ipcRenderer.invoke('space:list-page', request),
     getSpace: (id) => ipcRenderer.invoke('space:get', id),
-    listEventPage: (request) => ipcRenderer.invoke('space:events-page', request),
     listActivityPage: (request) => ipcRenderer.invoke('activity:list-page', request),
     update: (id, updates) =>
       ipcRenderer.invoke('space:update', id, updates),
     delete: (id) => ipcRenderer.invoke('space:delete', id),
     dismissRecurrence: (id) => ipcRenderer.invoke('space:dismiss-recurrence', id),
-    listEvents: (limit?) => ipcRenderer.invoke('space:events', limit),
     activityStats: (windowDays?) => ipcRenderer.invoke('activity:stats', windowDays),
     resolveDate: (dateText) => ipcRenderer.invoke('space:resolve-date', dateText),
-    classifyInput: (text) => ipcRenderer.invoke('space:classify', text),
-    searchSpaces: (query) => ipcRenderer.invoke('space:search', query),
     unarchive: (id) => ipcRenderer.invoke('space:unarchive', id),
-    summarizeTitle: (canvasContent) => ipcRenderer.invoke('space:summarize-title', canvasContent),
 
     // ── Voice ────────────────────────────────────────────────
     transcribe: (audioData) => ipcRenderer.invoke('voice:transcribe', audioData),
@@ -468,7 +444,6 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
     canvasHistory: (spaceId) => ipcRenderer.invoke('canvas:history', spaceId),
     canvasRestore: (spaceId, sha) => ipcRenderer.invoke('canvas:restore', spaceId, sha),
     canvasPreviewVersion: (spaceId, sha) => ipcRenderer.invoke('canvas:preview-version', spaceId, sha),
-    readActivityLog: (spaceId) => ipcRenderer.invoke('canvas:read-activity-log', spaceId),
     pasteFile: (spaceId, filename, dataArray) =>
       ipcRenderer.invoke('canvas:paste-file', spaceId, filename, dataArray),
     readFile: (spaceId, relativePath) =>
@@ -493,8 +468,6 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
     selectFolder: (options) => ipcRenderer.invoke('dialog:select-folder', options),
 
     // ── Agent ────────────────────────────────────────────────
-    launchAgent: (spaceId, selectedText, anchor, options?) =>
-      ipcRenderer.invoke('agent:launch', spaceId, selectedText, anchor, options),
     launchDocumentAgent: (spaceId, options?) =>
       ipcRenderer.invoke('agent:launch-document', spaceId, options),
     launchCommentAgent: (spaceId, commentBody, quotedText, anchor, personaHandle, threadId) =>
@@ -521,16 +494,10 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
     getPendingInteractions: () => ipcRenderer.invoke('agent:pending-interactions'),
     getAgent: (agentId) => ipcRenderer.invoke('agent:get', agentId),
     getAgentHistoryPage: (agentId, request) => ipcRenderer.invoke('agent:history-page', agentId, request),
-    listAllAgents: () =>
-      ipcRenderer.invoke('agent:list-all'),
     deleteAgentSession: (agentId) =>
       ipcRenderer.invoke('agent:delete-session', agentId),
-    launchCloudAgent: (spaceId, prompt) =>
-      ipcRenderer.invoke('agent:launch-cloud', spaceId, prompt),
     getCloudJobStatus: (agentId) =>
       ipcRenderer.invoke('agent:cloud-status', agentId),
-    getAgentHistory: (agentId) =>
-      ipcRenderer.invoke('agent:get-history', agentId),
     getAgentWorkingDir: (agentId) =>
       ipcRenderer.invoke('agent:get-working-dir', agentId),
     setAgentYolo: (agentId, enabled) =>
@@ -550,10 +517,6 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
     getAppRemoteStatus: () =>
       ipcRenderer.invoke('app:get-remote-status'),
     onAppRemoteChanged: (callback) => subscribe('app:remote-changed', callback),
-
-    // ── CLI session ──────────────────────────────────────────
-    launchCliSession: () =>
-      ipcRenderer.invoke('cli:launch-session'),
 
     // ── Chat ─────────────────────────────────────────────────
     sendChatMessage: (agentId, prompt, attachments?) =>
@@ -603,9 +566,6 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
 
     // ── Canvas child pages ──────────────────────────────────
     createPage: (spaceId, pageName) => ipcRenderer.invoke('canvas:create-page', spaceId, pageName),
-    readPage: (spaceId, pageName) => ipcRenderer.invoke('canvas:read-page', spaceId, pageName),
-    writePage: (...args) => ipcRenderer.invoke('canvas:write-page', ...args),
-    closePage: (...args) => ipcRenderer.invoke('canvas:close-page', ...args),
     listPages: (spaceId) => ipcRenderer.invoke('canvas:list-pages', spaceId),
     openPageWindow: (target) => ipcRenderer.send('canvas-window:open-page', target),
     openLink: (spaceId, url) => ipcRenderer.invoke('canvas:open-link', spaceId, url),
@@ -642,7 +602,6 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
     onNotificationApprovalClicked: (callback) => subscribe('notification:approval-clicked', callback),
     onAgentPresenceStarted: (callback) => subscribe('agent:presence-started', callback),
     onAgentPresenceEnded: (callback) => subscribe('agent:presence-ended', callback),
-    onAgentReplyReady: (callback) => subscribe('agent:reply-ready', callback),
     onCanvasContentUpdated: (callback) => subscribe('canvas:content-updated', callback),
     onCanvasArtifactPublished: (callback) => subscribe('canvas-artifact:published', callback),
 
@@ -654,8 +613,6 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
 
     // ── Skills ──────────────────────────────────────────────
     listSkills: () => ipcRenderer.invoke('skill:list'),
-    readSkill: (skillId) => ipcRenderer.invoke('skill:read', skillId),
-    writeSkill: (skillId, frontmatter, body) => ipcRenderer.invoke('skill:write', skillId, frontmatter, body),
     createSkill: (name) => ipcRenderer.invoke('skill:create', name),
     createSkillFromPrompt: (description) => ipcRenderer.invoke('skill:create-from-prompt', description),
     deleteSkill: (skillId) => ipcRenderer.invoke('skill:delete', skillId),
