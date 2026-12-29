@@ -163,8 +163,8 @@ let parseSession: CopilotSession | null = null;
 let recurrenceSession: CopilotSession | null = null;
 let recallSession: CopilotSession | null = null;
 
-const PARSE_SYSTEM_MESSAGE = `You are an space parser. Given user input that may range from a short phrase to a long voice transcript (covering initiatives, goals, overviews, etc.), extract structured fields.
-The user's current local time will be provided for resolving relative dates.
+const PARSE_SYSTEM_MESSAGE = `You are a space parser. Given user input that may range from a short phrase to a long voice transcript (covering initiatives, goals, overviews, etc.), extract structured fields.
+The user's current local time will be provided for resolving relative dates. Dates mean the user's local calendar; a date without a time means 23:59 local time on that day.
 
 Return ONLY a JSON object with these fields (no markdown, no explanation):
 - "title": a concise, action-oriented title (max ~10 words) that captures the core space
@@ -174,11 +174,12 @@ Return ONLY a JSON object with these fields (no markdown, no explanation):
 
 Examples:
 Input: "make a powerpoint deck for Acme by Friday"
-(Current local time: 2026-04-16T10:00:00-07:00, Wednesday)
-Output: {"title":"Create PowerPoint deck for Acme","client":"Acme","due_at":"Friday","due_at_utc":"2026-04-18T23:59:00Z"}
+(Current local time: 2026-04-16T10:00:00-07:00, Thursday)
+Output: {"title":"Create PowerPoint deck for Acme","client":"Acme","due_at":"Friday","due_at_utc":"2026-04-18T06:59:00Z"}
 
 Input: "I've been thinking about the roadmap for next quarter. We need to align with the Contoso team on their API changes, finalize the migration plan, and get the security audit done before end of month. The main priority is making sure we don't break existing integrations."
-Output: {"title":"Plan Q3 roadmap and Contoso API alignment","client":"Contoso","due_at":"End of month","due_at_utc":"2026-04-30T23:59:00Z"}
+(Current local time: 2026-04-16T10:00:00-07:00, Thursday)
+Output: {"title":"Plan Q3 roadmap and Contoso API alignment","client":"Contoso","due_at":"End of month","due_at_utc":"2026-05-01T06:59:00Z"}
 
 Input: "review the PR"
 Output: {"title":"Review the PR","client":null,"due_at":null,"due_at_utc":null}`;
@@ -471,27 +472,22 @@ function extractJson(text: string): any | null {
   try { return JSON.parse(match[0]); } catch { return null; }
 }
 
-function isValidIso8601(s: string | null | undefined): boolean {
-  if (!s) return false;
-  const d = new Date(s);
-  return !isNaN(d.getTime()) && /^\d{4}-\d{2}-\d{2}T/.test(s);
+/** A model's UTC timestamp in the form whim stores, or null when it is not a date and time. */
+function toUtcTimestamp(value: unknown): string | null {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) return null;
+  const time = new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value) ? value : `${value}Z`);
+  return Number.isNaN(time.getTime()) ? null : time.toISOString();
 }
 
-function getLocalTimeContext(): string {
-  const now = new Date();
-  const local = now.toLocaleString('en-US', {
-    weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
-    hour: '2-digit', minute: '2-digit', timeZoneName: 'short'
-  });
-  return `Current local time: ${now.toISOString().replace('Z', '')}${getTimezoneOffsetString()} (${local})\nCurrent UTC: ${now.toISOString()}`;
-}
-
-function getTimezoneOffsetString(): string {
-  const offset = new Date().getTimezoneOffset();
-  const sign = offset <= 0 ? '+' : '-';
-  const hrs = String(Math.floor(Math.abs(offset) / 60)).padStart(2, '0');
-  const mins = String(Math.abs(offset) % 60).padStart(2, '0');
-  return `${sign}${hrs}:${mins}`;
+/** The user's own clock, so that "tomorrow" means their tomorrow and not the UTC one. */
+export function getLocalTimeContext(now = new Date()): string {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  const offset = -now.getTimezoneOffset();
+  const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const time = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+  const zone = `${offset < 0 ? '-' : '+'}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`;
+  return `Current local time: ${date}T${time}${zone}, ${now.toLocaleDateString('en-US', { weekday: 'long' })} `
+    + `(${Intl.DateTimeFormat().resolvedOptions().timeZone})\nCurrent UTC: ${now.toISOString()}`;
 }
 
 export async function parseSpaceWithAI(rawText: string): Promise<ParsedSpace> {
@@ -513,13 +509,11 @@ export async function parseSpaceWithAI(rawText: string): Promise<ParsedSpace> {
       return { description: rawText, client: null, due_at: null, due_at_utc: null };
     }
 
-    const due_at_utc = isValidIso8601(parsed.due_at_utc) ? parsed.due_at_utc : null;
-
     return {
       description: parsed.title || parsed.description || rawText,
       client: parsed.client || null,
       due_at: parsed.due_at || null,
-      due_at_utc,
+      due_at_utc: toUtcTimestamp(parsed.due_at_utc),
     };
   } catch (err) {
     console.error('[copilot-sdk] Parse failed:', err);
@@ -550,7 +544,7 @@ Input: "${dateText}"`,
 
     return {
       due_at: parsed.due_at || dateText,
-      due_at_utc: isValidIso8601(parsed.due_at_utc) ? parsed.due_at_utc : null,
+      due_at_utc: toUtcTimestamp(parsed.due_at_utc),
     };
   } catch (err) {
     console.error('[copilot-sdk] Date resolve failed:', err);
@@ -593,7 +587,7 @@ Should this space recur? If yes, when is the next due date?`,
       should_recur: !!parsed.should_recur,
       reasoning: parsed.reasoning || '',
       next_due: parsed.next_due || null,
-      next_due_utc: isValidIso8601(parsed.next_due_utc) ? parsed.next_due_utc : null,
+      next_due_utc: toUtcTimestamp(parsed.next_due_utc),
     };
 
     // Sanity: next due must be after completion

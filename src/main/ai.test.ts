@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import * as os from 'os';
 import * as path from 'path';
 import type { SandboxPolicy } from '../shared/ipc-contract';
@@ -26,7 +26,7 @@ vi.mock('./session', () => ({
   resolveCopilotCliPath: vi.fn(() => '/mock/cli'),
 }));
 
-import { previewSandboxConfig, buildRuntimeSandboxConfig } from './ai';
+import { previewSandboxConfig, buildRuntimeSandboxConfig, getLocalTimeContext } from './ai';
 
 const basePolicy: SandboxPolicy = {
   scopeToSpaceFolder: true,
@@ -185,5 +185,17 @@ describe('buildRuntimeSandboxConfig', () => {
   it('produces a payload accepted by session.rpc.options.update (JSON-serializable)', () => {
     const cfg = buildRuntimeSandboxConfig(true, '/tmp/work', basePolicy);
     expect(() => JSON.stringify(cfg)).not.toThrow();
+  });
+});
+
+describe('getLocalTimeContext', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    ['America/Los_Angeles', '2026-04-17T05:30:00Z', '2026-04-16T22:30:00-07:00, Thursday (America/Los_Angeles)'],
+    ['Australia/Adelaide', '2026-12-31T20:00:00Z', '2027-01-01T06:30:00+10:30, Friday (Australia/Adelaide)'],
+  ])('gives the wall clock in %s, also when UTC is on another day', (zone, now, expected) => {
+    vi.stubEnv('TZ', zone);
+    expect(getLocalTimeContext(new Date(now)).split('\n')[0]).toBe(`Current local time: ${expected}`);
   });
 });

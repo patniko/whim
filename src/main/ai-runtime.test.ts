@@ -17,7 +17,11 @@ vi.mock('fs', async () => {
 });
 
 const spawned: { opts: Record<string, unknown>; started: number; stopped: number }[] = [];
-const startupBehavior = vi.hoisted(() => ({ start: vi.fn(async () => {}), listModels: vi.fn(async (): Promise<unknown[]> => []) }));
+const startupBehavior = vi.hoisted(() => ({
+  start: vi.fn(async () => {}),
+  listModels: vi.fn(async (): Promise<unknown[]> => []),
+  reply: '',
+}));
 
 // Identifiable connection stubs so tests can assert how the SDK was configured.
 vi.mock('@microsoft/copilot-sdk', () => ({
@@ -30,7 +34,9 @@ vi.mock('@microsoft/copilot-sdk', () => ({
     async start(): Promise<void> { this.record.started++; await startupBehavior.start(); }
     async stop(): Promise<Error[]> { this.record.stopped++; return []; }
     get rpc() { return { models: { list: async () => ({ models: await startupBehavior.listModels() }) } }; }
-    async createSession(): Promise<unknown> { return { disconnect: async () => {} }; }
+    async createSession(): Promise<unknown> {
+      return { disconnect: async () => {}, sendAndWait: async () => ({ data: { content: startupBehavior.reply } }) };
+    }
   },
   CopilotSession: class {},
   RuntimeConnection: {
@@ -54,6 +60,7 @@ import {
   getEphemeralCopilotClient,
   getCopilotClient,
   listModelsDetailed,
+  parseSpaceWithAI,
   resetAfterAuthChange,
 } from './ai';
 import { disposeAhpHost } from './ahp-host';
@@ -191,6 +198,16 @@ describe('client lifecycle', () => {
   it('asks for a GitHub sign-in when the runtime is signed out', async () => {
     startupBehavior.listModels.mockRejectedValue(new Error('Not authenticated. Please authenticate first.'));
     await expect(listModelsDetailed()).resolves.toEqual({ models: [], error: 'Sign in to GitHub to load models.' });
+  });
+
+  it.each([
+    ['2026-04-17T23:59:00-07:00', '2026-04-18T06:59:00.000Z'],
+    ['2026-04-18T06:59:00', '2026-04-18T06:59:00.000Z'],
+    ['next Friday', null],
+  ])('stores a due date answered as %s in UTC', async (due_at_utc, expected) => {
+    startupBehavior.reply = JSON.stringify({ title: 'Deck', due_at: 'Friday', due_at_utc });
+    await initCopilot();
+    await expect(parseSpaceWithAI('deck by Friday')).resolves.toMatchObject({ due_at: 'Friday', due_at_utc: expected });
   });
 
   it("lists the current account's models rather than the first answer it got", async () => {
