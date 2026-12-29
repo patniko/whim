@@ -34,10 +34,10 @@ function iconForType(agentType: SubagentType): string {
 }
 
 const STATUS_COLORS: Record<string, string> = {
-  running: 'var(--color-success-text)',
-  idle: 'var(--color-warning-text)',
-  completed: 'var(--color-info-text)',
-  failed: 'var(--color-danger-text)',
+  running: 'var(--color-success)',
+  idle: 'var(--color-warning)',
+  completed: 'var(--color-info)',
+  failed: 'var(--color-danger)',
   cancelled: 'var(--text-faint)',
 };
 

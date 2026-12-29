@@ -57,7 +57,9 @@ declare const whimAPI: {
   approveAgent(agentId: string, requestId: string, approved: boolean): Promise<void>;
   deleteAgentSession(agentId: string): Promise<{ ok?: boolean; error?: string }>;
   resolveSandboxBlock(agentId: string, requestId: string, decision: 'allow-once' | 'allow-for-session' | 'disable'): Promise<{ ok?: boolean; error?: string }>;
-  /** Open the Settings window at the agent with this handle. */
+  /** Cross-window: ask main window to open the sandbox section of the
+   *  persona editor for the given handle. Wired by main/preload.ts +
+   *  window-manager.ts via `main-window:open-persona-sandbox-editor`. */
   openPersonaSandboxEditor(personaHandle: string): void;
   [key: string]: any;
 };
