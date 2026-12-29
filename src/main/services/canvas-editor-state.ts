@@ -88,14 +88,19 @@ async function withDocument<T>(documentId: string, run: (document: DocumentFile)
     try {
       return await withDocumentFile(document.filePath, () => run(document));
     } catch (error) {
-      if (attempt >= MAX_ATTEMPTS || !/merge_stale|ENOENT/.test(String(error))) throw error;
+      const isMissing = String(error).includes('ENOENT');
+      if (!isMissing && !String(error).includes('merge_stale')) throw error;
+      if (attempt >= MAX_ATTEMPTS) throw isMissing ? deleted(documentId) : error;
     }
   }
 }
 
-async function readText({ filePath, workspace }: DocumentFile): Promise<string | undefined> {
+const readExisting = ({ filePath, workspace }: DocumentFile) => readDocument(filePath, workspace);
+
+/** A document's text, or undefined if its file doesn't exist. */
+async function readText(document: DocumentFile): Promise<string | undefined> {
   try {
-    return await readDocument(filePath, workspace);
+    return await readExisting(document);
   } catch (error) {
     if (String(error).includes('ENOENT')) return undefined;
     throw error;
@@ -124,8 +129,7 @@ export async function readDocumentText(documentId: string): Promise<string> {
 /** Read a document for a client that will show it, and keep the client up to date. */
 export async function openDocument(documentId: string): Promise<string> {
   return withDocument(documentId, async document => {
-    const content = await readText(document);
-    if (content === undefined) throw deleted(documentId);
+    const content = await readExisting(document);
     rememberServed(documentId, content);
     documentOpened(document, content);
     return content;
@@ -168,8 +172,7 @@ export async function editDocument(
   edit: (content: string) => string,
 ): Promise<boolean> {
   return withDocument(documentId, async document => {
-    const current = await readText(document);
-    if (current === undefined) throw new Error(`${document.filePath} no longer exists`);
+    const current = await readExisting(document);
     const content = edit(current);
     if (content === current) return false;
     await writeText(document, content, current);

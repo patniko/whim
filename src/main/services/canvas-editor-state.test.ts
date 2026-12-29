@@ -13,7 +13,7 @@ vi.mock('../config', () => ({ getConfigValue: (key: string) => ({ workspace: app
 vi.mock('../window-manager', () => ({ openFileInNewWindow: vi.fn(), isWorkspaceMdFile: () => true }));
 
 import { removeFolder, untilNoticed } from '../fixtures/real-workers.mjs';
-import { stopAllWatchers } from '../canvas-watcher';
+import { stopAllWatchers, withDocumentFile } from '../canvas-watcher';
 import { registerCanvasHandlers } from '../ipc/canvas-handlers';
 import { callRegisteredHandler } from '../ipc/registry';
 import { closeDatabase, createSpace, deleteSpace, getSpaceSummary, indexSkills, initDatabase, withStorageBarrier } from '../storage';
@@ -169,6 +169,22 @@ describe('saving', () => {
     expect(await textOf(space.id)).toBe(content);
     fs.writeFileSync(await fileOf(space.id), long);
     expect(await call('canvas:read', space.id)).toEqual({ content: '', error: expect.stringContaining('up to 8 MB') });
+  });
+
+  it('finds a space that is completed right when it is opened or edited', async () => {
+    const file = await fileOf(space.id);
+    let release!: () => void;
+    // Both have found the file by now, and wait to use it.
+    const busy = withDocumentFile(file, () => new Promise<void>(resolve => { release = resolve; }));
+    const reply = editDocument({ documentId: space.id }, text => `${text}Reply\n`);
+    const opened = call('canvas:read', space.id);
+    await getSpaceSummary(space.id);
+    await completeSpace(space, {});
+    release();
+    await busy;
+    expect(await reply).toBe(true);
+    expect(await opened).toEqual({ content: '# Plan\n\nFirst\n\nSecond\nReply\n' });
+    expect(fs.existsSync(file)).toBe(false);
   });
 
   it('updates the title in the list', async () => {
