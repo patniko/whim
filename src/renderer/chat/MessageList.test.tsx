@@ -39,10 +39,9 @@ beforeEach(() => {
   });
   vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
   vi.stubGlobal('ResizeObserver', class {
-    private nodes: Element[] = [];
-    constructor(private callback: () => void) {}
-    observe(node: Element) { this.nodes.push(node); observers.set(node, this.callback); }
-    disconnect() { this.nodes.forEach(node => observers.delete(node)); }
+    constructor(private callback: (entries: Array<{ target: Element }>) => void) {}
+    observe(node: Element) { observers.set(node, () => this.callback([{ target: node }])); }
+    unobserve(node: Element) { observers.delete(node); }
   });
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
@@ -100,10 +99,11 @@ describe('windowed chat components', () => {
     expect(host.querySelectorAll('[data-message-id]').length).toBeLessThanOrEqual(80);
     expect(host.textContent).toContain('synthetic 999');
     const count = renderCounts.get('synthetic 998');
+    heights.set('999', 196);
     render([...items.slice(0, -1), { ...items[999], content: 'changed', type: 'assistant', isStreaming: true }]);
     expect(renderCounts.get('synthetic 998')).toBe(count);
     expect(host.textContent).toContain('changed');
-    expect(view().scrollTop).toBe(99_400);
+    expect(view().scrollTop).toBe(99_500);
   });
 
   it('preserves the visible anchor on prepend and on measured height changes above it', () => {
@@ -116,6 +116,15 @@ describe('windowed chat components', () => {
     expect(view().scrollTop).toBe(20_117);
     render([...all, { id: 'new', type: 'assistant', content: 'tail', isStreaming: true, timestamp: '' }]);
     expect(view().scrollTop).toBe(20_117);
+  });
+
+  it('makes room for a tile that grew before the browser draws it, not a frame later', () => {
+    render(messages(20));
+    scroll(400);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false);
+    heights.set('5', 296);
+    observers.get(row('5'))!();
+    expect(row('6').style.top).toBe('800px');
   });
 
   it('keeps pending approval/input/elicitation/sandbox controls mounted and preserves form drafts', () => {
@@ -189,6 +198,20 @@ describe('where the reader is', () => {
     scroll(end());
     stream('done', 1500);
     expect(view().scrollTop).toBe(end());
+  });
+
+  it('counts the end they saw as the end, even if more arrived in that moment', () => {
+    render(messages(50));
+    wheel(-1000);
+    render(messages(55));
+    scroll(4400);
+    expect(view().scrollTop).toBe(4900);
+
+    wheel(-1000);
+    render(messages(60));
+    wheel(-20);
+    scroll(4900);
+    expect(view().scrollTop).toBe(4900);
   });
 
   it('never moves what they are reading when rows above turn out taller or shorter than expected', () => {
