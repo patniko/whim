@@ -19,6 +19,7 @@ import { Plugin, PluginKey, Selection, TextSelection, type Command, type EditorS
 import { Fragment, Slice, type Node as ProseNode } from '@milkdown/kit/prose/model';
 import { closeHistory } from '@milkdown/kit/prose/history';
 import { MilkdownProvider, Milkdown, useEditor } from '@milkdown/react';
+import { DEFAULT_MARKDOWN_TITLE } from '../../../shared/markdown-title';
 import { eventMatchesAccelerator } from '../../lib/hotkeys';
 import { isWebRemote } from '../../transport-mode';
 import { decodeAddress, markdownLink, nextPlace, type TextEditorHandle } from '../text-editor';
@@ -137,6 +138,28 @@ function titleBlock(doc: ProseNode): ProseNode | undefined {
   return doc.children.find(node => !node.isTextblock || node.content.size > 0);
 }
 
+/** The "Untitled" of a document that says nothing else. It is there to be replaced. */
+function placeholderTitle(doc: ProseNode): TextRange | null {
+  const only = doc.childCount === 1 ? doc.firstChild! : null;
+  return only?.type.name === 'heading' && only.textContent === DEFAULT_MARKDOWN_TITLE ? { from: 1, to: 1 + only.content.size } : null;
+}
+
+/**
+ * Start a line where the user clicked below the text. Without it, they would go
+ * on writing in the title, list or code that is last. It isn't an edit until
+ * there is text in it.
+ */
+function startLineBelow(view: EditorView, event: MouseEvent): boolean {
+  const { doc, schema, selection, tr } = view.state;
+  const last = doc.lastChild;
+  if (event.target !== view.dom || !selection.empty || !last || last.type.name === 'paragraph') return false;
+  const block = view.nodeDOM(doc.content.size - last.nodeSize);
+  if (!(block instanceof HTMLElement) || event.clientY <= block.getBoundingClientRect().bottom) return false;
+  tr.insert(doc.content.size, schema.nodes.paragraph.create()).setMeta('addToHistory', false);
+  view.dispatch(tr.setSelection(Selection.atEnd(tr.doc)));
+  return true;
+}
+
 /** The box around a range. Unlike the coordinates of its ends, it covers every line in between. */
 function rangeRect(view: EditorView, { from, to }: TextRange): Rect | null {
   try {
@@ -210,7 +233,8 @@ const MilkdownInner = forwardRef<MilkdownEditorHandle, MilkdownEditorProps>(
     const { loading, get } = useEditor((root) => {
       const reportSelection = ({ state }: EditorView, byUser: boolean) => {
         const { from, to, empty } = state.selection;
-        host.current.onSelectionChange?.(!empty && !!state.doc.textBetween(from, to, '\n', '\uFFFC').trim());
+        const waiting = !caretPlacedRef.current && !!placeholderTitle(state.doc);
+        host.current.onSelectionChange?.(!empty && !waiting && !!state.doc.textBetween(from, to, '\n', '\uFFFC').trim());
         host.current.onMentionQuery?.(detectMention(state));
         // An outside change must not close a comment the user is writing in.
         if (byUser && empty) host.current.onCommentActivate?.(commentAt(state, from));
@@ -265,6 +289,7 @@ const MilkdownInner = forwardRef<MilkdownEditorHandle, MilkdownEditorProps>(
       };
 
       const onClick = (view: EditorView, event: MouseEvent): boolean => {
+        if (!readOnly && startLineBelow(view, event)) return true;
         const link = (event.target as HTMLElement | null)?.closest?.('a');
         const href = link?.getAttribute('data-canvas-href') || link?.getAttribute('href');
         if (!href) return false;
@@ -401,6 +426,12 @@ const MilkdownInner = forwardRef<MilkdownEditorHandle, MilkdownEditorProps>(
 
     const viewOf = () => get()?.ctx.get(editorViewCtx);
 
+    const focusText = (view: EditorView) => {
+      const title = caretPlacedRef.current ? null : placeholderTitle(view.state.doc);
+      if (title) view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, title.from, title.to)));
+      view.focus();
+    };
+
     const runCommand = (command: Command) => {
       const view = viewOf();
       if (!view) return;
@@ -433,7 +464,7 @@ const MilkdownInner = forwardRef<MilkdownEditorHandle, MilkdownEditorProps>(
     useEffect(() => {
       if (loading) return;
       if (contentRef.current !== initialContent) runIsolated('content', showContent);
-      if (focusWhenReadyRef.current) viewOf()?.focus();
+      if (focusWhenReadyRef.current) focusText(viewOf()!);
     }, [loading]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const dispatchMeta = (key: PluginKey, value: unknown) => {
@@ -545,7 +576,7 @@ const MilkdownInner = forwardRef<MilkdownEditorHandle, MilkdownEditorProps>(
         openLinkEditor,
         focus: () => {
           const view = viewOf();
-          if (view) view.focus();
+          if (view) focusText(view);
           else focusWhenReadyRef.current = true;
         },
       };

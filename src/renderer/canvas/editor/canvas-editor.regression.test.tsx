@@ -186,6 +186,40 @@ describe('canvas editor — what it reports', () => {
     }
   });
 
+  /** The editor's view, for what a user does with the keyboard and the mouse. */
+  async function renderView(initialContent: string, props: Partial<React.ComponentProps<typeof MilkdownEditor>>) {
+    const make = vi.spyOn(Editor, 'make');
+    const editor = await render(initialContent, props);
+    const view = (make.mock.results[0].value as Editor).ctx.get(editorViewCtx);
+    make.mockRestore();
+    const type = (text: string) => act(() => { view.dispatch(view.state.tr.insertText(text)); });
+    return { editor, view, type };
+  }
+
+  it('replaces "Untitled" with what is typed first', async () => {
+    const onSelectionChange = vi.fn();
+    const { editor, type } = await renderView('# Untitled\n', { onSelectionChange });
+    act(() => { editor.focus(); });
+    expect(onSelectionChange).not.toHaveBeenCalledWith(true); // Offers to comment on it would only be in the way.
+    type('Summer party');
+    expect(editor.getMarkdown()).toBe('# Summer party\n');
+  });
+
+  it.each([
+    ['# Title\n', '# Title\n\nbelow\n'],
+    ['- one\n- two\n', '- one\n- two\n\nbelow\n'],
+    ['```\ncode\n```\n', '```\ncode\n```\n\nbelow\n'],
+    ['Some text\n', 'belowSome text\n'], // The browser moves the caret to the end of it, which a test can't.
+  ])('starts a line where the user clicks below %j', async (before, after) => {
+    const onEdit = vi.fn();
+    const { editor, view, type } = await renderView(before, { onEdit });
+    act(() => { view.dom.dispatchEvent(new MouseEvent('click', { bubbles: true, clientY: 500 })); });
+    expect(onEdit).not.toHaveBeenCalled();
+    expect(editor.getMarkdown()).toBe(before);
+    type('below');
+    expect(editor.getMarkdown()).toBe(after);
+  });
+
   it('keeps applying and reporting edits even if host callbacks throw', async () => {
     let edits = 0;
     const editor = await render('Hello world', {

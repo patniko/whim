@@ -11,7 +11,7 @@ import { isValidTint } from './lib/tint';
 import { DEFAULT_HOTKEYS } from '../shared/hotkeys';
 import { splitComments } from '../shared/canvas-document';
 import { parseFrontmatter, serializeFrontmatter, tryParseFrontmatter } from '../shared/frontmatter';
-import { deriveMarkdownTitle, ensureMarkdownH1Title } from '../shared/markdown-title';
+import { DEFAULT_MARKDOWN_TITLE, deriveMarkdownTitle, ensureMarkdownH1Title } from '../shared/markdown-title';
 import type {
   AgentListAllItem, AgentPersona, CanvasCommit, CanvasSaveResult, CopilotAuthState, GitSyncStatus, ProfilesState, ResolvedProfile,
 } from '../shared/ipc-contract';
@@ -1810,7 +1810,7 @@ function loadCanvasSkills(): Promise<void> {
 /** Still just as whim made it. */
 function isBlank(content: string): boolean {
   const { body, threads } = splitComments(content);
-  return threads.length === 0 && ['', '# Untitled'].includes(body.trim());
+  return threads.length === 0 && ['', `# ${DEFAULT_MARKDOWN_TITLE}`].includes(body.trim());
 }
 
 /** Put the open document, or an earlier version of it, in the editor. */
