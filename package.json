@@ -16,20 +16,17 @@
     "test:reliability-scripts": "node --test scripts/audit-dependencies.test.js scripts/workflow-config.test.js scripts/build-renderer.test.js",
     "release:preflight": "node scripts/release-preflight.js",
     "smoke:package": "node scripts/verify-package.js",
-    "postinstall": "node -e \"if(process.platform==='darwin'){require('child_process').execSync('bash scripts/codesign-dev.sh',{stdio:'inherit'})}else{console.log('[codesign] Skipping — not macOS')}\"",
-    "rebuild:electron": "node scripts/ensure-native.js electron",
-    "rebuild:node": "node scripts/ensure-native.js node",
-    "pretest": "npm run rebuild:node",
-    "start": "npm run build && npm run rebuild:electron && electron .",
-    "dev": "npm run build && npm run rebuild:electron && (tsc -p tsconfig.main.json -w --preserveWatchOutput --declaration false --sourceMap false & node scripts/build-renderer.js --watch & node scripts/watch-assets.js & electronmon .)",
+    "postinstall": "node scripts/postinstall.js",
+    "start": "npm run build && electron .",
+    "dev": "npm run build && (tsc -p tsconfig.main.json -w --preserveWatchOutput --declaration false --sourceMap false & node scripts/build-renderer.js --watch & node scripts/watch-assets.js & electronmon .)",
     "dev:packaged": "npm run build:mac && open \"build/mac-arm64/whim.app\"",
-    "build:mac": "npm run build && npm run rebuild:electron && electron-builder --mac --dir",
-    "build:installer:mac": "npm run build && npm run rebuild:electron && electron-builder --mac",
-    "build:win": "npm run build && npm run rebuild:electron && electron-builder --win --dir",
-    "build:installer:win": "npm run build && npm run rebuild:electron && electron-builder --win",
-    "build:installer:win:unsigned": "npm run build && npm run rebuild:electron && electron-builder --win --config scripts/electron-builder-unsigned.js",
-    "release": "npm run build && npm run rebuild:electron && electron-builder --mac --publish always",
-    "release:win": "npm run build && npm run rebuild:electron && electron-builder --win --publish always"
+    "build:mac": "npm run build && electron-builder --mac --dir -c.mac.notarize=false",
+    "build:installer:mac": "npm run build && electron-builder --mac",
+    "build:win": "npm run build && electron-builder --win --dir",
+    "build:installer:win": "npm run build && electron-builder --win",
+    "build:installer:win:unsigned": "npm run build && electron-builder --win --config scripts/electron-builder-unsigned.js",
+    "release": "npm run build && electron-builder --mac --publish always",
+    "release:win": "npm run build && electron-builder --win --publish always"
   },
   "build": {
     "appId": "com.patniko.whim",
@@ -39,9 +36,14 @@
     },
     "files": [
       "dist/**/*",
-      "!node_modules/.cache/whim-native/**"
+      "!node_modules/better-sqlite3/{deps,src}/**",
+      "!node_modules/better-sqlite3/prebuilds/!(${platform}-${arch}).node",
+      "!node_modules/onnxruntime-node/bin/*/!(${platform})/**",
+      "!node_modules/onnxruntime-node/bin/*/*/!(${arch})/**",
+      "!node_modules/onnxruntime-web/**"
     ],
     "asarUnpack": [
+      "node_modules/better-sqlite3/prebuilds/**",
       "node_modules/font-list/**",
       "node_modules/@github/copilot-*/**",
       "node_modules/@microsoft/copilot-sdk-*/**",
@@ -82,9 +84,14 @@
       "extendInfo": {
         "LSUIElement": true,
         "NSMicrophoneUsageDescription": "whim needs microphone access for voice input."
-      }
+      },
+      "minimumSystemVersion": "13.0",
+      "signIgnore": [
+        "/node_modules/@github/copilot-[^/]+/copilot$"
+      ]
     },
-    "afterPack": "scripts/fix-shallow-frameworks.js"
+    "afterPack": "scripts/fix-shallow-frameworks.js",
+    "npmRebuild": false
   },
   "electronmon": {
     "patterns": [
@@ -112,20 +119,21 @@
   },
   "homepage": "https://github.com/patniko/whim#readme",
   "type": "commonjs",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "dependencies": {
     "@huggingface/transformers": "^4.2.0",
     "@microsoft/copilot-sdk": "2.0.0",
-    "@milkdown/kit": "^7.21.3",
-    "@milkdown/react": "^7.21.3",
+    "@milkdown/kit": "^7.26.1",
+    "@milkdown/react": "^7.26.1",
     "@mozilla/readability": "^0.6.0",
     "@prosemirror-adapter/react": "^0.5.3",
-    "@types/qrcode": "^1.5.6",
-    "@types/ws": "^8.18.1",
-    "better-sqlite3": "^12.9.0",
+    "better-sqlite3": "^13.2.0",
     "electron-log": "^5.4.4",
     "electron-updater": "^6.8.3",
     "font-list": "2.1.0",
-    "html-to-docx": "^1.8.0",
+    "html-to-docx": "^2.0.0",
     "js-yaml": "^4.3.1",
     "linkedom": "^0.18.12",
     "lucide-react": "^1.8.0",
@@ -136,7 +144,7 @@
     "react-dom": "^19.2.5",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
-    "selfsigned": "^2.4.1",
+    "selfsigned": "^5.5.0",
     "uuid": "^13.0.2",
     "ws": "^8.20.0"
   },
@@ -149,7 +157,6 @@
     "@github/copilot-win32-x64": "1.0.113"
   },
   "devDependencies": {
-    "@electron/rebuild": "^4.0.3",
     "@types/better-sqlite3": "^7.6.13",
     "@types/js-yaml": "^4.0.9",
     "@types/qrcode": "^1.5.6",
@@ -157,14 +164,26 @@
     "@types/react-dom": "^19.2.3",
     "@types/uuid": "^10.0.0",
     "@types/ws": "^8.18.1",
-    "electron": "^41.2.1",
+    "electron": "^45.8.2",
     "electron-builder": "^26.15.3",
     "electronmon": "^2.0.4",
     "esbuild": "^0.28.1",
-    "happy-dom": "^20.10.2",
-    "oxfmt": "^0.46.0",
+    "happy-dom": "^21.0.4",
+    "oxfmt": "^0.84.0",
     "oxlint": "^1.61.0",
     "typescript": "^6.0.3",
     "vitest": "^4.1.10"
+  },
+  "overrides": {
+    "electron-updater": {
+      "semver": "^7.8.6"
+    },
+    "html-to-vdom": {
+      "domutils": "^4.1.2"
+    },
+    "katex": "^0.18.2",
+    "linkedom": {
+      "htmlparser2": "^12.0.0"
+    }
   }
 }

@@ -1,4 +1,5 @@
-import { BrowserWindow, dialog, screen } from 'electron';
+import * as path from 'path';
+import { app, BrowserWindow, dialog, screen } from 'electron';
 
 /** Approximate size of the macOS open panel, used to center the anchor. */
 const SHEET_WIDTH = 760;
@@ -69,8 +70,12 @@ function createSheetAnchor(win: BrowserWindow): BrowserWindow | null {
   }
 }
 
+/** Electron opens every dialog in Downloads unless it is given a folder. */
+let lastDirectory: string | undefined;
+
 /**
- * Show a native open dialog positioned over `win`.
+ * Show a native open dialog positioned over `win`, starting where the user last
+ * chose something.
  *
  * macOS gets an invisible anchor window (see {@link createSheetAnchor}) so the
  * sheet appears centered on the whim window instead of hanging off the edge of
@@ -78,6 +83,15 @@ function createSheetAnchor(win: BrowserWindow): BrowserWindow | null {
  * they just use the real window.
  */
 export async function showOpenDialog(
+  win: BrowserWindow | null,
+  options: Electron.OpenDialogOptions
+): Promise<Electron.OpenDialogReturnValue> {
+  const result = await present(win, { defaultPath: lastDirectory ?? app.getPath('home'), ...options });
+  if (!result.canceled && result.filePaths[0]) lastDirectory = path.dirname(result.filePaths[0]);
+  return result;
+}
+
+async function present(
   win: BrowserWindow | null,
   options: Electron.OpenDialogOptions
 ): Promise<Electron.OpenDialogReturnValue> {

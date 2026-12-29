@@ -321,8 +321,8 @@ function desktopAssetFingerprints(distDir) {
 }
 
 /**
- * The preload runs in Electron's sandbox, where `require` resolves only a
- * short list of built-ins — not files from the app. Its API surface lives in
+ * The preload runs in Electron's sandbox, where `require` resolves only
+ * Electron's own modules — not files from the app. Its API surface lives in
  * `src/shared/whim-api.ts` so the web remote can expose the same one, but tsc
  * emits that as a bare `require('../shared/whim-api')`, which the sandbox
  * cannot resolve: the preload throws, `window.whimAPI` is never defined, and
@@ -364,12 +364,7 @@ const preloadOptions = {
  */
 function assertPreloadSelfContained(outfile = preloadOptions.outfile) {
   const source = fs.readFileSync(outfile, 'utf-8');
-  // `node:`-prefixed spellings resolve to the same built-ins.
-  const SANDBOX_PROVIDED = new Set([
-    'electron',
-    'events', 'timers', 'url',
-    'node:events', 'node:timers', 'node:url',
-  ]);
+  const SANDBOX_PROVIDED = new Set(['electron', 'electron/renderer', 'electron/common']);
 
   const problems = [];
   // Match the call site rather than a quoted specifier, so a computed

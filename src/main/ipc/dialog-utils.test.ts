@@ -23,6 +23,7 @@ vi.mock('electron', () => {
     destroy(): void { this.destroyed = true; }
   }
   return {
+    app: { getPath: (name: string) => `/user/${name}` },
     BrowserWindow: FakeBrowserWindow,
     dialog: { showOpenDialog: mockShowOpenDialog },
     screen: { getDisplayMatching: mockGetDisplayMatching },
@@ -30,6 +31,8 @@ vi.mock('electron', () => {
 });
 
 import { showOpenDialog } from './dialog-utils';
+
+const OPTIONS: Electron.OpenDialogOptions = { properties: ['openDirectory'], defaultPath: '/start' };
 
 /** Stand-in for the real main window. */
 function fakeParent(bounds: { x: number; y: number; width: number; height: number }): any {
@@ -56,25 +59,23 @@ describe('showOpenDialog', () => {
 
   it('uses the parentless dialog when there is no window', async () => {
     setPlatform('darwin');
-    await showOpenDialog(null, { properties: ['openDirectory'] });
-    expect(mockShowOpenDialog).toHaveBeenCalledWith({ properties: ['openDirectory'] });
+    await showOpenDialog(null, OPTIONS);
+    expect(mockShowOpenDialog).toHaveBeenCalledWith(OPTIONS);
     expect(createdWindows).toHaveLength(0);
   });
 
   it('parents directly to the window off macOS', async () => {
     setPlatform('win32');
     const parent = fakeParent({ x: 100, y: 100, width: 420, height: 900 });
-    await showOpenDialog(parent, { properties: ['openDirectory'] });
-    expect(mockShowOpenDialog).toHaveBeenCalledWith(parent, { properties: ['openDirectory'] });
+    await showOpenDialog(parent, OPTIONS);
+    expect(mockShowOpenDialog).toHaveBeenCalledWith(parent, OPTIONS);
     expect(createdWindows).toHaveLength(0);
   });
 
   it('centers an invisible anchor over the window on macOS', async () => {
     setPlatform('darwin');
     // Narrow strip snapped to the right edge, like the real main window.
-    await showOpenDialog(fakeParent({ x: 1480, y: 20, width: 420, height: 1040 }), {
-      properties: ['openDirectory'],
-    });
+    await showOpenDialog(fakeParent({ x: 1480, y: 20, width: 420, height: 1040 }), OPTIONS);
 
     expect(createdWindows).toHaveLength(1);
     const anchor = createdWindows[0];
@@ -92,14 +93,14 @@ describe('showOpenDialog', () => {
     expect(anchor.opts.hasShadow).toBe(false);
     expect(anchor.loadedUrl).toContain('background%3Atransparent');
     expect(anchor.shownInactive).toBe(true);
-    expect(mockShowOpenDialog).toHaveBeenCalledWith(anchor, { properties: ['openDirectory'] });
+    expect(mockShowOpenDialog).toHaveBeenCalledWith(anchor, OPTIONS);
   });
 
   it('destroys the anchor even when the dialog rejects', async () => {
     setPlatform('darwin');
     mockShowOpenDialog.mockRejectedValueOnce(new Error('boom'));
     await expect(
-      showOpenDialog(fakeParent({ x: 0, y: 0, width: 420, height: 900 }), { properties: ['openDirectory'] })
+      showOpenDialog(fakeParent({ x: 0, y: 0, width: 420, height: 900 }), OPTIONS)
     ).rejects.toThrow('boom');
     expect(createdWindows[0].destroyed).toBe(true);
   });
@@ -107,9 +108,7 @@ describe('showOpenDialog', () => {
   it('destroys the anchor after a successful pick', async () => {
     setPlatform('darwin');
     mockShowOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: ['/picked'] });
-    const result = await showOpenDialog(fakeParent({ x: 0, y: 0, width: 420, height: 900 }), {
-      properties: ['openDirectory'],
-    });
+    const result = await showOpenDialog(fakeParent({ x: 0, y: 0, width: 420, height: 900 }), OPTIONS);
     expect(result.filePaths).toEqual(['/picked']);
     expect(createdWindows[0].destroyed).toBe(true);
   });
@@ -117,7 +116,16 @@ describe('showOpenDialog', () => {
   it('falls back to a parentless dialog when the anchor cannot be created', async () => {
     setPlatform('darwin');
     mockGetDisplayMatching.mockImplementation(() => { throw new Error('no display'); });
-    await showOpenDialog(fakeParent({ x: 0, y: 0, width: 420, height: 900 }), { properties: ['openDirectory'] });
-    expect(mockShowOpenDialog).toHaveBeenCalledWith({ properties: ['openDirectory'] });
+    await showOpenDialog(fakeParent({ x: 0, y: 0, width: 420, height: 900 }), OPTIONS);
+    expect(mockShowOpenDialog).toHaveBeenCalledWith(OPTIONS);
+  });
+
+  it('starts at home, then where the user last chose something', async () => {
+    vi.resetModules();
+    const { showOpenDialog } = await import('./dialog-utils');
+    mockShowOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: ['/projects/notes'] });
+    await showOpenDialog(null, { properties: ['openDirectory'] });
+    await showOpenDialog(null, { properties: ['openDirectory'] });
+    expect(mockShowOpenDialog.mock.calls.map(([options]) => options.defaultPath)).toEqual(['/user/home', '/projects']);
   });
 });

@@ -15,6 +15,7 @@ import { EditorToolbar, LinkEditor } from './EditorControls';
 import { formatCommand, getFormattingState, setTextStyle, splitTaskItem, type FormatAction } from './formatting';
 import { applyLink, getLinkTarget, linkEditingKey, linkEditingPlugin, normalizeLinkUrl, pasteLink } from './links';
 import { createListItemNodeView } from './plugins/list-item-view';
+import { inclusiveInlineCode } from './schema';
 import { MilkdownEditor, type MilkdownEditorHandle, type MilkdownEditorProps } from './MilkdownEditor';
 
 const editors: Editor[] = [];
@@ -47,6 +48,7 @@ async function makeEditor(markdown: string) {
       }));
     })
     .use(commonmark)
+    .use(inclusiveInlineCode)
     .use(gfm)
     .use(history)
     .use($prose(() => linkEditingPlugin))

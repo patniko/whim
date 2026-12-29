@@ -152,7 +152,7 @@ export async function startWebRemoteServer(): Promise<void> {
 
   // TLS material has to exist before the first listener is created, since the
   // listener type (http vs https) depends on it.
-  applyTls(selections);
+  await applyTls(selections);
 
   // Refuse to listen in the clear on anything routable. `applyTls` records the
   // reason; binding anyway would put the pairing token and the session cookie
@@ -852,13 +852,13 @@ function updateHostPolicy(): void {
  * already a secure context, so a self-signed cert would add warnings for no
  * security gain.
  */
-function applyTls(selections: WebRemoteBindSelection[]): void {
+async function applyTls(selections: WebRemoteBindSelection[]): Promise<void> {
   const resolved = resolveBindSelections(selections);
   const addresses = resolved.flatMap((entry) => entry.addresses);
   const loopbackOnly = resolved.every((entry) => entry.scope === 'loopback');
   const config = getConfig();
 
-  const result = resolveTls({
+  const result = await resolveTls({
     mode: config.webRemoteTlsMode,
     certPath: config.webRemoteTlsCertPath,
     keyPath: config.webRemoteTlsKeyPath,

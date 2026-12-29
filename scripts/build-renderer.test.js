@@ -37,14 +37,9 @@ test('rejects a preload that requires a bare package', () => {
   assert.throws(() => assertPreloadSelfContained(file), /js-yaml/);
 });
 
-test('allows the other modules the sandbox provides', () => {
-  const file = fixture('require("events"); require("url"); require("timers");');
-  assert.doesNotThrow(() => assertPreloadSelfContained(file));
-});
-
-test('allows node: prefixed built-ins', () => {
-  const file = fixture('require("node:events"); require("node:url");');
-  assert.doesNotThrow(() => assertPreloadSelfContained(file));
+test('rejects the Node shims that Electron 45 removed from the sandbox', () => {
+  const file = fixture('require("events"); require("node:url");');
+  assert.throws(() => assertPreloadSelfContained(file), /'events', 'node:url'/);
 });
 
 /*

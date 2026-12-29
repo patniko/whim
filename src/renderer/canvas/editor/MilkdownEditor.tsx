@@ -46,6 +46,7 @@ import { EditorToolbar, LinkEditor } from './EditorControls';
 import { formatCommand, getFormattingState, markActive, setTextStyle, splitTaskItem, type FormattingState } from './formatting';
 import { applyLink, getLinkTarget, linkEditingKey, linkEditingPlugin, normalizeLinkUrl, pasteLink, type LinkTarget } from './links';
 import { createListItemNodeView } from './plugins/list-item-view';
+import { inclusiveInlineCode } from './schema';
 
 /**
  * Host callbacks must not abort the editor's transaction or DOM-event pipeline.
@@ -368,6 +369,7 @@ const MilkdownInner = forwardRef<MilkdownEditorHandle, MilkdownEditorProps>(
           l.blur(() => runIsolated('blur', () => onBlurRef.current?.()));
         })
         .use(commonmark)
+        .use(inclusiveInlineCode)
         .use(gfm)
         .use(listener)
         .use(clipboard)

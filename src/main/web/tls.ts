@@ -12,7 +12,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { createHash } from 'crypto';
-import * as selfsigned from 'selfsigned';
+import { generate as generateCertificate } from 'selfsigned';
 import type { WebRemoteTlsMode, WebRemoteTlsState } from '../../shared/ipc-contract';
 
 export interface TlsMaterial {
@@ -69,15 +69,15 @@ export function certificateNames(addresses: string[], extraHosts: string[] = [])
   return [...names].filter((name) => name && name !== '0.0.0.0' && name !== '::');
 }
 
-function generateSelfSigned(names: string[]): TlsMaterial {
+async function generateSelfSigned(names: string[]): Promise<TlsMaterial> {
   const altNames = names.map((name) => (
-    isIpAddress(name) ? { type: 7, ip: name } : { type: 2, value: name }
+    isIpAddress(name) ? { type: 7 as const, ip: name } : { type: 2 as const, value: name }
   ));
 
-  const pems = selfsigned.generate(
+  const pems = await generateCertificate(
     [{ name: 'commonName', value: os.hostname() || 'whim' }],
     {
-      days: CERT_VALIDITY_DAYS,
+      notAfterDate: new Date(Date.now() + CERT_VALIDITY_DAYS * 86_400_000),
       keySize: 2048,
       algorithm: 'sha256',
       extensions: [
@@ -153,7 +153,7 @@ export interface ResolveTlsOptions {
   loopbackOnly: boolean;
 }
 
-export function resolveTls(options: ResolveTlsOptions): TlsResolution {
+export async function resolveTls(options: ResolveTlsOptions): Promise<TlsResolution> {
   if (options.mode === 'off') {
     // Browsers gate getUserMedia, the clipboard API and service workers on a
     // secure context, and a pairing token plus a long-lived session cookie
@@ -225,7 +225,7 @@ export function resolveTls(options: ResolveTlsOptions): TlsResolution {
       // Union with the cached names so a certificate doesn't lose coverage of
       // an interface that merely happens to be down at generation time.
       const union = [...new Set([...(cached?.names ?? []), ...names])];
-      material = generateSelfSigned(union);
+      material = await generateSelfSigned(union);
       writeCache(options.cachePath, material);
     }
 

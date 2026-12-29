@@ -1,12 +1,15 @@
 import { defineConfig } from 'vitest/config';
 
+// Durable writes fsync, which is many times slower on Windows CI disks. A test
+// that times out there leaves its storage worker open and fails its neighbours.
+const slowDisk = process.platform === 'win32' && !!process.env.CI;
+
 export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
-    // Native modules must match Node's ABI, and `npx vitest` bypasses the
-    // pretest hook that would otherwise guarantee that.
-    globalSetup: ['./scripts/vitest-global-setup.ts'],
+    testTimeout: slowDisk ? 60_000 : 5_000,
+    hookTimeout: slowDisk ? 60_000 : 10_000,
     include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
     coverage: {
       include: ['src/{main,shared,renderer,web}/**/*.{ts,tsx}'],
