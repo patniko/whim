@@ -139,7 +139,7 @@ app.whenReady().then(async () => {
 
   // Before everything that could go wrong, so that a newer version can fix it.
   registerUpdateHandlers();
-  await attempt('Starting the updater', initAutoUpdater);
+  void attempt('Starting the updater', initAutoUpdater);
 
   // whim's pages, and workspace attachments at copilot-whim://app/workspace/<space folder>/<path>.
   // The microphone needs a real origin, which file:// is not.
@@ -178,7 +178,7 @@ app.whenReady().then(async () => {
     detail: 'Open whim again. If this keeps happening, install the latest version. Your spaces are not affected.',
     buttons: ['Quit'],
   }));
-  app.exit(1);
+  app.exit(0); // Any other code would keep a downloaded update from being installed now.
 });
 
 /** Dev mode: reload every window when its files are rebuilt. */
@@ -190,12 +190,12 @@ function reloadOnRendererChanges(): void {
   });
 }
 
-app.on('second-instance', () => {
+/** whim was opened again: a second copy on Windows, or from Finder or Spotlight on macOS. */
+function reopen(): void {
   if (!reopenAfterQuit()) showMainWindow();
-});
-
-// macOS: whim was opened again from Finder or Spotlight.
-app.on('activate', () => showMainWindow());
+}
+app.on('second-instance', reopen);
+app.on('activate', reopen);
 
 // Without this, Electron quits with the last window. whim stays in the tray.
 app.on('window-all-closed', () => {});

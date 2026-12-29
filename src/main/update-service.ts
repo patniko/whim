@@ -1,203 +1,151 @@
-import { registerIpcHandler } from './ipc/registry';
-import { app, shell } from 'electron';
-import * as path from 'path';
+import { app, autoUpdater as systemUpdater, BrowserWindow, shell } from 'electron';
 import * as fs from 'fs';
-import type { UpdateState } from '../shared/types';
-import { sendToAllWindows } from './ipc/typed-handler';
+import * as path from 'path';
+import type { AppUpdater } from 'electron-updater';
 import { getConfigValue } from './config';
-import { prepareShutdown } from './lifecycle';
-import {
-  startChecking,
-  updateAvailable,
-  updateNotAvailable,
-  downloadProgress,
-  updateDownloaded,
-  updateError,
-} from './update-state';
+import { askUser } from './ipc/dialog-utils';
+import { registerHandler, sendToAllWindows } from './ipc/typed-handler';
+import { prepareShutdown, startAgain } from './lifecycle';
+import * as step from './update-state';
+import { attempt } from './with-timeout';
+import type { UpdateState } from '../shared/types';
 
-const CHECK_INTERVAL_MS = 2 * 60 * 60 * 1000; // 2 hours
+const CHECK_INTERVAL_MS = 2 * 60 * 60_000;
+/** How long whim may take to quit for an update. The system may ask for a password first. */
+const INSTALL_LIMIT_MS = 5 * 60_000;
 
-let currentState: UpdateState = { status: 'disabled' };
-let checkTimer: ReturnType<typeof setInterval> | null = null;
-let autoUpdater: any = null;
-let logFilePath: string | null = null;
-let ipcRegistered = false;
-let ipcLog: Pick<Console, 'info' | 'error'> = console;
+let state: UpdateState = { status: 'disabled' };
+/** Only in the installed app. */
+let updater: AppUpdater | null = null;
+let log: Pick<Console, 'info' | 'error'> = console;
+let checkTimer: ReturnType<typeof setInterval> | undefined;
+/** Whether the user asked for the latest check or the timer did. */
+let checkedBy: 'auto' | 'manual' = 'auto';
+let installing = false;
 
-// Tracks whether the in-flight check was started by the user (Settings → "Check
-// for updates now") or by the background timer. We only surface a visible
-// "You're up to date" confirmation for manual checks; background checks stay quiet.
-let pendingCheckInitiatedBy: 'auto' | 'manual' = 'auto';
-
-function safeGetVersion(): string | undefined {
-  try {
-    return app.getVersion();
-  } catch {
-    return undefined;
-  }
+function setState(next: UpdateState): void {
+  if (next === state) return;
+  state = next;
+  announce();
 }
 
-/**
- * Merge a partial update into the current state and broadcast it. `currentVersion`
- * is sticky once known so every state the renderer receives can show it.
- */
-function setState(next: Partial<UpdateState>) {
-  currentState = { ...currentState, ...next };
-  sendToAllWindows('update:state-changed', currentState);
+function announce(): void {
+  sendToAllWindows('update:state-changed', state);
 }
 
-export function getUpdateState(): UpdateState {
-  return currentState;
+export function setAutoDownload(enabled: boolean): void {
+  if (updater) updater.autoDownload = enabled;
 }
 
-export function setAutoDownload(enabled: boolean) {
-  if (autoUpdater) {
-    autoUpdater.autoDownload = enabled;
-  }
+function logFile(): string {
+  return path.join(app.getPath('userData'), 'logs', 'update.log');
 }
 
-function configureLogger(): any {
-  try {
-    const mod = require('electron-log/main');
-    const log = mod?.default ?? mod;
-    logFilePath = path.join(app.getPath('userData'), 'logs', 'update.log');
-    log.transports.file.level = 'info';
-    log.transports.file.resolvePathFn = () => logFilePath as string;
-    // Keep the console transport quiet in production; the file is the source of truth.
-    if (log.transports.console) log.transports.console.level = app.isPackaged ? false : 'info';
-    return log;
-  } catch (err: any) {
-    console.error('[update] Failed to configure electron-log:', err?.message);
-    return console;
-  }
-}
-
-function runCheck(initiatedBy: 'auto' | 'manual', log: any) {
-  if (!autoUpdater) {
-    // Not packaged / updater unavailable — reflect that for manual checks so the
-    // Settings panel can explain why nothing happens in a dev build.
-    if (initiatedBy === 'manual') {
-      setState({ status: 'disabled', checkInitiatedBy: 'manual', lastCheckedAt: Date.now() });
+/** Look for a newer version, but never at the cost of one that is on its way or ready. */
+function check(by: 'auto' | 'manual'): void {
+  if (!updater || ['checking', 'downloading', 'downloaded'].includes(state.status)) {
+    // Someone who asked is waiting for an answer.
+    if (by === 'manual') {
+      checkedBy = by;
+      announce();
     }
     return;
   }
-  pendingCheckInitiatedBy = initiatedBy;
-  log.info(`[update] checkForUpdates (${initiatedBy})`);
-  autoUpdater.checkForUpdates().catch((err: any) => {
-    log.error('[update] checkForUpdates rejected:', err?.message ?? err);
-    // The 'error' event usually fires too, but guarantee the failure is visible.
-    setState(updateError(currentState, err?.message ?? String(err)));
-  });
+  checkedBy = by;
+  log.info(`[update] Checking (${by})`);
+  updater.checkForUpdates().catch(() => {}); // The `error` event has it too.
 }
 
 /**
- * IPC handlers are registered unconditionally (even in dev / unpackaged builds)
- * so the Settings "Updates" panel can always read the current version, open the
- * log, and — when packaged — trigger checks. Check/download/install are no-ops
- * when the updater isn't active.
+ * Quit and start the new version. Everything has to stop first, so there is no
+ * way back after that: whim either comes back updated, or as it was.
  */
+async function install(): Promise<void> {
+  if (!updater || state.status !== 'downloaded' || installing) return;
+  if (!await prepareShutdown('update')) return;
+  installing = true;
+  log.info('[update] Installing');
+  // The panel answers a request to close by hiding, and whim can't quit around it.
+  for (const win of BrowserWindow.getAllWindows()) win.destroy();
+  setTimeout(() => void installFailed(new Error('whim is still running')), INSTALL_LIMIT_MS);
+  try {
+    updater.quitAndInstall();
+  } catch (error) {
+    await installFailed(error);
+  }
+}
+
+async function installFailed(error: unknown): Promise<void> {
+  if (!installing) return;
+  installing = false;
+  log.error('[update] Could not install:', error);
+  await attempt('Explaining the failed update', () => askUser(null, {
+    message: "whim couldn't install the update",
+    detail: `${step.describeUpdateError(error)}\n\nwhim will start again without it.`,
+    buttons: ['OK'],
+  }));
+  startAgain();
+}
+
+/** These also work without the updater, so that Settings can show the version and why there are no updates. */
 export function registerUpdateHandlers(): void {
-  if (ipcRegistered) return;
-  ipcRegistered = true;
-  currentState = { ...currentState, currentVersion: safeGetVersion() };
-  registerIpcHandler('update:get-state', () => currentState);
+  state = { ...state, currentVersion: app.getVersion() };
+  registerHandler('update:get-state', () => state);
+  registerHandler('update:check', () => check('manual'));
+  registerHandler('update:install', install);
 
-  registerIpcHandler('update:open-log', async () => {
-    try {
-      const dir = logFilePath ? path.dirname(logFilePath) : app.getPath('userData');
-      fs.mkdirSync(dir, { recursive: true });
-      const target = logFilePath && fs.existsSync(logFilePath) ? logFilePath : dir;
-      const openErr = await shell.openPath(target);
-      if (openErr) return { error: openErr };
-      return { ok: true as const };
-    } catch (err: any) {
-      return { error: err?.message ?? 'Failed to open update log' };
-    }
+  registerHandler('update:download', () => {
+    if (!updater || state.status !== 'available') return;
+    setState(step.downloadProgress(state));
+    updater.downloadUpdate().catch(() => {}); // The `error` event has it too.
   });
 
-  registerIpcHandler('update:install', async () => {
-    if (!autoUpdater) return;
-    ipcLog.info('[update] Install requested — quitAndInstall()');
-    await prepareShutdown('update');
-    autoUpdater.quitAndInstall();
-  });
-
-  registerIpcHandler('update:check', () => {
-    runCheck('manual', ipcLog);
-  });
-
-  registerIpcHandler('update:download', () => {
-    if (!autoUpdater) return;
-    ipcLog.info('[update] Manual download requested');
-    autoUpdater.downloadUpdate().catch((err: any) => {
-      ipcLog.error('[update] Download failed:', err?.message ?? err);
-      setState(updateError(currentState, err?.message ?? String(err)));
-    });
+  registerHandler('update:open-log', async () => {
+    const file = logFile();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const problem = await shell.openPath(fs.existsSync(file) ? file : path.dirname(file));
+    if (!problem) return { ok: true as const };
+    console.error('[update] Could not open the log:', problem);
+    return { error: 'No app on this computer could open it.' };
   });
 }
 
-export function initAutoUpdater() {
-  // Always expose our own version + log path so the Settings panel works in dev.
-  currentState = { ...currentState, currentVersion: safeGetVersion() };
-  const log = configureLogger();
-  ipcLog = log;
-  registerUpdateHandlers();
+export async function initAutoUpdater(): Promise<void> {
+  if (!app.isPackaged) return;
 
-  if (!app.isPackaged) {
-    log.info('[update] Skipping auto-updater — app is not packaged (dev build)');
-    setState({ status: 'disabled' });
-    return;
-  }
+  // `as string` leaves its types out. They declare a browser `Window` of their own,
+  // which breaks the build of files that parse HTML.
+  const { default: fileLog } = await import('electron-log/main' as string);
+  fileLog.transports.file.level = 'info';
+  fileLog.transports.file.resolvePathFn = logFile;
+  fileLog.transports.console.level = false;
+  log = fileLog;
 
-  try {
-    autoUpdater = require('electron-updater').autoUpdater;
-  } catch (err: any) {
-    log.error('[update] Failed to load electron-updater:', err?.message);
-    setState({ status: 'error', error: `Updater unavailable: ${err?.message ?? err}` });
-    return;
-  }
+  const { autoUpdater } = await import('electron-updater');
+  updater = autoUpdater;
+  updater.logger = fileLog;
+  updater.autoDownload = getConfigValue('autoDownloadUpdates');
+  updater.autoInstallOnAppQuit = true;
 
-  autoUpdater.logger = log;
-  autoUpdater.autoDownload = getConfigValue('autoDownloadUpdates');
-  autoUpdater.autoInstallOnAppQuit = true;
-
-  setState({ status: 'idle' });
-
-  autoUpdater.on('checking-for-update', () => {
-    setState(startChecking(currentState, pendingCheckInitiatedBy));
+  updater.on('checking-for-update', () => setState(step.startChecking(state, checkedBy)));
+  updater.on('update-available', ({ version }) => setState(step.updateAvailable(state, version, autoUpdater.autoDownload, checkedBy)));
+  updater.on('update-not-available', () => setState(step.updateNotAvailable(state, checkedBy)));
+  updater.on('download-progress', ({ percent }) => setState(step.downloadProgress(state, percent)));
+  // On a Mac the system still has to check and unpack what was downloaded, and
+  // may refuse it. It's only ready once that's done.
+  if (process.platform === 'darwin') systemUpdater.on('update-downloaded', () => setState(step.updateDownloaded(state)));
+  else updater.on('update-downloaded', ({ version }) => setState(step.updateDownloaded(state, version)));
+  updater.on('error', error => {
+    log.error('[update] Error:', error);
+    if (installing) void installFailed(error);
+    else setState(step.updateFailed(state, error, checkedBy));
   });
 
-  autoUpdater.on('update-available', (info: any) => {
-    setState(updateAvailable(currentState, info?.version, autoUpdater.autoDownload));
-  });
-
-  autoUpdater.on('update-not-available', () => {
-    setState(updateNotAvailable(currentState, pendingCheckInitiatedBy));
-  });
-
-  autoUpdater.on('download-progress', (progress: any) => {
-    setState(downloadProgress(currentState, progress?.percent));
-  });
-
-  autoUpdater.on('update-downloaded', (info: any) => {
-    setState(updateDownloaded(currentState, info?.version));
-  });
-
-  autoUpdater.on('error', (err: any) => {
-    log.error('[update] Error:', err?.stack ?? err?.message ?? err);
-    setState(updateError(currentState, err?.message ?? String(err)));
-  });
-
-  // Initial check on launch.
-  runCheck('auto', log);
-
-  // Periodic background checks.
-  checkTimer = setInterval(() => runCheck('auto', log), CHECK_INTERVAL_MS);
+  setState({ ...state, status: 'idle' });
+  check('auto');
+  checkTimer = setInterval(() => check('auto'), CHECK_INTERVAL_MS);
 }
 
-export function cleanupAutoUpdater() {
-  if (checkTimer) {
-    clearInterval(checkTimer);
-    checkTimer = null;
-  }
+export function cleanupAutoUpdater(): void {
+  clearInterval(checkTimer);
 }

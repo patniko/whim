@@ -15,7 +15,7 @@ let stopServices: (() => Promise<void>) | undefined;
 let shutdown: Promise<boolean> | undefined;
 /** Everything is closed, so nothing may hold up the exit any more. */
 let stopped = false;
-let relaunch = false;
+let reopen = false;
 
 /** `stop` runs once everything is saved. It must not reject: whim exits next, whatever happened. */
 export function installLifecycleHandler(stop: () => Promise<void>): void {
@@ -96,16 +96,25 @@ export function prepareShutdown(reason: 'quit' | 'update'): Promise<boolean> {
 /** Quit once everything is saved. `restart` opens whim again afterwards. */
 export async function quit(restart = false): Promise<void> {
   if (shutdown) return;
-  relaunch = restart;
+  reopen = restart;
   if (!await prepareShutdown('quit')) return;
-  if (relaunch) app.relaunch();
-  app.exit(0);
+  if (reopen) startAgain();
+  else app.exit(0);
+}
+
+/** End this whim and open a new one. Only once everything has stopped. */
+export function startAgain(): void {
+  app.relaunch();
+  // After an exit code of 0, a waiting update is installed, which on Windows
+  // would close the whim that has just been opened.
+  app.exit(1);
 }
 
 /** The user opened whim. If it is just quitting, it opens again afterwards. */
 export function reopenAfterQuit(): boolean {
-  if (shutdown) relaunch = true;
-  return !!shutdown;
+  if (!shutdown && !stopped) return false;
+  reopen = true;
+  return true;
 }
 
 async function shutDown(reason: 'quit' | 'update'): Promise<boolean> {

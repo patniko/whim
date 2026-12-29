@@ -1,84 +1,46 @@
-import { describe, it, expect } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { UpdateState } from '../shared/types';
-import {
-  startChecking,
-  updateAvailable,
-  updateNotAvailable,
-  downloadProgress,
-  updateDownloaded,
-  updateError,
-} from './update-state';
+import { describeUpdateError, startChecking, updateAvailable, updateDownloaded, updateFailed, updateNotAvailable } from './update-state';
 
-const base: UpdateState = { status: 'idle', currentVersion: '0.0.14' };
+const idle: UpdateState = { status: 'idle', currentVersion: '1.0.0' };
+const available: UpdateState = { ...idle, status: 'available', version: '1.1.0' };
+const checking: UpdateState = { ...idle, status: 'checking' };
+const offline = new Error('net::ERR_INTERNET_DISCONNECTED');
 
-describe('update-state transitions', () => {
-  it('keeps currentVersion sticky across every transition', () => {
-    expect(startChecking(base, 'auto').currentVersion).toBe('0.0.14');
-    expect(updateAvailable(base, '0.0.15', true).currentVersion).toBe('0.0.14');
-    expect(updateNotAvailable(base, 'manual').currentVersion).toBe('0.0.14');
-    expect(downloadProgress(base, 50).currentVersion).toBe('0.0.14');
-    expect(updateDownloaded(base, '0.0.15').currentVersion).toBe('0.0.14');
-    expect(updateError(base, 'boom').currentVersion).toBe('0.0.14');
+describe('what the user sees of an update', () => {
+  it('says that there is nothing new only to someone who asked', () => {
+    expect(updateNotAvailable(checking, 'manual', 5)).toMatchObject({ status: 'up-to-date', lastCheckedAt: 5 });
+    expect(updateNotAvailable(checking, 'auto', 5)).toMatchObject({ status: 'idle', lastCheckedAt: 5 });
   });
 
-  it('startChecking records who asked and clears any prior error', () => {
-    const prev: UpdateState = { ...base, status: 'error', error: 'old failure' };
-    const next = startChecking(prev, 'manual');
-    expect(next.status).toBe('checking');
-    expect(next.checkInitiatedBy).toBe('manual');
-    expect(next.error).toBeUndefined();
+  it('starts over cleanly after a failure', () => {
+    const failed: UpdateState = { ...idle, status: 'error', error: 'x', version: '1.1.0', progress: 40 };
+    expect(updateNotAvailable(startChecking(failed, 'manual'), 'manual', 5))
+      .toEqual({ status: 'up-to-date', currentVersion: '1.0.0', checkInitiatedBy: 'manual', lastCheckedAt: 5 });
+    expect(updateDownloaded(updateAvailable(failed, '1.2.0', true, 'auto')))
+      .toMatchObject({ status: 'downloaded', version: '1.2.0', progress: 100, error: undefined });
   });
 
-  it('auto-downloads on availability when autoDownload is enabled', () => {
-    const next = updateAvailable(base, '0.0.15', true, 1000);
-    expect(next.status).toBe('downloading');
-    expect(next.version).toBe('0.0.15');
-    expect(next.progress).toBe(0);
-    expect(next.lastCheckedAt).toBe(1000);
+  it('leaves an update the user has yet to decide about alone in the background', () => {
+    expect(startChecking(available, 'auto')).toBe(available);
+    expect(updateAvailable(available, '1.1.0', false, 'auto')).toBe(available);
+    expect(updateFailed(available, new Error('Broken'), 'auto')).toBe(available);
+    expect(updateAvailable(available, '1.2.0', false, 'auto')).toMatchObject({ status: 'available', version: '1.2.0' });
+    expect(startChecking(available, 'manual').status).toBe('checking');
+    expect(updateAvailable(available, '1.1.0', false, 'manual')).not.toBe(available);
   });
 
-  it('only flags availability (no download) when autoDownload is disabled', () => {
-    const next = updateAvailable(base, '0.0.15', false, 1000);
-    expect(next.status).toBe('available');
-    expect(next.version).toBe('0.0.15');
-    expect(next.progress).toBeUndefined();
+  it('shows failures, but not a background check that was offline', () => {
+    expect(updateFailed(checking, offline, 'auto')).toEqual(idle);
+    expect(updateFailed(checking, offline, 'manual', 5)).toMatchObject({ status: 'error', lastCheckedAt: 5 });
+    expect(updateFailed(checking, new Error('Not signed'), 'auto').status).toBe('error');
+    expect(updateFailed({ ...idle, status: 'downloading' }, offline, 'auto').status).toBe('error');
   });
 
-  it('shows "up-to-date" for a manual check but stays idle for a background check', () => {
-    expect(updateNotAvailable(base, 'manual', 2000).status).toBe('up-to-date');
-    expect(updateNotAvailable(base, 'auto', 2000).status).toBe('idle');
-    // Both stamp the check time so Settings can show "last checked …".
-    expect(updateNotAvailable(base, 'manual', 2000).lastCheckedAt).toBe(2000);
-    expect(updateNotAvailable(base, 'auto', 2000).lastCheckedAt).toBe(2000);
-  });
-
-  it('update-not-available clears stale version/progress/error from a prior cycle', () => {
-    const prev: UpdateState = { ...base, status: 'error', version: '0.0.99', progress: 42, error: 'x' };
-    const next = updateNotAvailable(prev, 'manual', 2000);
-    expect(next.version).toBeUndefined();
-    expect(next.progress).toBeUndefined();
-    expect(next.error).toBeUndefined();
-  });
-
-  it('rounds download progress', () => {
-    expect(downloadProgress(base, 33.7).progress).toBe(34);
-    expect(downloadProgress(base, undefined).progress).toBe(0);
-    expect(downloadProgress(base, 33.7).status).toBe('downloading');
-  });
-
-  it('marks downloaded at 100% and ready to install', () => {
-    const next = updateDownloaded(base, '0.0.15');
-    expect(next.status).toBe('downloaded');
-    expect(next.version).toBe('0.0.15');
-    expect(next.progress).toBe(100);
-  });
-
-  it('surfaces errors and does NOT reset to idle (no silent swallowing)', () => {
-    const next = updateError(base, 'signature mismatch', 3000);
-    expect(next.status).toBe('error');
-    expect(next.error).toBe('signature mismatch');
-    expect(next.lastCheckedAt).toBe(3000);
-    // The status remains 'error' — there is no follow-up transition that hides it.
-    expect(next.status).not.toBe('idle');
+  it('explains a failure without technical details', () => {
+    expect(describeUpdateError(offline)).toContain('internet connection');
+    expect(describeUpdateError(new Error('Cannot update while running on a read-only volume.'))).toContain('Applications folder');
+    expect(describeUpdateError(new Error('HttpError: 404 Not Found "method: GET url: https://…"')))
+      .toBe('Something went wrong. The update log in Settings has the details.');
   });
 });

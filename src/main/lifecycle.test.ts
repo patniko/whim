@@ -14,10 +14,13 @@ vi.mock('electron', () => ({
   ipcMain: { on: (channel: string, listener: never) => { mock.listeners.set(channel, listener); } },
 }));
 vi.mock('./ipc/dialog-utils', () => ({ askUser: mock.ask }));
-import { flushEditors, installLifecycleHandler, prepareShutdown, quit, reopenAfterQuit } from './lifecycle';
-import { markRendererReady } from './renderer-ready';
 
 const stop = vi.fn(async () => {});
+let flushEditors: typeof import('./lifecycle').flushEditors;
+let prepareShutdown: typeof import('./lifecycle').prepareShutdown;
+let quit: typeof import('./lifecycle').quit;
+let reopenAfterQuit: typeof import('./lifecycle').reopenAfterQuit;
+let markRendererReady: typeof import('./renderer-ready').markRendererReady;
 
 function openWindow(id: number, ready = true): Contents {
   const contents = Object.assign(new EventEmitter(), { id, send: vi.fn(), isDestroyed: () => false });
@@ -36,13 +39,17 @@ function acknowledge(contents: Contents, token: string, result: { ok: boolean; e
 
 let panel: Contents;
 let canvas: Contents;
-beforeEach(() => {
+beforeEach(async () => {
   vi.useFakeTimers();
   vi.clearAllMocks();
+  vi.resetModules();
+  const lifecycle = await import('./lifecycle');
+  ({ flushEditors, prepareShutdown, quit, reopenAfterQuit } = lifecycle);
+  ({ markRendererReady } = await import('./renderer-ready'));
   mock.windows.length = 0;
   panel = openWindow(1);
   canvas = openWindow(2);
-  installLifecycleHandler(stop);
+  lifecycle.installLifecycleHandler(stop);
 });
 afterEach(() => vi.useRealTimers());
 
@@ -134,5 +141,17 @@ describe('shutting down', () => {
     finish();
     await quitting;
     expect(mock.app.relaunch).toHaveBeenCalledOnce();
+    // With 0, a waiting update would be installed over the whim that was just opened.
+    expect(mock.app.exit).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
+  it('does not come back while an update is being installed', async () => {
+    const stopping = prepareShutdown('update');
+    finish();
+    expect(await stopping).toBe(true);
+    expect(reopenAfterQuit()).toBe(true);
+    const quitEvent = { preventDefault: vi.fn() };
+    mock.app.on.mock.calls.find(([event]) => event === 'before-quit')![1](quitEvent);
+    expect(quitEvent.preventDefault).not.toHaveBeenCalled();
   });
 });
