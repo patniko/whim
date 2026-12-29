@@ -908,9 +908,9 @@ function normalizeMentionText(value: string): string {
 function mentionCandidates(): PromptMention[] {
   return [
     ...personas.map(({ handle, emoji, instructions }) =>
-      ({ kind: 'agent' as const, handle, label: `@${handle}`, emoji, description: instructions })),
+      ({ kind: 'agent' as const, handle, label: `@${handle}`, emoji: emoji || '🤖', description: instructions })),
     ...skillStore.getState().skills.map(({ id, name, emoji, description }) =>
-      ({ kind: 'skill' as const, handle: id, label: name, emoji, description })),
+      ({ kind: 'skill' as const, handle: id, label: name, emoji: emoji || '🧩', description })),
   ];
 }
 
@@ -974,7 +974,7 @@ function renderMentionDropdown(): void {
 
     const label = document.createElement('span');
     label.className = 'mention-item-handle';
-    label.textContent = mention.emoji ? `${mention.emoji} ${mention.label}` : mention.label;
+    label.textContent = `${mention.emoji} ${mention.label}`;
     item.append(label);
     const summary = mention.description?.split('\n')[0];
     if (summary) {
