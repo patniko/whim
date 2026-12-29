@@ -1,4 +1,5 @@
 import React from 'react';
+import { FileText, Smartphone } from 'lucide-react';
 import type { AgentListAllItem } from '../../shared/ipc-contract';
 import { getAPI } from '../ipc-client';
 import { aggregateSandboxBlocks, planIncidentResolve, type SandboxResolveDecision } from '../lib/sandbox-incidents';
@@ -80,12 +81,12 @@ const WorkerCard = React.memo(function WorkerCard({ agent, place, steps, prompts
               onClick={() => actions.onToggleYolo(agent.agentId, !agent.yoloMode)} />
           ) : null}
           {alive && agent.source === 'sdk' ? (
-            <RowButton className={`agent-card-remote-btn${remote?.enabled ? ' active' : ''}`} icon="📱" pressed={!!remote?.enabled}
+            <RowButton className={`agent-card-remote-btn${remote?.enabled ? ' active' : ''}`} icon={<Smartphone size={13} aria-hidden />} pressed={!!remote?.enabled}
               label={remote?.enabled ? 'Remote control is on. Show the link' : 'Turn on remote control'}
               onClick={() => actions.onToggleRemote(agent, remote)} />
           ) : null}
           {hasCanvas ? (
-            <RowButton className="agent-card-canvas-btn" icon="📄" label="Open canvas" onClick={() => actions.onOpenCanvas(agent.spaceId)} />
+            <RowButton className="agent-card-canvas-btn" icon={<FileText size={13} aria-hidden />} label="Open canvas" onClick={() => actions.onOpenCanvas(agent.spaceId)} />
           ) : null}
           <RowButton className="agent-card-delete-btn" icon="✕" label="Delete worker" onClick={() => actions.onDelete(agent.agentId)} />
         </div>

@@ -18,7 +18,7 @@ import type {
   CanvasAgentStateSnapshot, CanvasTarget, ExportFormat, Skill, SkillInvocationInput,
 } from '../shared/types';
 import type { WhimAPI } from '../shared/whim-api';
-import { createSchedulePicker, formatScheduleDate } from './scheduled-skills';
+import { createSchedulePicker, formatScheduleDate, formatScheduleLabel } from './scheduled-skills';
 import { mountGitHubAccount } from './github-account';
 import { trackSettingWrites, installSaveLifecycle } from './save-lifecycle';
 import { waitForCaptureStorage } from './startup';
@@ -56,7 +56,7 @@ import { humanizeToolName } from './views/list-utils';
 import { focusedRow, focusNextRow } from './views/row-navigation';
 import { mountUpdateBanner } from './views/UpdateBanner';
 import {
-  loadCanvasFeature, mountCanvas, unmountCanvas, getCanvasContent, saveCanvas as saveCanvasEditor, replaceCanvasContent,
+  loadCanvasFeature, mountCanvas, unmountCanvas, getCanvasContent, saveCanvas as saveCanvasEditor, finishCanvas, replaceCanvasContent,
   setCanvasTheme, updateCanvasPresence, updateCanvasAgentThreadStatuses, updateCanvasAgentInteractions, updateCanvasDecorations,
   updateCanvasAgentUsers, updateCanvasFrontmatter, toggleCanvasMode, getCanvasEditorMode, appendCanvasLink, focusCanvasEditor,
   mountCanvasWorkerPanel, unmountCanvasWorkerPanel, isCanvasChatPaneOpen, closeCanvasChatPane,
@@ -544,7 +544,7 @@ function showAppRemoteOverlay(): void {
   header.className = 'remote-overlay-header';
   const title = document.createElement('span');
   title.className = 'remote-overlay-title';
-  title.textContent = '📱 Remote control';
+  title.textContent = 'Remote control';
   const closeBtn = document.createElement('button');
   closeBtn.className = 'remote-overlay-close';
   closeBtn.textContent = '✕';
@@ -1649,32 +1649,6 @@ function runSkillNow(skillId: string, source: 'skill-card' | 'skill-editor' = 's
   attempt("whim couldn't start that skill. Try again.", () => runSkill({ skillId, run: true, source }));
 }
 
-const DAY_NAMES_FULL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-
-function formatTime12Hour(time: string | null): string {
-  const [hStr, mStr] = (time || '09:00').split(':');
-  let h = parseInt(hStr, 10);
-  if (isNaN(h)) h = 9;
-  const m = (mStr || '00').padStart(2, '0');
-  const period = h >= 12 ? 'PM' : 'AM';
-  h = h % 12;
-  if (h === 0) h = 12;
-  return m === '00' ? `${h} ${period}` : `${h}:${m} ${period}`;
-}
-
-function formatScheduleLabel(frequency: string, time: string | null, day: number | null): string {
-  const timePart = formatTime12Hour(time);
-  const dayFull = DAY_NAMES_FULL[day ?? 1] ?? DAY_NAMES_FULL[1];
-  switch (frequency) {
-    case 'daily': return `Daily at ${timePart}`;
-    case 'weekdays': return `Weekdays at ${timePart}`;
-    case 'weekly': return `${dayFull}s at ${timePart}`;
-    case 'biweekly': return `Every 2 weeks on ${dayFull} at ${timePart}`;
-    case 'monthly': return `Monthly at ${timePart}`;
-    default: return frequency;
-  }
-}
-
 function openSchedulePicker(skillId: string): void {
   document.getElementById('schedule-picker-overlay')?.remove();
   const skill = skillStore.getSkill(skillId);
@@ -2069,7 +2043,7 @@ function updateCanvasControls(): void {
   element('canvas-schedule-label').textContent = skill?.schedule ? 'Edit schedule…' : 'Set schedule…';
   canvasScheduleIndicator.classList.toggle('hidden', !skill?.schedule);
   if (skill?.schedule) {
-    const label = formatScheduleLabel(skill.schedule, skill.schedule_time, skill.schedule_day);
+    const label = formatScheduleLabel(skill.schedule, skill.schedule_time, skill.schedule_day, skill.schedule_details?.timeZone);
     canvasScheduleIndicatorLabel.textContent = label;
     canvasScheduleIndicator.title = [
       `Scheduled: ${label}`,
@@ -2090,8 +2064,8 @@ function onCanvasAction<K extends CanvasTarget['kind']>(
 }
 
 /** Save, so whoever works on the file next sees what is on screen. */
-async function saveOrThrow(): Promise<void> {
-  const result = await saveCanvasEditor();
+async function saveOrThrow(save = saveCanvasEditor): Promise<void> {
+  const result = await save();
   if (!result.success) throw new Error(describeError(result.error, SAVE_PROBLEMS));
 }
 
@@ -3265,7 +3239,7 @@ async function flushLocalDrafts(): Promise<void> {
   settingsController?.commitFocused();
   await settingWrites.flush();
   settingsController?.assertClean();
-  await saveOrThrow();
+  await saveOrThrow(finishCanvas);
 }
 
 installSaveLifecycle(whimAPI, flushLocalDrafts, message => showStatus(message, true), locked => { document.body.inert = locked; });

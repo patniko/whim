@@ -25,8 +25,8 @@ export function mountCanvas(container: HTMLElement, { content, ...options }: Mou
 
 /** Close the canvas. When its text can't be saved, it stays open. */
 export async function unmountCanvas(save = true): Promise<CanvasSaveResult> {
-  if (save && canvasRef.current) {
-    const result = await canvasRef.current.finish();
+  if (save) {
+    const result = await finishCanvas();
     if (!result.success) return result;
   }
   if (root) {
@@ -43,6 +43,11 @@ export function getCanvasContent(): string | null {
 
 export async function saveCanvas(): Promise<CanvasSaveResult> {
   return canvasRef.current?.save() ?? { success: true };
+}
+
+/** Save everything, including a recording or file that is still on its way. */
+export async function finishCanvas(): Promise<CanvasSaveResult> {
+  return canvasRef.current?.finish() ?? { success: true };
 }
 
 export function setCanvasTheme(theme: 'light' | 'dark'): void {

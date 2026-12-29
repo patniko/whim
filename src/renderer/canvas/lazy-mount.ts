@@ -25,6 +25,8 @@ export const unmountCanvas: typeof Canvas.unmountCanvas = async (...args) =>
   canvas ? canvas.unmountCanvas(...args) : { success: true };
 export const saveCanvas: typeof Canvas.saveCanvas = async () =>
   canvas ? canvas.saveCanvas() : { success: true };
+export const finishCanvas: typeof Canvas.finishCanvas = async () =>
+  canvas ? canvas.finishCanvas() : { success: true };
 export const getCanvasContent: typeof Canvas.getCanvasContent = () => canvas?.getCanvasContent() ?? null;
 export const getCanvasEditorMode: typeof Canvas.getCanvasEditorMode = () => canvas?.getCanvasEditorMode() ?? 'rendered';
 export const getCanvasSelectedText: typeof Canvas.getCanvasSelectedText = () => canvas?.getCanvasSelectedText() ?? '';

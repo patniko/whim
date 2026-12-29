@@ -80,7 +80,7 @@ describe('SkillsList scheduled outcomes', () => {
     ]);
     act(() => root.render(<SkillsList {...actions} />));
     expect(host.querySelector('.skill-problem')?.textContent).toContain('mistake near line 3');
-    expect(host.textContent).toContain('Not scheduled.');
+    expect(host.textContent).toContain('Suggested: Daily at 9 AM');
   });
   it('keeps legacy report badges and independent run-now behavior', () => {
     skillStore.setSkills([{ ...skill, schedule_details: undefined }]);

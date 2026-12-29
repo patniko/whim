@@ -2,7 +2,7 @@ import React from 'react';
 import { skillStore } from '../state/skill-store';
 import { spaceStore } from '../state/space-store';
 import { useStore } from './useStore';
-import { formatScheduleDate } from '../scheduled-skills';
+import { formatScheduleDate, formatScheduleLabel } from '../scheduled-skills';
 import { scheduledRunLabels } from '../../shared/skill-schedule';
 import { EmptyState, NotLoaded } from './EmptyState';
 import { RowButton } from './RowButton';
@@ -39,7 +39,7 @@ function nextRunLabel(nextRunAt: string | null): string {
 
 const SkillRow = React.memo(function SkillRow({ skill, actions }: { skill: Skill; actions: SkillsListActions }) {
   const details = skill.schedule_details;
-  const scheduleText = skill.schedule ? `${skill.schedule}${skill.schedule_time ? ` ${skill.schedule_time}` : ''}${details ? ` ${details.timeZone}` : ''}` : '';
+  const scheduleText = skill.schedule ? formatScheduleLabel(skill.schedule, skill.schedule_time, skill.schedule_day, details?.timeZone) : '';
   const nextRun = nextRunLabel(details?.nextRunAt ?? skill.next_run_at);
   const outcome = details?.lastRun;
   const outcomeAt = outcome?.completedAt ?? outcome?.startedAt ?? skill.last_run_at;
@@ -58,7 +58,7 @@ const SkillRow = React.memo(function SkillRow({ skill, actions }: { skill: Skill
         {skill.problem ? <div className="skill-problem">⚠️ {skill.problem}</div> : null}
         <div className="space-meta">
           {scheduleText ? <span className="skill-schedule">⏰ {scheduleText}</span> : null}
-          {suggested ? <span className="skill-schedule">Suggests {suggested.frequency} {suggested.time}. Not scheduled.</span> : null}
+          {suggested ? <span className="skill-schedule">Suggested: {formatScheduleLabel(suggested.frequency, suggested.time, suggested.day)}</span> : null}
           {nextRun ? <span className="skill-next-run">next: {nextRun}</span> : null}
           {skill.canvas && details?.output !== 'canvas' ? (
             <span className="skill-report" title="Publishes a report when it runs">

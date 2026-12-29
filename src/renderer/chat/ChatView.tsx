@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FileText, LoaderCircle, Smartphone, SquareTerminal } from 'lucide-react';
 import type { ChatAttachment, ChatEvent, ChatMessage, ElicitationFieldValue, SessionEventMessage } from '../../shared/chat-types';
 import type { AgentListAllItem } from '../../shared/ipc-contract';
 import type { WhimAPI } from '../../shared/whim-api';
@@ -462,17 +463,17 @@ function ChatSession({
         <h2 className="chat-header-title" title={title}>{title}</h2>
         <div className="header-actions">
           {spaceId && onOpenCanvas && hasCanvas && (
-            <button type="button" className="header-icon-btn" onClick={() => onOpenCanvas(spaceId)} title="Open canvas" aria-label="Open canvas">📄</button>
+            <button type="button" className="header-icon-btn" onClick={() => onOpenCanvas(spaceId)} title="Open canvas" aria-label="Open canvas"><FileText size={16} aria-hidden /></button>
           )}
           {agentId && !isCloudJob && !inBrowser && (
-            <button type="button" className="header-icon-btn" onClick={() => onOpenCli(agentId)} title="Open in Copilot CLI" aria-label="Open in Copilot CLI">⌨️</button>
+            <button type="button" className="header-icon-btn" onClick={() => onOpenCli(agentId)} title="Open in Copilot CLI" aria-label="Open in Copilot CLI"><SquareTerminal size={16} aria-hidden /></button>
           )}
           {worker.source === 'sdk' && (agentId || !inBrowser) && (
             <button type="button" className={`header-icon-btn chat-remote-icon-btn${remote.enabled ? ' active' : ''}`}
               onClick={() => void toggleRemote()} disabled={remoteBusy} aria-pressed={agentId ? undefined : remote.enabled} aria-label="Remote control"
               title={!agentId ? (remote.enabled ? 'Remote control will be on for this worker' : 'Turn on remote control for this worker')
                 : remote.enabled ? 'Remote control is on. Show the link.' : 'Turn on remote control'}>
-              {remoteBusy ? '⏳' : '📱'}
+              {remoteBusy ? <LoaderCircle size={16} className="icon-busy" aria-hidden /> : <Smartphone size={16} aria-hidden />}
             </button>
           )}
         </div>

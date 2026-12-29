@@ -12,7 +12,7 @@ export const DESKTOP_CONTROLS: ReadonlyArray<readonly [selector: string, channel
   ['#canvas-pin-top', 'canvas-window:set-always-on-top'],
   ['.canvas-share-dropdown > :not(#canvas-copy-md)', 'canvas:share'],
   ['.skill-action[title="Open folder"]', 'skill:open-folder'],
-  ['.sandbox-block-btn-edit', 'main-window:open-persona-sandbox-editor'],
+  ['.sandbox-block-btn-edit', 'settings-window:open'],
 ];
 
 export function desktopControlStyles(): string {

@@ -19,6 +19,24 @@ export function formatScheduleDate(value: string, now = Date.now()): string {
   return date.toLocaleDateString();
 }
 
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/** "Weekdays at 8:30 AM", with the time zone when it isn't the one of this computer. */
+export function formatScheduleLabel(
+  frequency: string, time: string | null | undefined, day: number | null | undefined, timeZone?: string,
+): string {
+  const [hour, minute] = (time ?? '09:00').split(':').map(Number);
+  const at = new Date(2000, 0, 1, hour, minute || 0).toLocaleTimeString('en-US', {
+    hour: 'numeric', ...(minute ? { minute: '2-digit' } : {}),
+  });
+  const weekday = DAYS[day ?? 1] ?? DAYS[1];
+  const when = {
+    daily: 'Daily', weekdays: 'Weekdays', weekly: `${weekday}s`, biweekly: `Every other ${weekday}`, monthly: 'Monthly',
+  }[frequency] ?? frequency;
+  const elsewhere = timeZone && timeZone !== Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return `${when} at ${at}${elsewhere ? ` (${timeZone.replace(/_/g, ' ')})` : ''}`;
+}
+
 /** Monthly schedules repeat on the day they were made, which nothing else in the dialog says. */
 function describeNextRun(schedule: Pick<ScheduleOptions, 'timeZone'> & { frequency: string }, nextRunAt: string): string {
   const next = formatScheduleDate(nextRunAt);

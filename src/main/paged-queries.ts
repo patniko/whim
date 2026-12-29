@@ -131,8 +131,8 @@ export function querySpacePage(db: Database.Database, request: SpacePageRequest 
   const counts = db
     .prepare(`SELECT count(*) FILTER (WHERE status != 'done') AS open,
     count(*) FILTER (WHERE status = 'done') AS closed,
-    count(*) FILTER (WHERE due_at_utc IS NOT NULL OR due_at IS NOT NULL) AS scheduled,
-    count(*) FILTER (WHERE recurrence IS NOT NULL AND recurrence != '') AS recurring FROM spaces`)
+    count(*) FILTER (WHERE status != 'done' AND (due_at_utc IS NOT NULL OR due_at IS NOT NULL)) AS scheduled,
+    count(*) FILTER (WHERE status != 'done' AND recurrence IS NOT NULL AND recurrence != '') AS recurring FROM spaces`)
     .get() as SpacePage["counts"];
   const items = db
     .prepare(`SELECT ${SPACE_COLUMNS} FROM spaces WHERE ${where} AND ${boundary.sql}

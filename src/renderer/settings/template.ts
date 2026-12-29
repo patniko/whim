@@ -64,7 +64,7 @@ export const SETTINGS_HTML = `
                 <span>Hide the side pane when you click outside it</span>
               </label>
             </div>
-            <div class="settings-hint">When off, it stays open like a normal window. Pinning the pane with 📌 keeps it open and on top either way. Each canvas has its own pin.</div>
+            <div class="settings-hint">When off, it stays open like a normal window. Pinning the pane keeps it open and on top either way. Each canvas has its own pin.</div>
           </section>
           <section class="settings-group">
             <h2 class="settings-group-title">Editor</h2>
@@ -134,7 +134,7 @@ export const SETTINGS_HTML = `
               <code id="github-signin-code-value"></code>
               <button id="github-signin-code-copy" class="workspace-btn" type="button">Copy code and open GitHub</button>
             </div>
-            <div class="settings-hint">Copilot runs inside whim, so there is nothing else to install. The Copilot CLI on this computer shares this sign-in: signing out here signs it out too. To continue a worker in the CLI, use ⌨️ in its chat.</div>
+            <div class="settings-hint">Copilot runs inside whim, so there is nothing else to install. The Copilot CLI on this computer shares this sign-in: signing out here signs it out too. To continue a worker in the CLI, open its chat and choose Open in Copilot CLI.</div>
           </section>
           <section class="settings-group">
             <h2 class="settings-group-title">AI model</h2>

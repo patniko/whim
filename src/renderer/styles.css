@@ -1112,6 +1112,10 @@ header h1 {
   transform: scale(0.9);
 }
 
+.icon-busy {
+  animation: spin 0.8s linear infinite;
+}
+
 .header-icon-btn.active {
   color: var(--color-accent);
 }
@@ -2312,7 +2316,7 @@ body.platform-darwin .settings-sidebar {
   margin-bottom: 12px;
 }
 
-.agent-summary.hidden {
+.agent-summary:empty {
   display: none;
 }
 
@@ -2333,12 +2337,8 @@ body.platform-darwin .settings-sidebar {
 .agent-summary-body {
   font-size: var(--fs-body);
   line-height: var(--lh-body);
-  color: #2c2c3a;
+  color: var(--text-default);
 }
-
-/* ── Past view cards ──────────────────────────────────── */
-
-/* ── Activity summary bar ────────────────────────────── */
 
 /* ── Activity metrics panel ───────────────────────────── */
 .activity-panel {
@@ -3247,7 +3247,7 @@ body.dark .workers-badge {
 /* ── Skill card styling ──────────────────────────────── */
 
 .skill-card {
-  align-items: flex-start;
+  position: relative;
 }
 
 .skill-card .space-meta {
@@ -3317,16 +3317,27 @@ body.dark .skill-next-run {
   background: rgba(167, 139, 250, 0.12);
 }
 
+/* Over the card's corner, so the text gets the full width while they are hidden. */
 .skill-actions {
+  position: absolute;
+  top: 8px;
+  right: 8px;
   display: flex;
-  align-items: flex-start;
-  gap: 4px;
-  margin-left: auto;
-  flex-shrink: 0;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--surface-border);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.space-item:hover .skill-actions,
+.space-item:focus-within .skill-actions {
+  opacity: 1;
 }
 
 .skill-action {
-  opacity: 0;
   background: none;
   border: none;
   color: var(--text-faint);
@@ -3338,15 +3349,7 @@ body.dark .skill-next-run {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
-  flex-shrink: 0;
-}
-
-.space-item:hover .skill-action,
-.space-item:focus-within .skill-action,
-.space-item:hover .skill-actions .space-delete,
-.space-item:focus-within .skill-actions .space-delete {
-  opacity: 1;
+  transition: color 0.15s ease, background 0.15s ease;
 }
 
 .skill-action:hover {
@@ -3360,6 +3363,7 @@ body.dark .skill-action:hover {
 }
 
 .skill-actions .space-delete {
+  opacity: 1;
   font-size: var(--fs-body);
   padding: 2px 6px;
   line-height: 1;
@@ -6093,20 +6097,18 @@ body.dark .canvas-voice-waveform-bar:hover {
   background: none;
   border: none;
   cursor: pointer;
-  font-size: var(--fs-label);
   padding: 2px 4px;
   border-radius: 2px;
   color: var(--text-faint);
-  transition: color 0.15s ease, background 0.15s ease, filter 0.15s ease;
-  filter: grayscale(1) opacity(0.5);
+  transition: color 0.15s ease, background 0.15s ease;
 }
 
 .agent-card-remote-btn:hover {
-  filter: grayscale(0) opacity(0.8);
+  color: var(--text-strong);
 }
 
 .agent-card-remote-btn.active {
-  filter: grayscale(0) opacity(1);
+  color: var(--color-info-text);
   background: rgba(59, 130, 246, 0.12);
   border-radius: 3px;
 }
@@ -6528,9 +6530,6 @@ body.dark #space-list { scrollbar-color: rgba(255, 255, 255, 0.1) transparent; }
 
 /* Dark agent cards */
 body.dark .agent-summary { background: var(--card-inner-bg); }
-body.dark .agent-summary-body { color: #e0e0e0; }
-
-/* Dark past cards */
 
 body.dark .activity-row + .activity-row { border-top-color: rgba(255, 255, 255, 0.05); }
 body.dark .activity-row--completed { border-left-color: #30d158; }
@@ -9446,7 +9445,9 @@ body.dark .profile-mark { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2); 
 .activity-row:focus-within .activity-row-restore,
 .canvas-title-wrap:focus-within .canvas-title-folder { opacity: 1; visibility: visible; }
 @media (hover: none) {
-  .space-focus, .space-delete, .skill-action, .agent-card-actions, .activity-row-restore { opacity: 1; }
+  .space-focus, .space-delete, .agent-card-actions, .activity-row-restore { opacity: 1; }
+  .skill-card { flex-wrap: wrap; }
+  .skill-actions { position: static; padding: 0; background: none; box-shadow: none; opacity: 1; }
 }
 
 .activity-row.clickable { cursor: pointer; }
