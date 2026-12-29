@@ -13,6 +13,7 @@ vi.mock('../notify', () => ({ notifyAllWindows: (...event: unknown[]) => { app.s
 vi.mock('../agent-service', () => ({
   listAgentsPage: async () => ({ items: app.running.map(agentId => ({ agentId })), nextCursor: null }),
   abortAgent: async (agentId: string) => { app.running = app.running.filter(id => id !== agentId); },
+  isAgentWorkingIn: () => app.running.length > 0,
 }));
 
 import { removeFolder } from '../fixtures/real-workers.mjs';
@@ -84,6 +85,12 @@ describe('completing and reopening a space', () => {
     await updateAgentSessionStatus('worker', 'completed');
     await syncCanvasContent(app.workspace);
     expect([isOpen(), isArchived()]).toEqual([false, true]);
+  });
+
+  it('leaves the folder where a worker is writing that is not saved', async () => {
+    app.running = ['ephemeral'];
+    expect(await applySpaceUpdate(space.id, { status: 'done' })).toMatchObject({ status: 'done' });
+    expect([isOpen(), isArchived()]).toEqual([true, false]);
   });
 
   it('puts a folder back that an older version of whim left in the archive', async () => {

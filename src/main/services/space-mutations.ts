@@ -22,7 +22,8 @@ export async function applySpaceUpdate(id: string, updates: SpaceUpdates): Promi
   if (!current) return null;
 
   if (updates.status === 'done' && current.status !== 'done') {
-    const completed = await completeSpace(current, updates);
+    const { isAgentWorkingIn } = await import('../agent-service');
+    const completed = await completeSpace(current, updates, isAgentWorkingIn(id));
     if (completed && (completed.due_at_utc || completed.due_at)) void observeProducer(handleRecurrence(completed));
     return completed;
   }

@@ -14,8 +14,9 @@ export type SpaceUpdates = Partial<
 /**
  * Complete a space, then put its folder away. Folders are found wherever they
  * are, so when one can't be moved right now the space still works as it is.
+ * `inUse` tells about workers that aren't in the database.
  */
-export async function completeSpace(space: Space, updates: SpaceUpdates): Promise<Space | null> {
+export async function completeSpace(space: Space, updates: SpaceUpdates, inUse = false): Promise<Space | null> {
   const completed_at = new Date().toISOString();
   const updated = await updateSpace(space.id, { ...updates, status: 'done', completed_at });
   if (!updated) return null;
@@ -24,7 +25,7 @@ export async function completeSpace(space: Space, updates: SpaceUpdates): Promis
   const workspace = getConfigValue('workspace');
   if (workspace) {
     // A worker's folder must not disappear while it writes there.
-    if (updated.folder && !await hasActiveAgentForSpace(space.id)) {
+    if (updated.folder && !inUse && !await hasActiveAgentForSpace(space.id)) {
       await moveSpaceFolder(workspace, updated.folder, true)
         .catch(error => console.warn(`[space] Could not archive the folder of ${space.id}:`, error));
     }

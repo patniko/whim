@@ -341,6 +341,12 @@ export async function listAgents(spaceId: string): Promise<AgentListAllItem[]> {
   return items;
 }
 
+/** Whether an agent is at work in a space or on one of its pages. The database only knows the ones that are saved. */
+export function isAgentWorkingIn(spaceId: string): boolean {
+  return [...registry.values()].some(record => isActive(record.status)
+    && (record.spaceId === spaceId || record.spaceId.startsWith(`__page__${spaceId}/`)));
+}
+
 export function getAgentSessionId(agentId: string): string | null {
   return registry.get(agentId)?.sessionId ?? null;
 }

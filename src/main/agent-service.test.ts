@@ -76,7 +76,7 @@ import {
   abortAgent, cancelSubagent, clearWorkspaceAgentState, deleteAgent, disableSandboxForSession, enableRemoteControl, getAgentDetail,
   getAgentHistoryPage, getAppRemoteStatus, getCanvasAgentState, launchCommentAgent, launchDocumentAgent, launchQuickAgent, listAgents,
   listAgentsPage, listPendingInteractions, messageSubagent, approveAgent, reconcileStaleAgents, resetRemoteControl, resolveSandboxBlock,
-  getAgentWorkingDir, sendChatMessage, setAgentModel, setAgentYolo, setAppRemote, stopWorkspaceAgents, subagentTracker,
+  getAgentWorkingDir, isAgentWorkingIn, sendChatMessage, setAgentModel, setAgentYolo, setAppRemote, stopWorkspaceAgents, subagentTracker,
 } from './agent-service';
 import { launchTrackedCloudAgent, startCloudJobPoller, stopCloudJobPoller } from './cloud-agent-poller';
 import { loadConfig, setConfigValue } from './config';
@@ -877,7 +877,9 @@ describe('an agent called from a comment', () => {
   it.each([dev, ghost])('answers in the thread, whether or not the canvas is open (@$handle)', async agent => {
     const { id, agentId, read, opened, canvas } = await comment(agent);
     expect(opened.calls('session.send')).toMatchObject([{ prompt: 'please check @dev', attachments: [{ path: canvas }] }]);
+    expect(isAgentWorkingIn(id)).toBe(true);
     await finish(opened, 'It went up by 3%.');
+    expect(isAgentWorkingIn(id)).toBe(false);
     expect(replies(read())).toEqual([`@${agent.handle}: It went up by 3%.`]);
     expect(replies(read(), 'other')).toEqual([]);
     expect(splitComments(read()).body).toBe('# Notes\n\nchurn is up');
