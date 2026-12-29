@@ -215,16 +215,18 @@ let handlerRegistered = false;
  * Stop an artifact from doing anything until it is clicked.
  *
  * The CSP already stops scripts. That leaves `<meta http-equiv="refresh">`,
- * which could send the window to any address, and `<link>` hints such as
- * `dns-prefetch`, which contact a host early. When a tag has the same attribute
- * twice, HTML uses the first, so a harmless one in front switches off what the
- * author wrote, however it is spelled. It has no quotes because the tag may
- * itself sit inside a quoted attribute.
+ * which could send the window to any address, `<link>` hints such as
+ * `dns-prefetch`, which contact a host early, and `<iframe srcdoc>`, which can
+ * hold an escaped copy of either. When a tag has the same attribute twice, HTML
+ * uses the first, so a harmless one in front switches off what the author
+ * wrote, however it is spelled. It has no quotes because the tag may itself sit
+ * inside a quoted attribute.
  */
 export function makeInert(html: string): string {
   return html
-    .replace(/<meta(?=[\s/>])/gi, '$& http-equiv=none')
-    .replace(/<link(?=[\s/>])/gi, '$& rel=stylesheet');
+    .replace(/<meta(?=[\s/>])/gi, '$& http-equiv=none ')
+    .replace(/<link(?=[\s/>])/gi, '$& rel=stylesheet ')
+    .replace(/<iframe(?=[\s/>])/gi, '$& srcdoc=&#32; ');
 }
 
 const UNAVAILABLE_PAGE = '<!doctype html><title>Report</title>'

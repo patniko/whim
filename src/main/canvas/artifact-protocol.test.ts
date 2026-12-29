@@ -229,8 +229,15 @@ describe('makeInert', () => {
     expect(styles.getAttribute('href')).toBe('assets/style.css');
   });
 
+  it.each([
+    '<iframe srcdoc="&lt;link rel=dns-prefetch href=//secret.evil.example&gt;"></iframe>',
+    '<iframe/srcdoc="&lt;link/rel=&quot;dns-prefetch&quot;/href=&quot;//secret.evil.example&quot;&gt;"></iframe>',
+  ])('stops a frame from bringing either of them back: %s', html => {
+    expect(parse(html).querySelector('iframe')!.getAttribute('srcdoc')!.trim()).toBe('');
+  });
+
   it('leaves everything else as the author wrote it', () => {
-    const page = parse('<meta name="viewport" content="width=device-width"><p title="<meta name=x>">Total</p><metadata>1</metadata>');
+    const page = parse('<meta/name="viewport"/content="width=device-width"><p title="<meta name=x>">Total</p><metadata>1</metadata>');
     expect(page.querySelector('meta')!.getAttribute('content')).toBe('width=device-width');
     expect(page.querySelector('p')!.textContent).toBe('Total');
     expect(page.querySelector('metadata')!.attributes).toHaveLength(0);
