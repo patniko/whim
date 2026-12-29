@@ -383,10 +383,14 @@ export const MarkdownCanvas = forwardRef<MarkdownCanvasHandle, MarkdownCanvasPro
 
     // ── Comments ───────────────────────────────────────────
     useEffect(() => {
-      whimAPI.getSetting('comment_trigger').then(
+      const load = () => void whimAPI.getSetting('comment_trigger').then(
         value => setCommentTrigger(value === 'hover-or-caret' ? 'hover-or-caret' : 'caret'),
-        () => { /* keep the default */ },
+        () => { /* keep what it was */ },
       );
+      load();
+      // Settings is another window, so a change there shows up on returning to this one.
+      window.addEventListener('focus', load);
+      return () => window.removeEventListener('focus', load);
     }, []);
 
     /** Agents read the file, so what they are asked about has to be in it first. */
