@@ -3,38 +3,15 @@
 // rest of the app (app.ts, mount.tsx) depends on the canvas contract, not on the
 // editor implementation underneath (now Milkdown / ProseMirror).
 
-export const ANCHOR_KINDS = ['text', 'code', 'tableCell'] as const;
-export type AnchorKind = (typeof ANCHOR_KINDS)[number];
+import type { Comment, CommentThread, TextAnchor } from '../../shared/canvas-document';
 
-/**
- * Content-addressable anchor: identifies a span of text by the quote plus a
- * little surrounding context, so it can self-repair after edits without storing
- * absolute offsets.
- */
-export type TextAnchor = {
-  kind?: AnchorKind;
-  prefix?: string;
-  suffix?: string;
-};
+export type { Comment, CommentThread, TextAnchor };
 
 export type CommentThreadAnchor = {
   threadId: string;
 };
 
 export type Anchor = TextAnchor | CommentThreadAnchor;
-
-export type Comment = {
-  body: string;
-  updatedAt: string;
-};
-
-export type CommentThread = {
-  id: string;
-  quote: string;
-  comments: Comment[];
-  anchor: TextAnchor;
-  resolvedAt?: string;
-};
 
 /**
  * A user known to the host. The full set is the mention roster; the subset that

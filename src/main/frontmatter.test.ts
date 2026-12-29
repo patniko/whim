@@ -101,9 +101,22 @@ describe('frontmatter', () => {
   });
 
   describe('tryParseFrontmatter', () => {
+    it.each([
+      ['a rule above text', '---\nIntroduction\n---\nBody'],
+      ['a rule above a list', '---\n- one\n- two\n---\nBody'],
+      ['a rule above text with a colon', '---\nNote: see: below\n\n---\nBody'.replace('Note: see', 'Please note: see')],
+      ['a longer closing line', '---\ntitle: x\n----\nBody'],
+    ])('leaves a document that opens with %s alone', (_case, content) => {
+      expect(tryParseFrontmatter(content)).toEqual({ frontmatter: {}, body: content });
+    });
+
+    it('writes back dates and versions as they were written', () => {
+      const { frontmatter, body } = parseFrontmatter('---\ndue: 2026-01-05\n---\nBody');
+      expect(serializeFrontmatter(frontmatter, body)).toBe('---\ndue: 2026-01-05\n---\nBody');
+    });
+
     it('returns null for invalid YAML frontmatter', () => {
-      const content = `---\n: broken: yaml: [unclosed\n---\nBody`;
-      expect(tryParseFrontmatter(content)).toBeNull();
+      expect(tryParseFrontmatter('---\ntitle: [unclosed\n---\nBody')).toBeNull();
     });
   });
 

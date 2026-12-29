@@ -4,20 +4,23 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { merge3 } from '../../shared/text-merge';
 import { merge3Async } from '../../shared/text-merge-node';
-import { forgetCanvasEditorContent, rememberCanvasEditorContent, writeEditorFileWithMergeAsync } from './canvas-editor-state';
+import { notifyAllWindows } from '../notify';
+import { editDocument, forgetCanvasEditorContent, rememberCanvasEditorContent, writeEditorFileWithMergeAsync } from './canvas-editor-state';
 
 vi.mock('../storage', async () => ({
   ...(await import('../workspace')),
   ...(await import('./skill-schedule-store')),
   ...(await import('../canvas/artifact-store')),
   documentMatches: (await import('../storage-documents')).documentMatches,
+  readDocument: (await import('../storage-documents')).readDocument,
+  writeDocument: (await import('../storage-documents')).writeDocument,
   getStorageGeneration: () => 0,
   withWorkspaceContext: (run: () => unknown) => run(),
   withStorageGeneration: (_generation: number, run: () => unknown) => run(),
  updateCanvasContent: vi.fn() }));
 vi.mock('../notify', () => ({ notifyAllWindows: vi.fn() }));
 vi.mock('../canvas-watcher', () => ({ markSelfWrite: vi.fn(), clearSelfWrite: vi.fn() }));
-vi.mock('../workspace', () => ({ resolveSpaceFolder: vi.fn(), writeCanvas: vi.fn() }));
+vi.mock('../workspace', () => ({ resolveSpaceFolder: vi.fn(), writeCanvas: vi.fn(), isPathContainedBy: () => true }));
 vi.mock('../../shared/text-merge-node', () => ({ merge3Async: vi.fn() }));
 
 let directory: string;
@@ -82,5 +85,21 @@ describe('bounded merge file reads', () => {
       .toMatchObject({ success: false, error: expect.stringContaining('merge_stale') });
     expect(write).not.toHaveBeenCalled();
     expect(fs.existsSync(file)).toBe(false);
+  });
+});
+
+describe('editing a document from the main process', () => {
+  it('applies the edit to what someone else saved in the meantime, and shows it', async () => {
+    fs.writeFileSync(file, 'original');
+    let saved = false;
+    await editDocument({ documentId: 'space-1', filePath: file, workspace: directory }, (content) => {
+      if (!saved) fs.writeFileSync(file, 'edited by the user');
+      saved = true;
+      return `${content}\nreply`;
+    });
+    expect(fs.readFileSync(file, 'utf-8')).toBe('edited by the user\nreply');
+    expect(vi.mocked(notifyAllWindows).mock.calls).toEqual([
+      ['canvas:content-updated', { spaceId: 'space-1', content: 'edited by the user\nreply' }],
+    ]);
   });
 });

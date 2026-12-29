@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { documentMatches, writeDocument } from '../storage';
+import { documentMatches, readDocument, writeDocument } from '../storage';
 import { clearSelfWrite, markSelfWrite } from '../canvas-watcher';
 import { notifyAllWindows } from '../notify';
 import { resolveSpaceFolder } from '../workspace';
@@ -168,4 +168,29 @@ export function writeMainCanvasWithMerge(
   content: string,
 ): Promise<CanvasWriteResult> {
   return writeMainCanvasWithMergeAsync(workspace, spaceId, folder, content);
+}
+
+/**
+ * Change a document from the main process, such as to add an agent's reply to
+ * its comment thread, and show the result wherever it is open. Works whether or
+ * not a window has the document, so nothing depends on one being there.
+ */
+export async function editDocument(
+  document: { documentId: string; filePath: string; workspace: string },
+  edit: (content: string) => string,
+): Promise<void> {
+  const { documentId, filePath, workspace } = document;
+  for (let attempt = 1; ; attempt++) {
+    const current = await readDocument(filePath, workspace);
+    const content = edit(current);
+    if (content === current) return;
+    try {
+      await writeDocument({ filePath, root: workspace, content, expected: current });
+      notifyAllWindows('canvas:content-updated', { spaceId: documentId, content });
+      return;
+    } catch (error) {
+      // Someone saved in between; apply the edit to what they wrote.
+      if (attempt >= 5 || !String(error).includes('merge_stale')) throw error;
+    }
+  }
 }

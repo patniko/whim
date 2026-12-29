@@ -5,10 +5,40 @@ export interface ParsedFrontmatter<T extends Record<string, unknown> = Record<st
   body: string;
 }
 
-const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
+const FRONTMATTER_RE = /^---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/;
 
-function asFrontmatterRecord<T extends Record<string, unknown>>(value: unknown): T {
-  return (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as T;
+// Dates and similar scalars stay text, so writing them back doesn't change them.
+const SCHEMA = yaml.CORE_SCHEMA;
+
+export interface FrontmatterSplit {
+  /** The block exactly as written, including its `---` lines. */
+  block: string;
+  yaml: string;
+  body: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Separate a leading YAML block from the Markdown below it, or return null.
+ *
+ * A document can also open with a horizontal rule, so the block only counts
+ * when it holds a mapping. Broken YAML still counts if it starts with a key:
+ * mistaking it for Markdown would let the editor rewrite it.
+ */
+export function splitFrontmatter(content: string): FrontmatterSplit | null {
+  const match = FRONTMATTER_RE.exec(content);
+  if (!match) return null;
+  const text = match[1] ?? '';
+  try {
+    const value = yaml.load(text, { schema: SCHEMA });
+    if (value !== undefined && value !== null && !isRecord(value)) return null;
+  } catch {
+    if (!/^[\w-]+[ \t]*:/.test(text)) return null;
+  }
+  return { block: match[0], yaml: text, body: content.slice(match[0].length) };
 }
 
 /**
@@ -18,17 +48,10 @@ function asFrontmatterRecord<T extends Record<string, unknown>>(value: unknown):
 export function tryParseFrontmatter<T extends Record<string, unknown> = Record<string, unknown>>(
   content: string
 ): ParsedFrontmatter<T> | null {
-  const match = content.match(FRONTMATTER_RE);
-  if (!match) {
-    return { frontmatter: {} as T, body: content };
-  }
-
+  const split = splitFrontmatter(content);
+  if (!split) return { frontmatter: {} as T, body: content };
   try {
-    const parsed = yaml.load(match[1]);
-    return {
-      frontmatter: asFrontmatterRecord<T>(parsed),
-      body: match[2],
-    };
+    return { frontmatter: (yaml.load(split.yaml, { schema: SCHEMA }) ?? {}) as T, body: split.body };
   } catch {
     return null;
   }
@@ -63,6 +86,7 @@ export function serializeFrontmatter<T extends Record<string, unknown>>(
   }
 
   const yamlStr = yaml.dump(clean, {
+    schema: SCHEMA,
     lineWidth: -1,
     quotingType: "'",
     forceQuotes: false,
@@ -75,7 +99,7 @@ export function serializeFrontmatter<T extends Record<string, unknown>>(
  * Check whether a markdown string has a frontmatter block.
  */
 export function hasFrontmatter(content: string): boolean {
-  return FRONTMATTER_RE.test(content);
+  return splitFrontmatter(content) !== null;
 }
 
 /** Frontmatter keys managed by other UI (e.g. linked skill chips) — not shown in the editor. */
