@@ -31,7 +31,7 @@ export const HOTKEY_LABELS: Record<keyof HotkeyConfig, string> = {
 
 export const HOTKEY_GROUPS: Record<string, (keyof HotkeyConfig)[]> = {
   'Everywhere': ['toggleWindow'],
-  'Panel': ['toggleSearch', 'popOutWindow', 'switchProfile'],
+  'Side pane': ['toggleSearch', 'popOutWindow', 'switchProfile'],
   'Canvas': ['canvasNewPage', 'canvasPinToTop'],
   'Navigation': ['navigateUp', 'navigateDown', 'openSubmit', 'close', 'stopRecording'],
 };

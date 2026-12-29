@@ -11,9 +11,9 @@ const EMOJI = [
 ];
 
 const RUN_LOCATIONS = [
-  { value: 'local', label: '💻 This computer' },
-  { value: 'cloud', label: '☁️ Cloud sandbox' },
-  { value: 'cca', label: '🤖 Copilot cloud agent (opens a pull request)' },
+  { value: 'local', label: 'This computer' },
+  { value: 'cloud', label: 'Cloud sandbox' },
+  { value: 'cca', label: 'Copilot cloud agent (opens a pull request)' },
 ];
 
 function toggle(label: string, checked: boolean): { row: HTMLElement; input: HTMLInputElement } {
@@ -206,7 +206,7 @@ export function mountAgents(
     const location = select(RUN_LOCATIONS, agent.runLocation);
     const modelRow = field('Model', model);
 
-    const sandbox = toggle('🔒 Run in a sandbox, which limits the files and commands it can use', agent.sandboxed === true);
+    const sandbox = toggle('Run in a sandbox, which limits the files and commands it can use', agent.sandboxed === true);
     sandbox.row.classList.add('persona-sandbox-row');
     const inherit = toggle('Use the sandbox rules of @agent', !agent.sandboxPolicyOverride);
     const rules = sandboxRules(isDefault ? defaultRules : agent.sandboxPolicyOverride ?? defaultRules);
@@ -218,9 +218,9 @@ export function mountAgents(
         textContent: 'They apply to @agent when it runs in a sandbox, and to every other agent that uses its rules.',
       }) : null,
       rules.element);
-    const yolo = toggle('🔥 Start in yolo mode, which never asks for permission', agent.yolo === true);
-    const ephemeral = toggle('🕵️ Keep no history of its work (ephemeral)', agent.ephemeral === true);
-    const report = toggle('📊 Publish a report when mentioned in a comment', !!agent.canvas);
+    const yolo = toggle('Start in yolo mode, which never asks for permission', agent.yolo === true);
+    const ephemeral = toggle('Keep no history of its work (ephemeral)', agent.ephemeral === true);
+    const report = toggle('Publish a report when mentioned in a comment', !!agent.canvas);
 
     const preview = button('Open config preview', 'persona-form-cancel persona-form-start', async () => {
       const result = await footer.save(() => ctx.api.openSandboxConfigPreview(rules.read()));
