@@ -2,6 +2,7 @@ import React from 'react';
 import { Cloud, FileText, Flame, Hourglass, Lock, MessageCircleQuestionMark, Smartphone, Trash2, TriangleAlert } from 'lucide-react';
 import type { SandboxDecision } from '../../shared/chat-types';
 import type { AgentListAllItem } from '../../shared/ipc-contract';
+import { workerSummary } from '../chat/failure-text';
 import { describeSandboxBlock, sandboxChoices } from '../chat/tiles/SandboxBlockTile';
 import { getAPI } from '../ipc-client';
 import { documentTarget, owningSpaceId } from '../document-session';
@@ -108,7 +109,7 @@ const WorkerCard = React.memo(function WorkerCard({ agent, place, steps, prompts
           ))}
         </div>
       ) : null}
-      {!alive && agent.summary && !PLAIN_SUMMARIES.includes(agent.summary) ? <div className="agent-card-summary">{agent.summary}</div> : null}
+      {!alive && !PLAIN_SUMMARIES.includes(agent.summary) ? <div className="agent-card-summary">{workerSummary(agent)}</div> : null}
       {prompts.map(prompt => {
         switch (prompt.kind) {
           case 'approval': return <ApprovalPanel key={prompt.request.requestId} request={prompt.request} actions={actions} />;

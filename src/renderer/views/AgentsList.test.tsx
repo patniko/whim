@@ -91,6 +91,15 @@ describe('AgentsList', () => {
     expect(actions.onOpen).toHaveBeenCalledOnce();
   });
 
+  it('says why a worker failed in words for people', () => {
+    show(worker({ status: 'failed', summary: 'Error: 429 {"code":"rate_limited"} too many requests' }));
+    expect(host.querySelector('.agent-card-summary')?.textContent).toContain('rate limit was reached');
+    show(worker({ status: 'failed', summary: 'Error: whim could not find notes.md. Attach it again.' }));
+    expect(host.querySelector('.agent-card-summary')?.textContent).toBe('whim could not find notes.md. Attach it again.');
+    show(worker({ status: 'completed', summary: 'Error: is the title of my essay' }));
+    expect(host.querySelector('.agent-card-summary')?.textContent).toBe('Error: is the title of my essay');
+  });
+
   it('does not offer the canvas of a deleted space', () => {
     show(worker({ spaceTitle: null }));
     expect(host.querySelector('.agent-card-name')?.textContent).toBe('Deleted space');

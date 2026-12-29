@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { workerSummary } from '../renderer/chat/failure-text';
 import type { AgentListAllItem } from '../shared/ipc-contract';
 import type { AgentPage } from '../shared/paging';
 import { explain, explainResult } from './lib/explain';
@@ -63,7 +64,8 @@ export function Workers({ list, prompts, children }: { list: List<AgentPage>; pr
 
 function WorkerCard({ worker, onChanged }: { worker: AgentListAllItem; onChanged: () => void }) {
   const { client, attempt, openWorker } = useWhim();
-  const { agentId, summary } = worker;
+  const { agentId } = worker;
+  const summary = workerSummary(worker);
   const title = workerTitle(worker);
 
   async function change(whatFailed: string, channel: 'agent:abort' | 'agent:delete-session') {
