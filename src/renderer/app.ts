@@ -2697,6 +2697,8 @@ async function openAgentChat(agentId?: string): Promise<void> {
     if (!await documents.close() || !isCurrent()) return;
     hideInlineCanvas();
   }
+  // It lies over the message box, and may offer to open this very chat.
+  hideStatus();
   mainView.classList.add('hidden');
   chatView.classList.remove('hidden');
 
