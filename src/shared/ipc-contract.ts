@@ -397,19 +397,11 @@ export interface CloudJobResult {
   updatedAt: string;
 }
 
+/** Where a Copilot cloud agent job stands. `url` is its pull request, or its repository until there is one. */
 export interface CloudJobPollResult {
-  jobId: string;
-  sessionId: string;
-  problemStatement: string;
   status: string;
-  result?: string;
-  actor: { id: string; login: string };
-  createdAt: string;
-  updatedAt: string;
-  pullRequest?: { id: string; number: number; url?: string };
-  workflowRun?: { id: string };
-  error?: { message: string };
   url?: string;
+  pullRequest?: { url?: string };
 }
 
 // ---------------------------------------------------------------------------

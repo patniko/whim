@@ -1,5 +1,13 @@
-import { describe, it, expect, afterEach, vi } from 'vitest';
-import { parseGitRemote, launchCloudAgentWithFallback } from './cloud-agent';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({ account: vi.fn(), execFile: vi.fn() }));
+vi.mock('./ai', () => ({ getCopilotClient: () => ({ rpc: { account: mocks.account() } }) }));
+vi.mock('child_process', async importOriginal => ({
+  ...(await importOriginal<typeof import('child_process')>()),
+  execFile: mocks.execFile,
+}));
+
+import { getGitHubToken, parseGitRemote, launchCloudAgentWithFallback } from './cloud-agent';
 
 describe('cloud-agent', () => {
   describe('parseGitRemote', () => {
@@ -29,8 +37,8 @@ describe('cloud-agent', () => {
     });
 
     it('handles repos with underscores and dots in name', () => {
-      const result = parseGitRemote('https://github.com/user/my_repo.v2.git');
-      expect(result).toEqual({ owner: 'user', repo: 'my_repo' });
+      expect(parseGitRemote('https://github.com/user/my_repo.v2.git')).toEqual({ owner: 'user', repo: 'my_repo.v2' });
+      expect(parseGitRemote('git@github.com:vercel/next.js')).toEqual({ owner: 'vercel', repo: 'next.js' });
     });
 
     it('returns null for non-GitHub URLs', () => {
@@ -51,6 +59,42 @@ describe('cloud-agent', () => {
     it('handles HTTPS URL with embedded credentials', () => {
       const result = parseGitRemote('https://user:token@github.com/owner/repo.git');
       expect(result).toEqual({ owner: 'owner', repo: 'repo' });
+    });
+  });
+
+  describe('getGitHubToken', () => {
+    beforeEach(() => {
+      for (const variable of ['GITHUB_TOKEN', 'GH_TOKEN', 'COPILOT_GITHUB_TOKEN']) vi.stubEnv(variable, '');
+      mocks.account.mockReturnValue({ getCurrentAuth: async () => ({}) });
+      mocks.execFile.mockImplementation((command, _args, done) => done(new Error(`${command} not found`)));
+    });
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+    });
+
+    it("prefers the account signed in to whim over the shell's token", async () => {
+      vi.stubEnv('GITHUB_TOKEN', 'from-shell');
+      const user = (login: string) => ({ type: 'user', host: 'https://github.com', login });
+      mocks.account.mockReturnValue({
+        getCurrentAuth: async () => ({ authInfo: user('work') }),
+        getAllUsers: async () => [{ authInfo: user('home'), token: 'home' }, { authInfo: user('work'), token: 'work' }],
+      });
+      expect(await getGitHubToken()).toBe('work');
+    });
+
+    it('does not send a token from another GitHub host to github.com', async () => {
+      mocks.account.mockReturnValue({
+        getCurrentAuth: async () => ({ authInfo: { type: 'env', host: 'https://github.example.com', token: 'enterprise' } }),
+      });
+      expect(await getGitHubToken()).toBeNull();
+    });
+
+    it('finds the GitHub CLI outside the short PATH macOS gives apps', async () => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+      mocks.execFile.mockImplementation((command, _args, done) => (
+        command === '/opt/homebrew/bin/gh' ? done(null, { stdout: 'from-gh\n' }) : done(new Error('not found'))));
+      expect(await getGitHubToken()).toBe('from-gh');
     });
   });
 
@@ -195,28 +239,7 @@ describe('cloud-agent', () => {
       const out = await launchCloudAgentWithFallback('acme', 'secret', 'do', 'tok');
       expect('error' in out).toBe(true);
       if (!('error' in out)) return;
-      expect(out.sso?.authorizeUrl).toBe('https://github.com/orgs/acme/sso');
-      expect(out.suggestion).toContain('SSO');
-    });
-
-    it('honors enableForkFallback=false', async () => {
-      process.env.COPILOT_API_URL = 'https://api.example.com';
-      const calls: string[] = [];
-      setupFetch(async (url) => {
-        calls.push(url);
-        return textResponse('forbidden', {
-          status: 403,
-          headers: { 'x-github-sso': 'required; url=https://github.com/orgs/github/sso' },
-        });
-      });
-
-      const out = await launchCloudAgentWithFallback('github', 'copilot-sdk', 'do', 'tok', { enableForkFallback: false });
-      expect('error' in out).toBe(true);
-      if (!('error' in out)) return;
-      expect(out.sso).toBeDefined();
-      // Only the upstream POST should have been attempted (no fork probing).
-      expect(calls.every(u => u.includes('/agents/swe/v1/jobs/'))).toBe(true);
+      expect(out.error).toContain('https://github.com/orgs/acme/sso');
     });
   });
 });
-

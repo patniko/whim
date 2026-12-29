@@ -221,7 +221,7 @@ export function registerAgentHandlers(): void {
 
   registerIpcHandler('agent:cloud-status', async (_event, agentId: string) => {
     const { getCloudJobPollResult } = await import('../cloud-agent-poller');
-    return getCloudJobPollResult(agentId) || { status: 'unknown' };
+    return getCloudJobPollResult(agentId);
   });
 
   // ── CLI session launch ──────────────────────────────────
