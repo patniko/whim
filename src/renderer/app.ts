@@ -8,38 +8,27 @@
  */
 
 import {
-  acceleratorsConflict,
+  conflictingHotkey,
   eventMatchesAccelerator,
   formatAccelerator,
   keyboardEventToAccelerator,
   modifierEventToAccelerator,
 } from './lib/hotkeys';
-import { generateTintColor, isValidTint, hueOf } from './lib/tint';
+import { isValidTint } from './lib/tint';
+import { errorText } from './lib/error-text';
+import { DEFAULT_HOTKEYS } from '../shared/hotkeys';
 import { parseFrontmatter } from '../shared/frontmatter';
 import { deriveMarkdownTitle, ensureMarkdownH1Title } from '../shared/markdown-title';
-import type { CanvasCommit, CanvasSaveResult, CopilotAuthState, GitHubSignInMethod, GitHubSignInProgress, GitHubSignInResult, WindowToggleSource } from '../shared/ipc-contract';
+import type { AgentPersona, CanvasCommit, CanvasSaveResult, CopilotAuthState, GitHubSignInMethod, GitHubSignInProgress, GitHubSignInResult, ProfilesState, ResolvedProfile, WindowToggleSource } from '../shared/ipc-contract';
 import type { ScheduleOptions } from '../shared/skill-schedule';
 import { createSchedulePicker, formatScheduleDate } from './scheduled-skills';
 import { mountGitHubAccount } from './github-account';
-import { trackSettingWrites, installSaveLifecycle, FormDrafts } from './save-lifecycle';
+import { trackSettingWrites, installSaveLifecycle } from './save-lifecycle';
 import { waitForCaptureStorage } from './startup';
 import { startTiming, observeRendererTasks, getPerformanceTimings } from './performance';
 const finishShellTiming = startTiming('startup.shell');
 observeRendererTasks();
 Object.defineProperty(window, '__whimPerformance', { value: getPerformanceTimings });
-
-interface ResolvedProfile {
-  id: string;
-  path: string;
-  name: string | null;
-  displayName: string;
-  tint: string | null;
-}
-
-interface ProfilesState {
-  profiles: ResolvedProfile[];
-  activeProfileId: string | null;
-}
 
 interface RecurrenceResult {
   should_recur: boolean;
@@ -53,126 +42,6 @@ interface RecallMatch {
   description: string;
   completed_at: string | null;
   confidence: number;
-}
-
-export interface SandboxPolicy {
-  scopeToSpaceFolder: boolean;
-  extraReadwritePaths: string[];
-  extraReadonlyPaths: string[];
-  extraDeniedPaths: string[];
-  allowMcpServers: boolean;
-  allowWebFetch: boolean;
-  allowOutbound: boolean;
-  allowLocalNetwork: boolean;
-  enforcementMode: 'both' | 'mxc-only';
-}
-
-const DEFAULT_SANDBOX_POLICY: SandboxPolicy = {
-  scopeToSpaceFolder: true,
-  extraReadwritePaths: [],
-  extraReadonlyPaths: [],
-  extraDeniedPaths: [],
-  allowMcpServers: false,
-  allowWebFetch: false,
-  allowOutbound: false,
-  allowLocalNetwork: false,
-  enforcementMode: 'both',
-};
-
-export interface AgentPersona {
-  id: string;
-  handle: string;
-  instructions: string;
-  model: string;
-  runLocation: 'local' | 'cca' | 'cloud';  // where to execute the agent
-  sandboxed?: boolean;
-  emoji?: string;
-  sandboxPolicyOverride?: SandboxPolicy;
-  yolo?: boolean;
-  ephemeral?: boolean;
-}
-
-export interface CliToolDefinition {
-  name: string;
-  description: string;
-}
-
-export interface CustomMcpServer {
-  name: string;
-  type: 'stdio' | 'http' | 'sse';
-  command?: string;
-  args?: string[];
-  url?: string;
-  tools: string[];
-}
-
-export interface DiscoveredMcpServer {
-  name: string;
-  source: 'config' | 'plugin';
-  type: string;
-  command?: string;
-  url?: string;
-}
-
-export type InterfaceScope = 'loopback' | 'private' | 'vpn' | 'public';
-
-interface WebRemoteInterface {
-  name: string;
-  address: string;
-  family: 'IPv4' | 'IPv6';
-  internal: boolean;
-  scope: InterfaceScope;
-  label: string;
-}
-
-export type WebRemoteBindSelection =
-  | { kind: 'interface'; interfaceName: string; family: 'IPv4' | 'IPv6' }
-  | { kind: 'address'; address: string }
-  | { kind: 'all'; family: 'IPv4' | 'IPv6' };
-
-export interface WebRemoteBindingStatus {
-  selection: WebRemoteBindSelection;
-  label: string;
-  scope: InterfaceScope;
-  state: 'listening' | 'pending' | 'failed';
-  addresses: string[];
-  detail: string | null;
-}
-
-export type WebRemoteTlsMode = 'auto' | 'off' | 'custom';
-
-interface WebRemoteTlsState {
-  mode: WebRemoteTlsMode;
-  active: boolean;
-  fingerprint: string | null;
-  expiresAt: string | null;
-  error: string | null;
-}
-
-interface WebRemoteDevice {
-  id: string;
-  label: string;
-  createdAt: string;
-  lastSeenAt: string;
-  lastAddress: string | null;
-  userAgent: string | null;
-}
-
-export interface WebRemoteState {
-  activity: import('../shared/ipc-contract').WebRemoteState['activity'];
-  enabled: boolean;
-  running: boolean;
-  port: number;
-  token: string;
-  selections: WebRemoteBindSelection[];
-  bindings: WebRemoteBindingStatus[];
-  interfaces: WebRemoteInterface[];
-  urls: string[];
-  qrDataUrl: string | null;
-  error: string | null;
-  tls: WebRemoteTlsState;
-  allowedHosts: string[];
-  devices: WebRemoteDevice[];
 }
 
 interface Attachment {
@@ -200,17 +69,8 @@ interface Space {
 }
 
 declare global { interface Window { whimAPI: WhimAPI } }
-const settingWrites = trackSettingWrites(window.whimAPI, () => showStatus('Settings save failed; changes are kept. Retry saving before closing.', true));
+const settingWrites = trackSettingWrites(window.whimAPI, () => { void settingsController?.refresh(); });
 const whimAPI = settingWrites.api;
-const settingsDrafts = new FormDrafts();
-document.addEventListener('input', event => {
-  const form = (event.target as Element).closest('.persona-form');
-  if (form) settingsDrafts.changed(form);
-}, true);
-document.addEventListener('change', event => {
-  const form = (event.target as Element).closest('.persona-form');
-  if (form) settingsDrafts.changed(form);
-}, true);
 
 // ── Canvas window mode detection ────────────────────────
 const isCanvasMode = new URLSearchParams(window.location.search).get('mode') === 'canvas';
@@ -229,7 +89,7 @@ const mainView = document.getElementById('main-view') as HTMLDivElement;
 
 // ── Update banner ───────────────────────────────────────
 import { mountUpdateBanner } from './views/UpdateBanner';
-import { applyTheme, getResolvedTheme, normalizeChoice, type ThemeChoice } from './theme';
+import { applyTheme, getResolvedTheme, normalizeChoice } from './theme';
 import { initFontSetting } from './font-setting';
 
 // ── React migration: stores + IPC bridge + mount for the four main lists ──
@@ -258,7 +118,7 @@ import { mountLists } from './views/mount';
 import { isWebRemote } from './transport-mode';
 import { shouldStartHidden, shouldHideWindow, shouldPopOutCanvas, shouldCloseWindowOnCanvasClose } from './window-chrome';
 import type { WhimAPI } from '../shared/whim-api';
-import type { Skill as SharedSkill, CanvasAgentStateSnapshot, CanvasTarget, ExportFormat, ExportDestination, SkillInvocationInput, SkillInvocationResult, UpdateState } from '../shared/types';
+import type { Skill as SharedSkill, CanvasAgentStateSnapshot, CanvasTarget, ExportFormat, SkillInvocationInput, SkillInvocationResult } from '../shared/types';
 
 const recordingIndicator = document.getElementById('recording-indicator') as HTMLDivElement;
 const waveformCanvas = document.getElementById('waveform-canvas') as HTMLCanvasElement;
@@ -280,7 +140,7 @@ const welcomeStepSignIn = document.getElementById('welcome-step-signin') as HTML
 const welcomeSignInCheck = document.getElementById('welcome-signin-check') as HTMLSpanElement;
 const welcomeModelSelect = document.getElementById('welcome-model-select') as HTMLSelectElement;
 const welcomeModelHint = document.getElementById('welcome-model-hint') as HTMLDivElement;
-const WELCOME_MODEL_HINT = 'The AI model used for agents and space processing.';
+const WELCOME_MODEL_HINT = "Reads what you capture, and runs every agent that doesn't choose its own.";
 const welcomeModelCheck = document.getElementById('welcome-model-check') as HTMLSpanElement;
 const welcomeStepModel = document.getElementById('welcome-step-model') as HTMLDivElement;
 const welcomeStartBtn = document.getElementById('welcome-start-btn') as HTMLButtonElement;
@@ -486,6 +346,7 @@ function slideOut(callback?: () => void): void {
 
 // ── Status bar helpers ──────────────────────────────────
 function showStatus(msg: string, isError = false): void {
+  if (settingsController) return settingsController.showStatus(msg, isError);
   statusBar.textContent = msg;
   statusBar.classList.remove('hidden', 'error');
   if (isError) statusBar.classList.add('error');
@@ -845,53 +706,23 @@ launchCliBtn.addEventListener('click', async () => {
   }
 });
 
-// ── Settings modal ──────────────────────────────────────
-let settingsModalOpen = false;
+// ── Settings ────────────────────────────────────────────
+// Settings is a window of its own; these controls exist only there.
 let settingsController: ReturnType<typeof import('./settings/controls').mountSettings> | undefined;
 let settingsLoading: Promise<NonNullable<typeof settingsController>> | undefined;
-const reportSettingsSaveError = (error: unknown) => showStatus(
-  error instanceof Error ? error.message : 'Settings save failed', true);
 
 function loadSettingsControls(): Promise<NonNullable<typeof settingsController>> {
-  if (settingsController) return Promise.resolve(settingsController);
-  if (!settingsLoading) {
-    settingsLoading = import('./settings/controls').then(({ mountSettings }) => {
-      settingsController = mountSettings(settingsHost());
-      return settingsController;
-    }).finally(() => { settingsLoading = undefined; });
-  }
+  settingsLoading ??= import('./settings/controls').then(({ mountSettings }) => {
+    settingsController = mountSettings(settingsHost());
+    return settingsController;
+  });
   return settingsLoading;
 }
 
-function syncThemeControl(choice: ThemeChoice): void {
-  settingsController?.syncThemeControl(choice);
-}
+settingsBtn.addEventListener('click', () => whimAPI.openSettingsWindow());
 
-function renderProfilesSettings(): void {
-  settingsController?.renderProfilesSettings();
-}
-
-function renderHotkeysTab(): void {
-  settingsController?.renderHotkeysTab();
-}
-
-function showSettings(): void {
-  // Open settings in a separate window
-  whimAPI.openSettingsWindow();
-}
-
-function hideSettings(): void {
-  settingsOverlay.classList.add('hidden');
-  settingsModalOpen = false;
-  settingsBtn.classList.remove('active');
-  descInput.focus();
-}
-
-settingsBtn.addEventListener('click', showSettings);
 function closeSettings(): void {
-  if (isSettingsMode) {
-    void flushLocalDrafts().then(() => window.close()).catch(reportSettingsSaveError);
-  } else hideSettings();
+  void flushLocalDrafts().then(() => window.close(), error => showStatus(errorText(error), true));
 }
 
 // ── Pin toggle ──────────────────────────────────────────
@@ -1189,7 +1020,7 @@ async function loadSettings(): Promise<void> {
 }
 
 // ── Theme ───────────────────────────────────────────────
-void initFontSetting(whimAPI, false)
+void initFontSetting(whimAPI)
   .catch(error => showStatus(error instanceof Error ? error.message : 'Font setting could not load', true));
 
 // Theme resolve/apply/persist + OS-change handling lives in ./theme.
@@ -1198,7 +1029,7 @@ void initFontSetting(whimAPI, false)
 async function loadThemeSetting(): Promise<void> {
   const stored = normalizeChoice(await whimAPI.getSetting('theme'));
   applyTheme(stored);
-  syncThemeControl(stored);
+  settingsController?.syncThemeControl(stored);
 }
 let personas: AgentPersona[] = [];
 const DEFAULT_AGENT_HANDLE = 'agent';
@@ -2864,7 +2695,7 @@ async function refreshProfiles(): Promise<void> {
   renderProfileBrand();
   renderWorkspaceTab();
   applyActiveProfileTint();
-  renderProfilesSettings();
+  settingsController?.renderProfilesSettings();
 }
 
 function handleProfilesChanged(state: ProfilesState): void {
@@ -2873,7 +2704,7 @@ function handleProfilesChanged(state: ProfilesState): void {
   renderProfileBrand();
   renderWorkspaceTab();
   applyActiveProfileTint();
-  renderProfilesSettings();
+  settingsController?.renderProfilesSettings();
   if (state.activeProfileId && state.activeProfileId !== prevActive) {
     pulseProfileBrand();
   }
@@ -2885,46 +2716,11 @@ if (brandLogo) {
 whimAPI.onProfilesChanged(handleProfilesChanged);
 void refreshProfiles();
 
-// ── Hotkeys tab ────────────────────────────────────────
-const HOTKEY_LABELS: Record<string, string> = {
-  toggleWindow: 'Toggle Window',
-  canvasPinToTop: 'Pin to Top (Canvas)',
-  canvasNewPage: 'New Page (Canvas)',
-  popOutWindow: 'Pop Out in New Window',
-  toggleSearch: 'Toggle Search',
-  close: 'Close / Back',
-  navigateUp: 'Navigate Up',
-  navigateDown: 'Navigate Down',
-  openSubmit: 'Open / Submit',
-  stopRecording: 'Stop Recording',
-};
-
-const DEFAULT_HOTKEYS: Record<string, string> = {
-  toggleWindow: 'CommandOrControl+Shift+Space',
-  canvasPinToTop: 'CommandOrControl+Shift+T',
-  canvasNewPage: 'CommandOrControl+Shift+N',
-  popOutWindow: 'CommandOrControl+Enter',
-  toggleSearch: 'Shift+Tab',
-  close: 'Escape',
-  navigateUp: 'ArrowUp',
-  navigateDown: 'ArrowDown',
-  openSubmit: 'Enter',
-  stopRecording: 'Space',
-};
-
+// ── Hotkeys ────────────────────────────────────────────
 // Current hotkeys loaded from config — renderer-side cache
 let currentHotkeys: Record<string, string> = { ...DEFAULT_HOTKEYS };
 
 const hotkeyPlatform = navigator.platform;
-
-function findConflict(accel: string, excludeKey: string): string | null {
-  for (const [k, v] of Object.entries(currentHotkeys)) {
-    if (k !== excludeKey && acceleratorsConflict(v, accel, hotkeyPlatform)) {
-      return HOTKEY_LABELS[k] || k;
-    }
-  }
-  return null;
-}
 
 async function loadHotkeys(): Promise<void> {
   try {
@@ -2933,7 +2729,7 @@ async function loadHotkeys(): Promise<void> {
   } catch {
     currentHotkeys = { ...DEFAULT_HOTKEYS };
   }
-  renderHotkeysTab();
+  settingsController?.renderHotkeysTab();
   syncToggleHotkeyLabels();
 }
 
@@ -2951,15 +2747,6 @@ function matchesHotkey(e: KeyboardEvent, hotkeyName: string): boolean {
   if (!accel) return false;
   return eventMatchesAccelerator(e, accel, hotkeyPlatform);
 }
-
-// ── Default sandbox policy form (now managed through @agent editor) ──
-// Legacy function kept as no-op for any remaining calls
-let sandboxDefaultFormApi: { getPolicy: () => SandboxPolicy; setPolicy: (p: SandboxPolicy) => void } | null = null;
-
-async function renderDefaultSandboxPolicyForm(): Promise<void> {
-  // No-op: sandbox policy is now configured through the @agent editor in the Agents tab
-}
-renderDefaultSandboxPolicyForm();
 
 // ── Inline editing ──────────────────────────────────────
 // @ts-ignore - called from onclick in HTML
@@ -3212,7 +2999,6 @@ async function loadFocusState(): Promise<void> {
 // ── Timeline view ───────────────────────────────────────
 function showTimeline(): void {
   mainView.classList.add('hidden');
-  hideSettings();
   timelineView.classList.remove('hidden');
   loadTimeline();
 }
@@ -3720,7 +3506,7 @@ canvasShareDropdown?.querySelectorAll('[data-share-format]').forEach((el) => {
 
 canvasShareManageDest?.addEventListener('click', () => {
   closeShareMenu();
-  whimAPI.openSettingsWindow();
+  whimAPI.openSettingsWindow({ tab: 'general' });
 });
 
 document.addEventListener('click', (e) => {
@@ -3988,57 +3774,31 @@ async function createAndOpenCanvas(): Promise<void> {
 
 /** Show an in-page input dialog (replaces window.prompt which Electron doesn't support). */
 function showCanvasInputDialog(label: string, onSubmit: (value: string) => void): void {
-  const existing = document.getElementById('canvas-input-overlay');
-  if (existing) existing.remove();
-
-  const overlay = document.createElement('div');
-  overlay.id = 'canvas-input-overlay';
-  Object.assign(overlay.style, {
-    position: 'fixed', inset: '0', zIndex: '99999',
-    display: 'flex', alignItems: 'center', justifyContent: 'center',
-    background: 'rgba(0,0,0,0.45)',
+  const dialog = document.createElement('dialog');
+  dialog.innerHTML = `
+    <form method="dialog">
+      <div class="persona-form-row">
+        <label class="persona-form-label" for="canvas-input"></label>
+        <input id="canvas-input" class="persona-form-input" type="text" autocomplete="off" required>
+      </div>
+      <div class="persona-form-actions">
+        <button type="button" class="workspace-btn">Cancel</button>
+        <button type="submit" class="persona-form-save" value="create">Create</button>
+      </div>
+    </form>`;
+  const input = dialog.querySelector('input')!;
+  dialog.querySelector('label')!.textContent = label;
+  dialog.setAttribute('aria-label', label);
+  dialog.querySelector('button')!.addEventListener('click', () => dialog.close());
+  // Escape closes the dialog on its own. It must not also close the canvas.
+  dialog.addEventListener('keydown', event => event.stopPropagation());
+  dialog.addEventListener('close', () => {
+    dialog.remove();
+    const value = input.value.trim();
+    if (dialog.returnValue === 'create' && value) onSubmit(value);
   });
-
-  const box = document.createElement('div');
-  Object.assign(box.style, {
-    background: '#1e1e1e', borderRadius: '8px', padding: '16px 20px',
-    minWidth: '300px', boxShadow: '0 8px 32px rgba(0,0,0,0.5)',
-    fontFamily: 'var(--font-body)',
-  });
-
-  const labelEl = document.createElement('div');
-  labelEl.textContent = label;
-  Object.assign(labelEl.style, { color: '#ccc', marginBottom: '8px', fontSize: '13px' });
-
-  const input = document.createElement('input');
-  input.type = 'text';
-  Object.assign(input.style, {
-    width: '100%', boxSizing: 'border-box', padding: '6px 8px',
-    background: '#2a2a2a', border: '1px solid #444', borderRadius: '4px',
-    color: '#eee', fontSize: '14px', outline: 'none',
-  });
-
-  const close = () => overlay.remove();
-
-  input.addEventListener('keydown', (ev) => {
-    ev.stopPropagation();
-    if (ev.key === 'Enter') {
-      const val = input.value.trim();
-      close();
-      if (val) onSubmit(val);
-    } else if (ev.key === 'Escape') {
-      close();
-    }
-  });
-
-  overlay.addEventListener('click', (ev) => {
-    if (ev.target === overlay) close();
-  });
-
-  box.appendChild(labelEl);
-  box.appendChild(input);
-  overlay.appendChild(box);
-  document.body.appendChild(overlay);
+  document.body.append(dialog);
+  dialog.showModal();
   input.focus();
 }
 
@@ -4871,7 +4631,6 @@ async function openAgentChat(agentId: string | undefined, agentPrompt: string, a
   }
   // Hide other views, show chat inline
   mainView.classList.add('hidden');
-  hideSettings();
   timelineView.classList.add('hidden');
   canvasView.classList.add('hidden');
   chatView.classList.remove('hidden');
@@ -4917,15 +4676,6 @@ function closeAgentChat(): void {
 if (!isCanvasMode) {
   whimAPI.onOpenAgentChatInPanel((data) => {
     openAgentChat(data.agentId, data.agentPrompt, data.agentStatus, data.agentSource, data.spaceId);
-  });
-
-  // Canvas can ask the main window to open the persona sandbox editor for the
-  // persona that launched a blocked agent. Routed through the same renderer
-  // helper used by AgentsList's "Edit sandbox config" button.
-  whimAPI.onOpenPersonaSandboxEditor(({ personaHandle }) => {
-    if (personaHandle) {
-      openPersonaEditorForSandbox(personaHandle);
-    }
   });
 }
 
@@ -5457,24 +5207,6 @@ whimAPI.onAgentRemoteChanged((data: { agentId: string; enabled: boolean; remoteS
 // window dismissal is driven by the broker broadcasting both
 // 'agent:sandbox-blocked' (set) and 'agent:sandbox-resolved' (clear).
 
-/**
- * Switch to the Agents tab and scroll the persona editor to its sandbox
- * section, hydrating persona data first if needed. Used by the inline
- * sandbox-block panel's "Edit sandbox config" button. The pending block
- * stays in the store so the user can still Allow / Disable for that call.
- */
-async function openPersonaEditorForSandbox(personaHandle: string): Promise<void> {
-  const controls = await loadSettingsControls();
-  await controls.loadPersonas();
-  const persona = personas.find(p => p.handle === personaHandle);
-  if (!persona) throw new Error('Agent persona not found');
-  settingsOverlay.classList.remove('hidden');
-  settingsModalOpen = true;
-  document.querySelector<HTMLButtonElement>('.settings-tab-btn[data-tab="personas"]')?.click();
-  controls.selectAgent(persona.id);
-  document.querySelector<HTMLElement>('.persona-sandbox-row')?.scrollIntoView({ block: 'start' });
-}
-
 whimAPI.onAgentSandboxBlocked((data: any) => {
   agentStore.setSandboxBlock(data);
   if (shouldTrackCanvasInteraction(data.agentId, data.spaceId, data.threadId)) {
@@ -5549,8 +5281,9 @@ async function flushLocalDrafts(): Promise<void> {
     descInput.value = '';
   }
   await settingsLoading;
+  settingsController?.commitFocused();
   await settingWrites.flush();
-  settingsDrafts.assertClean();
+  settingsController?.assertClean();
   const result = await saveCanvasEditor();
   if (!result.success) throw new Error(result.error ? describeCanvasSaveError(result.error) : 'Editor could not save; local text retained.');
 }
@@ -5562,7 +5295,7 @@ installSaveLifecycle(whimAPI, flushLocalDrafts, error => {
 
 window.addEventListener('beforeunload', (event) => {
   if (canvasClosing) return;
-  const settingsDirty = settingsDrafts.hasDirty();
+  const settingsDirty = settingsController?.hasEdits() ?? false;
   if (!canvasDirty && !captureFlight && (!descInput.value.trim() || searchMode) && !settingsDirty) return;
   event.preventDefault();
   event.returnValue = '';
@@ -5574,15 +5307,9 @@ document.addEventListener('keydown', (e) => {
   // The tour has its own key handling (and Esc must not hide the pane there —
   // the whole point is teaching the global shortcut).
   if (tourActive) return;
-  // When settings modal is open, only close shortcut is handled
-  if (settingsModalOpen) {
-    if (matchesHotkey(e, 'close')) {
-      if (isSettingsMode) {
-        window.close();
-      } else {
-        hideSettings();
-      }
-    }
+  // In Settings only the close shortcut is handled.
+  if (isSettingsMode) {
+    if (!e.defaultPrevented && matchesHotkey(e, 'close')) closeSettings();
     return;
   }
 
@@ -5723,7 +5450,6 @@ whimAPI.onWindowShown((data) => {
   // Close any sub-views that were open when the window was hidden
   if (!chatView.classList.contains('hidden')) closeAgentChat();
   if (!canvasView.classList.contains('hidden')) closeCanvas();
-  if (settingsModalOpen) hideSettings();
   if (!timelineView.classList.contains('hidden')) hideTimeline();
 
   selectedIndex = -1;
@@ -5870,6 +5596,7 @@ function tourGoToStep(step: TourStep): void {
     window.clearTimeout(tourAdvanceTimer);
     tourAdvanceTimer = null;
   }
+  stopTourRecording?.();
   renderTour();
 }
 
@@ -5924,6 +5651,9 @@ function noteTourShow(source: string | undefined): void {
   }
 }
 
+/** Ends the recording in progress, which would otherwise swallow the next key typed anywhere. */
+let stopTourRecording: (() => void) | null = null;
+
 /** Record a replacement accelerator for the global toggle, inline in the tour. */
 function startTourHotkeyRecording(): void {
   if (!tourHotkeyChip || tourHotkeyRecording) return;
@@ -5932,7 +5662,8 @@ function startTourHotkeyRecording(): void {
   tourHotkeyChip.textContent = 'Press shortcut…';
   setTourHint('Hold your modifiers and press a key. Esc cancels.');
 
-  const stop = (): void => {
+  const stop = stopTourRecording = (): void => {
+    stopTourRecording = null;
     tourHotkeyRecording = false;
     tourHotkeyChip.classList.remove('recording');
     document.removeEventListener('keydown', handler, true);
@@ -5959,7 +5690,7 @@ function startTourHotkeyRecording(): void {
       return;
     }
 
-    const conflict = findConflict(accel, 'toggleWindow');
+    const conflict = conflictingHotkey(currentHotkeys, accel, 'toggleWindow', hotkeyPlatform);
     if (conflict) {
       setTourHint(`⚠ Conflicts with "${conflict}" — try another combo.`, true);
       return;
@@ -5974,7 +5705,6 @@ function startTourHotkeyRecording(): void {
     }
     currentHotkeys.toggleWindow = accel;
     tourToggleRegistered = true;
-    renderHotkeysTab();
     setTourHint(`Shortcut set to ${formatAccelerator(accel, hotkeyPlatform)}. Give it a try.`);
     renderTour();
   };
@@ -6047,8 +5777,10 @@ async function finishTour(): Promise<void> {
     window.clearTimeout(tourAdvanceTimer);
     tourAdvanceTimer = null;
   }
+  stopTourRecording?.();
   tourView.classList.add('hidden');
-  await whimAPI.setSetting('quick_start_completed', '1');
+  // Setup goes on even if this can't be saved; the notice about it has a Retry.
+  void whimAPI.setSetting('quick_start_completed', '1').catch(() => {});
   if (tourReturnTo === 'welcome') {
     void showWelcomeView();
   } else {
@@ -6063,10 +5795,13 @@ async function finishTour(): Promise<void> {
 tourHotkeyChip?.addEventListener('click', startTourHotkeyRecording);
 
 tourHotkeyReset?.addEventListener('click', async () => {
-  await whimAPI.resetHotkeys('toggleWindow');
+  const result = await whimAPI.resetHotkeys('toggleWindow');
+  if ('error' in result) {
+    setTourHint(`⚠ ${result.error}`, true);
+    return;
+  }
   currentHotkeys.toggleWindow = DEFAULT_HOTKEYS.toggleWindow;
   tourToggleRegistered = true;
-  renderHotkeysTab();
   setTourHint(TOUR_DEFAULT_HINT);
   renderTour();
 });
@@ -6103,7 +5838,7 @@ async function showWelcomeView(): Promise<void> {
   // Reset step states
   welcomeWorkspaceHint.textContent = savedWorkspace || 'A folder where your spaces, skills, and agent data will live.';
   welcomeWorkspaceHint.title = savedWorkspace || '';
-  welcomeWorkspaceBtn.textContent = savedWorkspace ? 'Change…' : 'Choose Folder…';
+  welcomeWorkspaceBtn.textContent = savedWorkspace ? 'Change…' : 'Choose folder…';
   welcomeWorkspaceCheck.classList.toggle('hidden', !savedWorkspace);
   welcomeStepWorkspace.classList.toggle('done', !!savedWorkspace);
   welcomeSignInCheck.classList.add('hidden');
@@ -6170,7 +5905,7 @@ async function loadWelcomeModels(retries = 5, token = ++welcomeModelLoadToken): 
     welcomeModelHint.textContent = error
       ? `Couldn't load models: ${error}`
       : "Couldn't load models. Check that this GitHub account has Copilot access.";
-    welcomeModelHint.style.color = 'var(--color-warning, #d29922)';
+    welcomeModelHint.style.color = 'var(--color-warning-text)';
     return;
   }
   welcomeModelHint.textContent = WELCOME_MODEL_HINT;
@@ -6231,7 +5966,7 @@ welcomeStartBtn.addEventListener('click', async () => {
   // Save model selection
   const model = welcomeModelSelect.value;
   if (model) {
-    await whimAPI.setSetting('model', model);
+    void whimAPI.setSetting('model', model).catch(() => {});
   }
 
   hideWelcomeView();
@@ -6387,7 +6122,7 @@ function mountReactLists(): void {
           whimAPI.resolveSandboxBlock(agentId, requestId, decision);
         },
         onEditSandboxConfig: (personaHandle) => {
-          openPersonaEditorForSandbox(personaHandle);
+          whimAPI.openPersonaSandboxEditor(personaHandle);
         },
         onToggleRemote: async (agentId, current, agent) => {
           if (current?.enabled) {
@@ -6503,7 +6238,7 @@ personaStore.subscribe(() => {
 
 installIpcBridge(whimAPI, {
   isListVisible: () => !isCanvasMode && !isSettingsMode && !document.hidden
-    && !settingsModalOpen && !tourActive
+    && !tourActive
     && (windowVisualState === 'visible' || windowVisualState === 'sliding-in'),
 });
 
@@ -6574,7 +6309,6 @@ if (!isCanvasMode && !isSettingsMode) {
   whimAPI.onCanvasThemeChanged((theme: string) => {
     const choice = normalizeChoice(theme);
     applyTheme(choice);
-    syncThemeControl(choice);
   });
 }
 
@@ -6605,7 +6339,6 @@ whimAPI.onWorkspaceChanged((path: string | null) => {
     return;
   }
   updateWorkspaceDisplay(path);
-  hideSettings();
   if (path) {
     void loadFocusState();
     refreshGitSync();
@@ -6737,8 +6470,6 @@ if (isSettingsMode) {
 
   // Show the settings content as full page (not overlay)
   settingsOverlay.classList.remove('hidden');
-  settingsOverlay.classList.add('settings-fullpage');
-  settingsModalOpen = true;
 
   // Apply the stored theme and follow live changes from the main window.
   // (settings popout also runs loadThemeSetting() below, which sets the control.)
@@ -6747,19 +6478,12 @@ if (isSettingsMode) {
   });
 
   const settings = loadSettingsControls();
-  void settings.catch(reportSettingsSaveError);
+  void settings.catch(error => showStatus(errorText(error), true));
 
-  // The settings window is hidden (not destroyed) on close and pre-warmed at
-  // app start, so without this its controls would keep showing whatever was
-  // loaded when the process started. Main re-sends this every time the window
-  // is shown.
-  whimAPI.onSettingsRefresh(() => {
-    if (settingsDrafts.hasDirty()) {
-      showStatus('Settings edits kept open. Save or cancel them before refreshing.', true);
-      return;
-    }
-    void settings.then(controller => controller.refresh()).catch(reportSettingsSaveError);
-  });
+  // The window is hidden (not destroyed) on close, so without this its controls
+  // would keep showing what was loaded the first time. Main sends it, with the
+  // place to open, every time the window is shown.
+  whimAPI.onSettingsRefresh(target => { void settings.then(controller => controller.refresh(target)).catch(() => {}); });
 
 }
 
@@ -6767,82 +6491,31 @@ if (isSettingsMode) {
 // Native target delivery waits until all shell subscriptions are installed.
 whimAPI.rendererReady();
 
+/** What the settings controls share with the rest of their window. */
 export interface SettingsHost {
   settingsOverlay: HTMLDivElement;
-  closeSettings: typeof closeSettings;
-  hideSettings: typeof hideSettings;
-  currentWorkspacePath: string | null;
-  loadThemeSetting: typeof loadThemeSetting;
-  refreshProfiles: typeof refreshProfiles;
-  loadHotkeys: typeof loadHotkeys;
   whimAPI: typeof whimAPI;
-  showStatus: typeof showStatus;
-  hideStatus: typeof hideStatus;
-  normalizeChoice: typeof normalizeChoice;
-  applyTheme: typeof applyTheme;
+  closeSettings: typeof closeSettings;
+  readonly currentWorkspacePath: string | null;
   updateWorkspaceDisplay: typeof updateWorkspaceDisplay;
-  getWorkspaceGeneration: typeof getWorkspaceGeneration;
-  loadPersonasSnapshot: typeof loadPersonasSnapshot;
-  personas: typeof personas;
-  personaStore: typeof personaStore;
-  ensureDefaultAgent: typeof ensureDefaultAgent;
-  DEFAULT_AGENT_HANDLE: string;
-  settingsDrafts: typeof settingsDrafts;
-  DEFAULT_SANDBOX_POLICY: typeof DEFAULT_SANDBOX_POLICY;
-  settingWrites: typeof settingWrites;
-  profilesState: ProfilesState | null;
-  isValidTint: typeof isValidTint;
-  generateTintColor: typeof generateTintColor;
-  hueOf: typeof hueOf;
-  applyProfileTint: typeof applyProfileTint;
-  HOTKEY_LABELS: typeof HOTKEY_LABELS;
-  currentHotkeys: typeof currentHotkeys;
-  DEFAULT_HOTKEYS: typeof DEFAULT_HOTKEYS;
-  formatAccelerator: typeof formatAccelerator;
-  hotkeyPlatform: typeof hotkeyPlatform;
-  keyboardEventToAccelerator: typeof keyboardEventToAccelerator;
-  modifierEventToAccelerator: typeof modifierEventToAccelerator;
-  findConflict: typeof findConflict;
+  loadThemeSetting: typeof loadThemeSetting;
+  readonly profilesState: ProfilesState | null;
+  refreshProfiles: typeof refreshProfiles;
+  readonly currentHotkeys: Record<string, string>;
+  loadHotkeys: typeof loadHotkeys;
 }
-export type { ThemeChoice };
-export type { ExportDestination };
-export type { ExportFormat };
-export type { UpdateState };
+
 function settingsHost(): SettingsHost {
   return {
-    settingsOverlay, closeSettings, hideSettings,
+    settingsOverlay,
+    whimAPI,
+    closeSettings,
     get currentWorkspacePath() { return currentWorkspacePath; },
-    loadThemeSetting, refreshProfiles, loadHotkeys,
-    get whimAPI() { return whimAPI; },
-    get showStatus() { return showStatus; },
-    get hideStatus() { return hideStatus; },
-    get normalizeChoice() { return normalizeChoice; },
-    get applyTheme() { return applyTheme; },
-    get updateWorkspaceDisplay() { return updateWorkspaceDisplay; },
-    get getWorkspaceGeneration() { return getWorkspaceGeneration; },
-    get loadPersonasSnapshot() { return loadPersonasSnapshot; },
-    get personas() { return personas; },
-    set personas(value) { personas = value; },
-    get personaStore() { return personaStore; },
-    get ensureDefaultAgent() { return ensureDefaultAgent; },
-    get DEFAULT_AGENT_HANDLE() { return DEFAULT_AGENT_HANDLE; },
-    get settingsDrafts() { return settingsDrafts; },
-    get DEFAULT_SANDBOX_POLICY() { return DEFAULT_SANDBOX_POLICY; },
-    get settingWrites() { return settingWrites; },
+    updateWorkspaceDisplay,
+    loadThemeSetting,
     get profilesState() { return profilesState; },
-    set profilesState(value) { profilesState = value; },
-    get isValidTint() { return isValidTint; },
-    get generateTintColor() { return generateTintColor; },
-    get hueOf() { return hueOf; },
-    get applyProfileTint() { return applyProfileTint; },
-    get HOTKEY_LABELS() { return HOTKEY_LABELS; },
+    refreshProfiles,
     get currentHotkeys() { return currentHotkeys; },
-    set currentHotkeys(value) { currentHotkeys = value; },
-    get DEFAULT_HOTKEYS() { return DEFAULT_HOTKEYS; },
-    get formatAccelerator() { return formatAccelerator; },
-    get hotkeyPlatform() { return hotkeyPlatform; },
-    get keyboardEventToAccelerator() { return keyboardEventToAccelerator; },
-    get modifierEventToAccelerator() { return modifierEventToAccelerator; },
-    get findConflict() { return findConflict; },
+    loadHotkeys,
   };
 }

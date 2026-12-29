@@ -3,7 +3,6 @@ import { shell, BrowserWindow, ShareMenu } from 'electron';
 import * as fs from 'fs';
 import { buildExport } from '../export';
 import {
-  assertConfigSaved,
   getExportDestinations,
   setExportDestinations,
   getExportDestinationById,
@@ -63,9 +62,7 @@ export function registerExportHandlers(): void {
 
   registerIpcHandler('export-destinations:save', (_event, destinations: unknown) => {
     try {
-      const saved = setExportDestinations(destinations);
-      assertConfigSaved();
-      return { ok: true as const, destinations: saved };
+      return { ok: true as const, destinations: setExportDestinations(destinations) };
     } catch (err: any) {
       return { error: err?.message || 'save_failed' };
     }

@@ -6,7 +6,7 @@ import { getConfigValue, setConfigValue, type SnapPosition } from './config';
 import { getSpace } from './storage';
 import * as fs from 'fs';
 import * as nodePath from 'path';
-import type { WindowToggleSource } from '../shared/ipc-contract';
+import type { SettingsTarget, WindowToggleSource } from '../shared/ipc-contract';
 const readyRenderers = new WeakSet<BrowserWindow>();
 const trackedRenderers = new WeakSet<BrowserWindow>();
 const pendingRendererActions = new WeakMap<BrowserWindow, () => void>();
@@ -569,42 +569,12 @@ export function registerWindowIpcHandlers(preloadPath: string): void {
   });
 
   // ── Settings popout window ─────────────────────────────
-  ipcMain.on('settings-window:open', () => {
-    if (settingsWindow && !settingsWindow.isDestroyed()) {
-      if (!settingsWindow.isVisible()) settingsWindow.show();
-      settingsWindow.focus();
-      // The window is hidden (not destroyed) on close and pre-warmed at app
-      // start, so its renderer state is as old as the last load. Ask it to
-      // re-read every setting before the user sees it. Skipped while the
-      // bundle is still loading — the renderer's own init load covers that.
-      if (!settingsWindow.webContents.isLoading()) {
-        settingsWindow.webContents.send('settings-window:refresh');
-      }
-    } else {
-      settingsWindow = createSettingsWindow(preloadPath);
-      settingsWindow.once('ready-to-show', () => {
-        settingsWindow?.show();
-      });
-    }
-  });
+  ipcMain.on('settings-window:open', (_event, target?: SettingsTarget) => openSettingsWindow(target));
 
   // ── Cross-window agent chat ────────────────────────────
   // Canvas window requests opening an agent chat in the main panel
   ipcMain.on('main-window:open-agent-chat', (_event, data: OpenAgentChatData) => {
     openAgentChatInMainWindow(data);
-  });
-
-  // Canvas window requests opening the persona sandbox editor in the main panel.
-  // Used by canvas worker-tile sandbox-block panels so the user can edit the
-  // sandbox policy for the persona that launched the blocked agent without
-  // leaving the demo flow. Targeted send only — no broadcast.
-  ipcMain.on('main-window:open-persona-sandbox-editor', (_event, data: { personaHandle: string }) => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (!mainWindow.isVisible()) {
-      mainWindow.show();
-    }
-    mainWindow.focus();
-    mainWindow.webContents.send('main-window:open-persona-sandbox-editor', data);
   });
 }
 
@@ -930,6 +900,22 @@ function createCanvasWindow(preloadPath: string, options: { isPrimary?: boolean 
   });
 
   return win;
+}
+
+/** Show Settings, optionally at one tab or agent. */
+export function openSettingsWindow(target: SettingsTarget = {}): void {
+  let win = settingsWindow;
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  } else {
+    win = settingsWindow = createSettingsWindow(storedPreloadPath);
+    win.once('ready-to-show', () => win?.show());
+  }
+  // The window is hidden (not destroyed) on close, so it still shows what it
+  // loaded last time. Ask it to read every setting again.
+  whenRendererReady(win, () => win?.webContents.send('settings-window:refresh', target));
 }
 
 function createSettingsWindow(preloadPath: string): BrowserWindow {

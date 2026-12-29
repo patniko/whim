@@ -110,7 +110,7 @@
               <div class="step-label">Select a workspace</div>
               <div class="step-hint" id="welcome-workspace-hint">A folder where your spaces, skills, and agent data will live.</div>
               <div class="step-action">
-                <button id="welcome-workspace-btn" class="welcome-btn">Choose Folder…</button>
+                <button id="welcome-workspace-btn" class="welcome-btn">Choose folder…</button>
               </div>
             </div>
             <span id="welcome-workspace-check" class="step-check hidden">✓</span>
@@ -124,7 +124,7 @@
               <div id="welcome-signin-status" class="step-hint">Checking…</div>
               <div id="welcome-signin-code" class="github-device-code hidden">
                 <code id="welcome-signin-code-value"></code>
-                <button id="welcome-signin-code-copy" class="welcome-btn welcome-btn-small">Copy Code &amp; Open GitHub</button>
+                <button id="welcome-signin-code-copy" class="welcome-btn welcome-btn-small">Copy code and open GitHub</button>
               </div>
               <div class="step-action">
                 <button id="welcome-signin-btn" class="welcome-btn hidden">Sign in with GitHub</button>
@@ -140,9 +140,9 @@
             <div class="step-number">3</div>
             <div class="step-body">
               <div class="step-label">Choose a default model</div>
-              <div class="step-hint" id="welcome-model-hint">The AI model used for agents and space processing.</div>
+              <div class="step-hint" id="welcome-model-hint">Reads what you capture, and runs every agent that doesn't choose its own.</div>
               <div class="step-action">
-                <select id="welcome-model-select">
+                <select id="welcome-model-select" aria-label="Default model">
                   <option value="">Loading models…</option>
                 </select>
               </div>
@@ -164,7 +164,7 @@
         </h1>
         <div class="header-actions">
           <button id="pin-btn" class="header-icon-btn" title="Pin window (keep visible)" aria-label="Pin window" aria-pressed="false">📌</button>
-          <button id="remote-btn" class="header-icon-btn" title="Enable remote control" aria-label="Remote web access">📱</button>
+          <button id="remote-btn" class="header-icon-btn" title="Enable remote control" aria-label="Remote control">📱</button>
           <button id="help-btn" class="header-icon-btn" title="Help & keyboard shortcuts (?)" aria-label="Help and keyboard shortcuts">?</button>
           <button id="settings-btn" class="header-icon-btn" title="Settings" aria-label="Settings">⚙</button>
         </div>
@@ -318,7 +318,7 @@
     <!-- Canvas view -->
     <div id="canvas-view" class="canvas-view hidden">
       <header>
-        <button id="canvas-back" class="header-icon-btn" title="Back">←</button>
+        <button id="canvas-back" class="header-icon-btn" title="Back" aria-label="Back">←</button>
         <div class="canvas-title-wrap">
           <button id="canvas-open-folder" class="canvas-title-folder hidden" title="Open folder" aria-label="Open folder">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
@@ -329,7 +329,7 @@
             <span class="canvas-schedule-icon">🔄</span>
             <span id="canvas-schedule-indicator-label"></span>
           </button>
-          <button id="canvas-skill-launch" class="canvas-skill-launch hidden" title="Run skill">▶</button>
+          <button id="canvas-skill-launch" class="canvas-skill-launch hidden" title="Run skill" aria-label="Run skill">▶</button>
         </div>
         <div class="header-actions">
           <span id="canvas-save-status" class="canvas-save-status"></span>
@@ -380,7 +380,7 @@
             </div>
           </div>
           <div class="canvas-menu-wrap">
-            <button id="canvas-menu-btn" class="header-icon-btn canvas-menu-trigger" title="More actions">⋯</button>
+            <button id="canvas-menu-btn" class="header-icon-btn canvas-menu-trigger" title="More actions" aria-label="More actions">⋯</button>
             <div id="canvas-menu-dropdown" class="canvas-menu-dropdown hidden">
               <button id="canvas-history-btn" class="canvas-menu-item" data-context="space">
                 <span class="canvas-menu-icon">🕘</span>
@@ -430,7 +430,7 @@
         <div id="canvas-history-panel" class="canvas-history-panel hidden">
           <div class="history-panel-header">
             <span class="history-panel-title">Version History</span>
-            <button id="canvas-history-close" class="header-icon-btn" title="Close">✕</button>
+            <button id="canvas-history-close" class="header-icon-btn" title="Close" aria-label="Close version history">✕</button>
           </div>
           <div id="canvas-history-list" class="history-list"></div>
         </div>

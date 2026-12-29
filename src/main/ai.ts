@@ -2,7 +2,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { app } from 'electron';
 import { CopilotClient, CopilotSession, RuntimeConnection, type CopilotClientOptions } from '@microsoft/copilot-sdk';
-import { getConfigValue } from './config';
+import { defaultModel } from './default-model';
 import { getBundledSdkRuntimePaths } from './copilot-runtime-path';
 import { startRuntimeClient } from './sdk-runtime-start';
 import { disposeAhpHost } from './ahp-host';
@@ -218,10 +218,9 @@ A confidence below 0.5 means no meaningful match.`;
 async function createSession(systemMessage: string): Promise<CopilotSession | null> {
   if (!client) return null;
   try {
-    const model = getConfigValue('model') || undefined;
     return await client.createSession({
       systemMessage: { content: systemMessage },
-      model,
+      model: await defaultModel(),
       permissions: { onRequest: async () => ({ kind: 'reject' as const }) },
     });
   } catch (err) {
@@ -388,6 +387,11 @@ export async function resetAfterAuthChange(): Promise<void> {
 }
 
 export async function setAIModel(model: string): Promise<void> {
+  if (!model) {
+    // Only a new session falls back to Copilot's own default.
+    parseSession = recurrenceSession = recallSession = null;
+    return;
+  }
   // Update all active sessions
   const sessions = [parseSession, recurrenceSession, recallSession];
   for (const s of sessions) {

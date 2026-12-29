@@ -123,18 +123,30 @@ export interface GitSyncStatus {
 
 export interface AgentPersona {
   id: string;
-  handle: string;
+  handle: string;       // @mention name (stored lowercase, no @ prefix)
   instructions: string;
-  model: string;
-  runLocation: 'local' | 'cca' | 'cloud';
+  model: string;        // model ID; empty = the one chosen in Settings
+  runLocation: 'local' | 'cca' | 'cloud';  // where to execute the agent
   sandboxed?: boolean;  // enable runtime sandbox for this persona
-  emoji?: string;
-  /** Optional per-persona override of the global sandbox policy. */
+  emoji?: string;       // emoji avatar for presence and worker tabs
+  /**
+   * Replaces `AppConfig.sandboxDefaultPolicy` for this persona. When
+   * `sandboxed` is true and this is undefined, the default applies.
+   */
   sandboxPolicyOverride?: SandboxPolicy;
   /** When true, agents launched with this persona automatically enable yolo mode (auto-approve all permissions). */
   yolo?: boolean;
   /** When true, session state is kept in-memory only — nothing persisted to disk or DB. */
   ephemeral?: boolean;
+  /**
+   * Whether an agent launched with this persona may publish canvas reports,
+   * and which canvas type it uses. `true` selects the built-in `whim-report`.
+   *
+   * Skill runs derive the same capability from their space's frontmatter. A
+   * persona carries it instead for comment-launched runs, which have no
+   * invocation frontmatter to read it from.
+   */
+  canvas?: boolean | string;
 }
 
 /** Sandbox policy applied to a sandboxed agent.  See docs/mxc-sandbox-schema.md. */
@@ -285,7 +297,7 @@ export interface WebRemoteBindingStatus {
   detail: string | null;
 }
 
-export type WebRemoteTlsMode = 'auto' | 'off' | 'custom';
+export type WebRemoteTlsMode = 'auto' | 'custom';
 
 export interface WebRemoteTlsState {
   mode: WebRemoteTlsMode;
@@ -320,11 +332,30 @@ export interface WebRemoteState {
   qrDataUrl: string | null;
   error: string | null;
   tls: WebRemoteTlsState;
+  /** The user's own certificate, kept while automatic certificates are in use. */
+  tlsCertPath: string;
+  tlsKeyPath: string;
   /** Extra hostnames accepted in the Host header (e.g. a reverse proxy). */
   allowedHosts: string[];
   devices: WebRemoteDevice[];
   /** Most recent requests, newest first. Redacted — no query strings or bodies. */
   activity: WebRemoteActivityEntry[];
+}
+
+/** The remote web access form, always sent whole. */
+export interface WebRemoteConfig {
+  port: number;
+  selections: WebRemoteBindSelection[];
+  tlsMode: WebRemoteTlsMode;
+  tlsCertPath: string;
+  tlsKeyPath: string;
+  allowedHosts: string[];
+}
+
+/** A refused value and the part of the form to show the message beside. */
+export interface WebRemoteConfigError {
+  error: string;
+  field: 'port' | 'interfaces' | 'certificate' | 'hostnames';
 }
 
 export interface WebRemoteActivityEntry {
@@ -421,28 +452,17 @@ export interface IpcCommands {
   // ── Settings ─────────────────────────────────────────────
   'settings:get': { args: [key: string]; result: unknown };
   'fonts:list': { args: []; result: string[] };
-  'settings:set': { args: [key: string, value: string]; result: string | null | undefined };
+  'settings:set': { args: [key: string, value: string]; result: { ok: true } | { error: string } };
   'web-remote:get-state': { args: []; result: WebRemoteState };
   'web-remote:set-enabled': { args: [enabled: boolean]; result: WebRemoteState };
-  'web-remote:set-config': {
-    args: [config: {
-      port?: number;
-      selections?: WebRemoteBindSelection[];
-      tlsMode?: WebRemoteTlsMode;
-      tlsCertPath?: string;
-      tlsKeyPath?: string;
-      allowedHosts?: string[];
-    }];
-    result: WebRemoteState | { error: string };
-  };
+  'web-remote:set-config': { args: [config: WebRemoteConfig]; result: WebRemoteState | WebRemoteConfigError };
   'web-remote:revoke-device': { args: [deviceId: string]; result: WebRemoteState };
   'web-remote:regenerate-token': { args: []; result: WebRemoteState };
-  'web-remote:list-interfaces': { args: []; result: WebRemoteInterface[] };
 
   // ── Hotkeys ──────────────────────────────────────────────
   'hotkeys:get': { args: []; result: HotkeyConfig };
   'hotkeys:set': { args: [key: string, accelerator: string]; result: { ok: true } | { error: string } };
-  'hotkeys:reset': { args: [key?: string]; result: { ok: true; hotkeys: HotkeyConfig } };
+  'hotkeys:reset': { args: [key?: string]; result: { ok: true } | { error: string } };
   'hotkeys:toggle-status': { args: []; result: { accelerator: string; registered: boolean } };
 
   // ── GitHub account / Models ──────────────────────────────
@@ -656,6 +676,13 @@ export interface IpcMessages {
   'canvas-window:update-title': { args: [title: string] };
   'canvas-window:theme-changed': { args: [theme: string] };
   'canvas-window:hide-ready': { args: [] };
+  'settings-window:open': { args: [target?: SettingsTarget] };
+}
+
+/** Where Settings opens: a tab, or one agent on the Agents tab. */
+export interface SettingsTarget {
+  tab?: string;
+  agent?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -687,6 +714,7 @@ export interface IpcEvents {
   'canvas-window:closed': void;
   'canvas-window:theme-changed': { theme: string };
   'settings:font-changed': { font: import('./fonts').FontChoice };
+  'settings-window:refresh': SettingsTarget;
   'canvas-window:request-hide': void;
   'window:shown': { side: 'left' | 'right'; expanded: boolean; source: WindowToggleSource };
   'window:toggle': { source: WindowToggleSource };

@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { validateMcpServers, validateCliTools, validateSandboxPolicy } from './validators';
-import { DEFAULT_SANDBOX_POLICY } from '../shared/ipc-contract';
+import * as os from 'os';
+import * as path from 'path';
+import { validateMcpServers, validateCliTools, validateSandboxPolicy, validateWebRemoteConfig } from './validators';
+import { DEFAULT_SANDBOX_POLICY, type SandboxPolicy } from '../shared/ipc-contract';
 
 // These are pure validation functions — no Electron mocking needed
 
@@ -92,6 +94,16 @@ describe('validateMcpServers', () => {
     expect((result as any)[0].args).toEqual(['valid', 'also-valid']);
   });
 
+  it.each([
+    ['npx -y @modelcontextprotocol/server-github', 'npx', ['-y', '@modelcontextprotocol/server-github']],
+    ['uvx tool --name="two words" \'{"a": 1}\' ~/docs', 'uvx', ['tool', '--name=two words', '{"a": 1}', path.join(os.homedir(), 'docs')]],
+    // A path with spaces needs no quotes when the file is there.
+    [`${__filename} --stdio`, __filename, ['--stdio']],
+  ])('splits the command line %s', (command, program, args) => {
+    expect(validateMcpServers([{ name: 'typed', type: 'stdio', command, args: [] }]))
+      .toEqual([{ name: 'typed', type: 'stdio', command: program, args, url: undefined, tools: ['*'] }]);
+  });
+
   it('skips non-object entries', () => {
     const result = validateMcpServers([null, undefined, 'string', 42, { name: 'ok', type: 'stdio', command: 'echo' }]);
     expect(result).toHaveLength(1);
@@ -163,80 +175,82 @@ describe('validateCliTools', () => {
 });
 
 describe('validateSandboxPolicy', () => {
-  it('returns null for non-object input', () => {
-    expect(validateSandboxPolicy(null)).toBeNull();
-    expect(validateSandboxPolicy('not a policy')).toBeNull();
-    expect(validateSandboxPolicy(42)).toBeNull();
-    expect(validateSandboxPolicy(undefined)).toBeNull();
+  const valid = (raw: unknown) => {
+    const policy = validateSandboxPolicy(raw);
+    if ('error' in policy) throw new Error(policy.error);
+    return policy;
+  };
+
+  it('rejects non-object input', () => {
+    expect(validateSandboxPolicy(null)).toEqual({ error: 'invalid payload' });
+    expect(validateSandboxPolicy('not a policy')).toEqual({ error: 'invalid payload' });
   });
 
-  it('fills in defaults for an empty object', () => {
-    expect(validateSandboxPolicy({})).toEqual(DEFAULT_SANDBOX_POLICY);
+  it('fills in defaults for missing and mistyped fields', () => {
+    expect(valid({})).toEqual(DEFAULT_SANDBOX_POLICY);
+    expect(valid({ scopeToSpaceFolder: 'yes', allowOutbound: 1, extraReadwritePaths: 'no list', enforcementMode: 'whatever' }))
+      .toEqual(DEFAULT_SANDBOX_POLICY);
   });
 
-  it('preserves valid boolean fields', () => {
-    const result = validateSandboxPolicy({
-      scopeToSpaceFolder: false,
-      allowOutbound: true,
-      allowMcpServers: true,
-      allowWebFetch: true,
-      allowLocalNetwork: true,
-    });
-    expect(result).toEqual({
+  it('keeps valid fields', () => {
+    const policy: SandboxPolicy = {
       ...DEFAULT_SANDBOX_POLICY,
       scopeToSpaceFolder: false,
       allowOutbound: true,
       allowMcpServers: true,
       allowWebFetch: true,
       allowLocalNetwork: true,
+      enforcementMode: 'mxc-only',
+    };
+    expect(valid(policy)).toEqual(policy);
+  });
+
+  it('cleans up folders and expands "~", which nothing would enforce as typed', () => {
+    const folder = path.resolve('work');
+    const policy = valid({
+      extraReadwritePaths: [`  ${folder}  `, folder, '', 123],
+      extraDeniedPaths: ['~/.ssh'],
     });
+    expect(policy.extraReadwritePaths).toEqual([folder]);
+    expect(policy.extraDeniedPaths).toEqual([path.join(os.homedir(), '.ssh')]);
   });
 
-  it('falls back to defaults for non-boolean fields', () => {
-    const result = validateSandboxPolicy({
-      scopeToSpaceFolder: 'yes' as any,
-      allowOutbound: 1 as any,
-    });
-    expect(result?.scopeToSpaceFolder).toBe(DEFAULT_SANDBOX_POLICY.scopeToSpaceFolder);
-    expect(result?.allowOutbound).toBe(DEFAULT_SANDBOX_POLICY.allowOutbound);
+  it('refuses a relative folder instead of storing a rule that protects nothing', () => {
+    expect(validateSandboxPolicy({ extraDeniedPaths: ['secrets'] })).toEqual({ error: expect.stringContaining('"secrets"') });
   });
 
-  it('sanitizes path arrays: trims, drops empties, deduplicates', () => {
-    const result = validateSandboxPolicy({
-      extraReadwritePaths: ['  C:\\foo  ', 'C:\\foo', '', 'C:\\bar'],
-      extraReadonlyPaths: [123 as any, 'C:\\baz'],
-      extraDeniedPaths: ['C:\\Windows'],
-    });
-    expect(result?.extraReadwritePaths).toEqual(['C:\\foo', 'C:\\bar']);
-    expect(result?.extraReadonlyPaths).toEqual(['C:\\baz']);
-    expect(result?.extraDeniedPaths).toEqual(['C:\\Windows']);
+  it('caps the number of folders', () => {
+    const huge = Array.from({ length: 200 }, (_, i) => path.resolve(`path${i}`));
+    expect(valid({ extraReadwritePaths: huge }).extraReadwritePaths).toHaveLength(64);
+  });
+});
+
+describe('validateWebRemoteConfig', () => {
+  const form = {
+    port: 37373,
+    selections: [{ kind: 'address', address: '127.0.0.1' }],
+    tlsMode: 'auto',
+    tlsCertPath: '',
+    tlsKeyPath: '',
+    allowedHosts: [],
+  };
+
+  it.each([
+    [{ port: 80 }, 'port'],
+    [{ selections: [] }, 'interfaces'],
+    [{ tlsMode: 'custom', tlsCertPath: path.resolve('missing.pem'), tlsKeyPath: path.resolve('missing.key') }, 'certificate'],
+    [{ allowedHosts: ['https://whim.example.com'] }, 'hostnames'],
+    [{ allowedHosts: ['*.example.com'] }, 'hostnames'],
+  ])('names the field to correct for %j', (change, field) => {
+    expect(validateWebRemoteConfig({ ...form, ...change })).toEqual({ error: expect.any(String), field });
   });
 
-  it('caps path array length to prevent unbounded persistence', () => {
-    const huge = Array.from({ length: 200 }, (_, i) => `C:\\path${i}`);
-    const result = validateSandboxPolicy({ extraReadwritePaths: huge });
-    expect(result?.extraReadwritePaths.length).toBeLessThanOrEqual(64);
+  it('drops ports from hostnames, which would keep the certificate from being issued', () => {
+    expect(validateWebRemoteConfig({ ...form, allowedHosts: ['Whim.example.com:8443', '[::1]:8443', 'whim.example.com'] }))
+      .toMatchObject({ webRemoteAllowedHosts: ['whim.example.com', '::1'] });
   });
 
-  it('returns empty array when path field is not an array', () => {
-    const result = validateSandboxPolicy({ extraReadwritePaths: 'not an array' });
-    expect(result?.extraReadwritePaths).toEqual([]);
-  });
-
-  it('preserves enforcementMode = "mxc-only"', () => {
-    const result = validateSandboxPolicy({ enforcementMode: 'mxc-only' });
-    expect(result?.enforcementMode).toBe('mxc-only');
-  });
-
-  it('preserves enforcementMode = "both"', () => {
-    const result = validateSandboxPolicy({ enforcementMode: 'both' });
-    expect(result?.enforcementMode).toBe('both');
-  });
-
-  it('falls back to "both" for invalid enforcementMode values', () => {
-    expect(validateSandboxPolicy({ enforcementMode: 'whatever' })?.enforcementMode).toBe('both');
-    expect(validateSandboxPolicy({ enforcementMode: 1 as any })?.enforcementMode).toBe('both');
-    expect(validateSandboxPolicy({ enforcementMode: null as any })?.enforcementMode).toBe('both');
-    expect(validateSandboxPolicy({})?.enforcementMode).toBe('both');
+  it('leaves the stored certificate paths alone in automatic mode', () => {
+    expect(validateWebRemoteConfig(form)).not.toHaveProperty('webRemoteTlsCertPath');
   });
 });

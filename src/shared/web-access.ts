@@ -97,7 +97,6 @@ export const WEB_ACCESS: Record<IpcCommandChannel, WebAccess> = {
   'web-remote:set-config': 'deny',
   'web-remote:revoke-device': 'deny',
   'web-remote:regenerate-token': 'deny',
-  'web-remote:list-interfaces': 'deny',
 
   'hotkeys:get': 'desktop-only',
   'hotkeys:set': 'desktop-only',

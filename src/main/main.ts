@@ -4,7 +4,9 @@ import './app-paths';
 import { app, BrowserWindow, dialog, globalShortcut, session, protocol, net, powerMonitor, systemPreferences } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
-import { loadConfig, getConfigValue, setConfigValue, getResolvedHotkeys, takeDamagedConfigCopy } from './config';
+import { loadConfig, getConfigValue, setConfigValue, getResolvedHotkeys, takeSettingsWarning } from './config';
+import { applyNativeTheme } from './native-theme';
+import { announceToggleShortcutTaken } from './ipc/settings-handlers';
 import { initDatabase, closeDatabase, mergeSessionIds, syncCanvasContent, initWorkspace, withWorkspaceContext, getStorageReadiness } from './storage';
 import { startStorageMaintenance, stopStorageMaintenance } from './storage-maintenance';
 import { getDbPath, getLogRoot, drainGitOperations, commitNow } from './workspace';
@@ -160,13 +162,11 @@ app.whenReady().then(async () => {
   // Load local config and initialize workspace if configured
   const config = loadConfig();
   const workspace = config.workspace;
-  const damagedConfig = takeDamagedConfigCopy();
-  if (damagedConfig) {
-    void dialog.showMessageBox({
-      type: 'warning',
-      message: 'whim could not read its settings',
-      detail: `The settings file was damaged, so whim started with defaults. Your notes are not affected.\n\nThe damaged file was kept at:\n${damagedConfig}`,
-    }).catch(error => console.error('[main] Could not show the settings warning:', error));
+  applyNativeTheme();
+  const settingsWarning = takeSettingsWarning();
+  if (settingsWarning) {
+    void dialog.showMessageBox({ type: 'warning', ...settingsWarning })
+      .catch(error => console.error('[main] Could not show the settings warning:', error));
   }
 
   if (workspace && !fs.existsSync(workspace)) {
@@ -197,7 +197,10 @@ app.whenReady().then(async () => {
       await initWorkspace(workspace);
       const migrated = await migrateOldDatabase(workspace, path.join(app.getPath('userData'), 'spaces.db'));
       if (migrated) {
-        if (migrated.theme) setConfigValue('theme', migrated.theme);
+        if (migrated.theme) {
+          setConfigValue('theme', migrated.theme);
+          applyNativeTheme();
+        }
         if (migrated.model) setConfigValue('model', migrated.model);
         config.sessions = { ...migrated.sessions, ...config.sessions };
         setConfigValue('sessions', config.sessions);
@@ -219,7 +222,7 @@ app.whenReady().then(async () => {
   setupSnapOnDrop();
   void createTray().catch(error => console.error('[main] Tray initialization failed:', error));
   const hotkeys = getResolvedHotkeys();
-  registerToggleShortcut(hotkeys.toggleWindow);
+  if (!registerToggleShortcut(hotkeys.toggleWindow)) announceToggleShortcutTaken();
 
   // The shell is already loading; only post-readiness services wait for recovery.
   let webStarted = false;

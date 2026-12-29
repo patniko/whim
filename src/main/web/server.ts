@@ -252,6 +252,8 @@ export async function getWebRemoteState(): Promise<WebRemoteState> {
     qrDataUrl,
     error: lastError,
     tls: tlsState,
+    tlsCertPath: config.webRemoteTlsCertPath,
+    tlsKeyPath: config.webRemoteTlsKeyPath,
     allowedHosts: config.webRemoteAllowedHosts,
     devices: sessionStore.list(),
     activity: auditLog.recent(30),

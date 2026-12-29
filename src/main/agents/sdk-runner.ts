@@ -6,6 +6,7 @@ import * as crypto from 'crypto';
 import { getCopilotClient, ensureEphemeralCopilotClient } from '../ai';
 import { AgentAnchor, type LaunchDocumentAgentOptions } from '../../shared/types';
 import { getConfig, getConfigValue, type AgentPersona } from '../config';
+import { defaultModel } from '../default-model';
 import { getAllMcpServers } from '../mcp';
 import { AgentRegistry, truncate } from './agent-registry';
 import { InMemoryFsProvider } from './in-memory-fs-provider';
@@ -698,7 +699,7 @@ export async function launchQuickAgent(
       ...(sandboxConfigs ? { configDir: sandboxConfigs.onDir } : {}),
       mcp: { servers: Object.keys(mcpServers).length > 0 ? mcpServers : undefined },
       tools: { definitions: customTools },
-      ...(persona?.model ? { model: persona.model } : {}),
+      model: persona?.model || await defaultModel(),
       ...(hooks ? { hooks: { handlers: hooks } } : {}),
       ...(systemContent ? {
         systemMessage: {
@@ -973,7 +974,7 @@ ${scheduledContext ? '' : cliToolsPrompt}`;
           availableTools: [...RESULT_TOOLS, 'custom:publish_scheduled_result'],
         } : {}),
       },
-      ...(persona?.model ? { model: persona.model } : {}),
+      model: persona?.model || await defaultModel(),
       ...(hooks ? { hooks: { handlers: hooks } } : {}),
       ...(cloudOpts ? { cloud: cloudOpts } : {}),
       permissions: {

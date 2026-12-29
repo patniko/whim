@@ -231,6 +231,14 @@ describe('window-manager canvas helpers', () => {
     expect((await getOpenCanvases()).map((c) => c.winId)).not.toContain(win.id);
   });
 
+  it('opens Settings at the agent whose sandbox rules were asked for, once it has loaded', () => {
+    ipcOnHandlers.get('settings-window:open')!({}, { agent: 'sandbox' });
+    const settings = createdWindows[createdWindows.length - 1];
+    expect(settings.webContents.send).not.toHaveBeenCalled();
+    settings.__fireLoad();
+    expect(settings.webContents.send).toHaveBeenCalledWith('settings-window:refresh', { agent: 'sandbox' });
+  });
+
   it('keeps canvas always-on-top independent from the side panel pin', () => {
     const win = openCanvas({ kind: 'space', id: 's1', title: 'A' });
     const setSidePanelPinned = ipcOnHandlers.get('window:set-pinned')!;

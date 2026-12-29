@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as crypto from 'crypto';
 import { getCopilotClient } from '../ai';
 import { type AgentPersona, getConfigValue } from '../config';
+import { defaultModel } from '../default-model';
 import { AgentRegistry } from './agent-registry';
 import type { AgentRecord } from './agent-registry';
 import { AgentNotifier } from './agent-notifier';
@@ -289,6 +290,7 @@ If you make changes to ${documentDisplayName}, clearly describe what you changed
         cloudOpts = repoInfo ? { repository: { owner: repoInfo.owner, name: repoInfo.repo } } : {};
       } catch { cloudOpts = {}; }
     }
+    const model = persona.model || await defaultModel();
     if (!launchStillWanted()) return { error: 'Agent launch cancelled' };
 
     session = await client.createSession({
@@ -296,7 +298,7 @@ If you make changes to ${documentDisplayName}, clearly describe what you changed
       ...(sandboxConfigs ? { configDir: sandboxConfigs.onDir } : {}),
       mcp: { servers: Object.keys(mcpServers).length > 0 ? mcpServers : undefined },
       tools: { definitions: customTools },
-      ...(persona.model ? { model: persona.model } : {}),
+      model,
       ...(hooks ? { hooks: { handlers: hooks } } : {}),
       ...(cloudOpts ? { cloud: cloudOpts } : {}),
       ...canvasConfig?.session,

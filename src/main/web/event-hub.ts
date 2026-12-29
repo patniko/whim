@@ -96,7 +96,6 @@ export const DESKTOP_ONLY_EVENT_CHANNELS = new Set([
   'canvas-window:request-hide',
   'canvas-window:theme-changed',
   'main-window:open-agent-chat',
-  'main-window:open-persona-sandbox-editor',
   'notification:approval-clicked',
   'settings-window:refresh',
   'window:pinned-changed',

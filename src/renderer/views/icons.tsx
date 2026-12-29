@@ -13,9 +13,7 @@ export function AgentStatusIcon({ status }: AgentStatusIconProps): React.ReactEl
     case 'running':
       return (
         <svg className="agent-icon-svg agent-icon-running" width="18" height="18" viewBox="0 0 18 18" fill="none">
-          <circle cx="9" cy="9" r="8" stroke="var(--color-accent)" strokeWidth="2" strokeDasharray="12 38" strokeLinecap="round">
-            <animateTransform attributeName="transform" type="rotate" from="0 9 9" to="360 9 9" dur="0.8s" repeatCount="indefinite" />
-          </circle>
+          <circle className="agent-icon-spinner" cx="9" cy="9" r="8" stroke="var(--color-accent)" strokeWidth="2" strokeDasharray="12 38" strokeLinecap="round" />
           <circle cx="9" cy="9" r="4" fill="var(--color-accent)" opacity="0.3" />
         </svg>
       );

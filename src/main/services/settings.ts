@@ -1,4 +1,4 @@
-import { getConfigValue, type AppConfig } from '../config';
+import { getConfigValue, getFocusedSpaceId, type AppConfig } from '../config';
 
 /**
  * Maps a renderer-facing setting name to its config field.
@@ -30,6 +30,7 @@ const SETTING_CONFIG_KEYS: Record<string, keyof AppConfig> = {
  * consult `canReadSetting` first; see shared/settings-access.ts.
  */
 export function readSetting(key: string): unknown {
+  if (key === 'focused_intent') return getFocusedSpaceId();
   const configKey = SETTING_CONFIG_KEYS[key];
   return configKey ? getConfigValue(configKey) : null;
 }

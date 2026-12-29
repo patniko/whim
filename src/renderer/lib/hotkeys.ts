@@ -1,3 +1,6 @@
+import { HOTKEY_LABELS } from '../../shared/hotkeys';
+import type { HotkeyConfig } from '../../shared/ipc-contract';
+
 type HotkeyEvent = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'> &
   Partial<Pick<KeyboardEvent, 'code'>>;
 
@@ -16,9 +19,12 @@ function platformCommandOrControl(platform: string): Modifier {
   return isMacPlatform(platform) ? 'meta' : 'control';
 }
 
+/** Electron's name for a key. Browsers say `ArrowUp` where Electron only accepts `Up`. */
 function normalizeAcceleratorKey(key: string): string {
   if (key === ' ') return 'Space';
   if (key === 'Esc') return 'Escape';
+  if (key === '+') return 'Plus';
+  if (key.startsWith('Arrow')) return key.slice('Arrow'.length);
   if (key.length === 1) return key.toUpperCase();
   return key;
 }
@@ -27,9 +33,10 @@ function normalizeEventKey(event: HotkeyEvent): string {
   if (event.code === 'Space') return 'Space';
 
   // Option/Alt transforms printable keys on macOS (for example Option+K
-  // produces "˚"). Use the physical key code when the transformed value is
-  // not valid in Electron's ASCII-only accelerator syntax.
-  if (!/^[\x20-\x7e]+$/.test(event.key)) {
+  // produces "˚", and Option+E a dead key waiting for a letter). Use the
+  // physical key code when the transformed value is not valid in Electron's
+  // ASCII-only accelerator syntax.
+  if (event.key === 'Dead' || !/^[\x20-\x7e]+$/.test(event.key)) {
     const letter = event.code?.match(/^Key([A-Z])$/)?.[1];
     if (letter) return letter;
     const digit = event.code?.match(/^Digit([0-9])$/)?.[1];
@@ -84,7 +91,7 @@ export function formatAccelerator(accelerator: string, platform: string): string
   const isMac = isMacPlatform(platform);
   const tokens = accelerator.split('+').map(token => token.trim()).filter(Boolean);
   const labels = tokens.map(token => {
-    switch (token) {
+    switch (normalizeAcceleratorKey(token)) {
       case 'CommandOrControl':
       case 'CmdOrCtrl':
         return isMac ? '⌘' : 'Ctrl';
@@ -102,14 +109,16 @@ export function formatAccelerator(accelerator: string, platform: string): string
       case 'Meta':
       case 'Super':
         return isMac ? '⌘' : 'Win';
-      case 'ArrowUp':
+      case 'Up':
         return '↑';
-      case 'ArrowDown':
+      case 'Down':
         return '↓';
-      case 'ArrowLeft':
+      case 'Left':
         return '←';
-      case 'ArrowRight':
+      case 'Right':
         return '→';
+      case 'Plus':
+        return '+';
       case 'Escape':
         return 'Esc';
       default:
@@ -157,4 +166,16 @@ export function acceleratorsConflict(first: string, second: string, platform: st
     if (!b.modifiers.has(modifier)) return false;
   }
   return true;
+}
+
+/** Label of the action, other than `except`, that already uses this shortcut. */
+export function conflictingHotkey(
+  hotkeys: Record<string, string>,
+  accelerator: string,
+  except: string,
+  platform: string,
+): string | null {
+  const taken = (Object.keys(HOTKEY_LABELS) as (keyof HotkeyConfig)[]).find(name => (
+    name !== except && acceleratorsConflict(hotkeys[name] ?? '', accelerator, platform)));
+  return taken ? HOTKEY_LABELS[taken] : null;
 }

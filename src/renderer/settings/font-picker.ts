@@ -2,9 +2,8 @@ import { buildFontOptions, getFontOption, type FontChoice } from '../../shared/f
 import type { WhimAPI } from '../../shared/whim-api';
 import { applyFont } from '../font-setting';
 
-export async function initFontSetting(
+export async function mountFontPicker(
   api: Pick<WhimAPI, 'getSetting' | 'setSetting' | 'onFontChanged' | 'listInstalledFonts'>,
-  allowSelection = true,
 ): Promise<void> {
   const root = document.getElementById('font-setting');
   const error = document.getElementById('font-setting-error');
@@ -98,7 +97,7 @@ export async function initFontSetting(
   }
 
   async function refreshFonts(): Promise<void> {
-    if (loading || !allowSelection || !root) return;
+    if (loading || !root) return;
     loading = true;
     trigger.setAttribute('aria-busy', 'true');
     try {
@@ -122,11 +121,13 @@ export async function initFontSetting(
     trigger.disabled = true;
     if (error) error.hidden = true;
     try {
-      await api.setSetting('font', font);
-      sync(font);
-    } catch (cause) {
-      reportError('Could not save the font. Please try again.', cause);
-      if (error) error.dataset.source = 'save';
+      const result = await api.setSetting('font', font);
+      if ('error' in result) {
+        reportError(result.error, result.error);
+        if (error) error.dataset.source = 'save';
+      } else sync(font);
+    } catch {
+      // Not saved: the window's notice offers to retry.
     } finally {
       saving = false;
       trigger.disabled = false;
@@ -191,6 +192,6 @@ export async function initFontSetting(
     reportError('Could not load the font setting.', cause);
   } finally {
     await refreshFonts();
-    trigger.disabled = !allowSelection;
+    trigger.disabled = false;
   }
 }

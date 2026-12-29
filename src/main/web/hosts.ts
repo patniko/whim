@@ -14,6 +14,7 @@
  */
 import * as net from 'net';
 import * as os from 'os';
+import { domainToASCII } from 'url';
 
 export interface HostPolicyInput {
   /** Addresses the server is currently listening on. */
@@ -40,6 +41,18 @@ export function parseHostHeader(hostHeader: string): string {
   const colonCount = (trimmed.match(/:/g) || []).length;
   if (colonCount > 1) return trimmed;
   return trimmed.split(':')[0];
+}
+
+/**
+ * A hostname as typed in Settings, in the form a Host header carries it, or
+ * null when it isn't one. A port is dropped: the header check ignores ports,
+ * and a certificate can't be issued for a name that has one.
+ */
+export function normalizeHostname(value: string): string | null {
+  const name = value.trim().toLowerCase().replace(/^\[([^\]]*)\](?::\d+)?$|^([^:]*):\d*$/, '$1$2');
+  if (net.isIP(name)) return name;
+  const host = domainToASCII(name);
+  return /^[a-z0-9_-]+(\.[a-z0-9_-]+)*$/.test(host) ? host : null;
 }
 
 function machineHostnames(): string[] {

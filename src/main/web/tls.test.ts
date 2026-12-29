@@ -45,25 +45,6 @@ describe('certificateNames', () => {
 });
 
 describe('resolveTls', () => {
-  it('serves plain HTTP when disabled on loopback', async () => {
-    const result = await resolveTls(autoOptions({ mode: 'off', loopbackOnly: true, addresses: ['127.0.0.1'] }));
-    expect(result.material).toBeNull();
-    expect(result.state).toMatchObject({ mode: 'off', active: false, error: null });
-  });
-
-  /**
-   * `off` used to return before any loopback check, so "TLS is required on a
-   * routable address" held only for the modes that were already generating a
-   * certificate. Choosing `off` put the pairing token and the session cookie
-   * on the wire in the clear.
-   */
-  it('refuses to serve a routable address in the clear', async () => {
-    const result = await resolveTls(autoOptions({ mode: 'off', loopbackOnly: false }));
-    expect(result.material).toBeNull();
-    expect(result.state.active).toBe(false);
-    expect(result.state.error).toMatch(/cannot be disabled/i);
-  });
-
   it('skips certificate generation for a loopback-only bind', async () => {
     const result = await resolveTls(autoOptions({ loopbackOnly: true, addresses: ['127.0.0.1'] }));
     expect(result.material).toBeNull();
@@ -106,15 +87,20 @@ describe('resolveTls', () => {
     expect(result.state.error).toBeTruthy();
   });
 
-  it('loads a user-supplied certificate', async () => {
-    const generated = await resolveTls(autoOptions());
+  it('loads a user-supplied certificate chain and reports when it expires', async () => {
+    const own = (await resolveTls(autoOptions())).material!;
+    const issuer = (await resolveTls(autoOptions({ addresses: ['10.9.9.9'] }))).material!;
     const certPath = path.join(tmpDir, 'custom.pem');
     const keyPath = path.join(tmpDir, 'custom.key');
-    fs.writeFileSync(certPath, generated.material!.cert);
-    fs.writeFileSync(keyPath, generated.material!.key);
+    fs.writeFileSync(certPath, `${own.cert}\n${issuer.cert}`);
+    fs.writeFileSync(keyPath, own.key);
 
     const result = await resolveTls(autoOptions({ mode: 'custom', certPath, keyPath }));
-    expect(result.state.active).toBe(true);
-    expect(result.state.fingerprint).toBe(generated.state.fingerprint);
+    expect(result.state).toMatchObject({ active: true, fingerprint: own.fingerprint, error: null });
+    expect(Date.parse(result.state.expiresAt!)).toBeGreaterThan(Date.now());
+
+    fs.writeFileSync(keyPath, issuer.key);
+    expect((await resolveTls(autoOptions({ mode: 'custom', certPath, keyPath }))).state.error)
+      .toContain('does not belong');
   });
 });

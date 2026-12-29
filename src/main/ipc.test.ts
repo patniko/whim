@@ -1,8 +1,13 @@
-import { describe, it, expect, vi, beforeAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
 import { subscribeWebRemoteEvents } from './web/event-hub';
 
 // ── Capture handlers registered via ipcMain.handle ──────────────────
 const handlers = new Map<string, Function>();
+
+const electron = vi.hoisted(() => ({
+  nativeTheme: { themeSource: 'system' },
+  registerToggleShortcut: vi.fn((_accelerator: string) => true),
+}));
 
 vi.mock('font-list', () => ({
   getFonts: vi.fn(async () => ['Arial', 'Apex Serif']),
@@ -21,6 +26,12 @@ vi.mock('electron', () => ({
   },
   dialog: { showOpenDialog: vi.fn() },
   shell: { openPath: vi.fn() },
+  nativeTheme: electron.nativeTheme,
+}));
+
+vi.mock('./main', () => ({
+  registerToggleShortcut: electron.registerToggleShortcut,
+  isToggleShortcutRegistered: () => true,
 }));
 
 vi.mock('fs', async () => {
@@ -175,6 +186,7 @@ vi.mock('./config', async (importOriginal) => {
       return null;
     }),
     setConfigValue: vi.fn(),
+    storeConfig: vi.fn(),
   };
 });
 
@@ -261,7 +273,7 @@ import { registerIpcHandlers } from './ipc';
 import { isInitialized, createSpace, listSpaces, updateSpace, deleteSpace, getSpace, getSkill, searchSpaces, logSpaceEvent, listSpaceEvents, assignSpaceFolder, updateCanvasContent } from './storage';
 import { classifyInput, setAIModel, evaluateRecurrence } from './ai';
 import { initSpaceCanvas, materializeSpaceCanvas, readCanvas, writeCanvas, scheduleAutoCommit, commitNow, archiveSpaceFolder, deleteSpaceFolder } from './workspace';
-import { getConfigValue, setConfigValue } from './config';
+import { getConfigValue, setConfigValue, storeConfig } from './config';
 import { listDiscoveredMcpServers } from './mcp';
 import { validateMcpServers, validateCliTools } from './validators';
 import { launchSession } from './session';
@@ -403,48 +415,72 @@ describe('IPC handlers', () => {
   });
 
   describe('settings:set', () => {
-    it('font: saves an installed family', async () => {
-      expect(await invoke('settings:set', 'font', 'local:Apex Serif')).toBe('local:Apex Serif');
-      expect(setConfigValue).toHaveBeenCalledWith('font', 'local:Apex Serif');
-    });
-
-    it('font: rejects a family removed since the list was loaded', async () => {
-      vi.mocked(setConfigValue).mockClear();
-      await expect(invoke('settings:set', 'font', 'local:Removed')).rejects.toThrow('no longer installed');
-      expect(setConfigValue).not.toHaveBeenCalled();
-    });
-
-    it('font: saves a supported choice', async () => {
+    it('font: saves an installed family and tells every window', async () => {
       const listener = vi.fn();
       const unsubscribe = subscribeWebRemoteEvents(listener);
       try {
-        expect(await invoke('settings:set', 'font', 'georgia')).toBe('georgia');
-        expect(setConfigValue).toHaveBeenCalledWith('font', 'georgia');
-        expect(listener).toHaveBeenCalledWith(expect.objectContaining({
-          channel: 'settings:font-changed',
-          payload: { font: 'georgia' },
-          source: { channel: 'settings:font-changed', args: [{ font: 'georgia' }] },
-        }));
+        expect(await invoke('settings:set', 'font', 'local:Apex Serif')).toEqual({ ok: true });
       } finally {
         unsubscribe();
       }
+      expect(storeConfig).toHaveBeenCalledWith({ font: 'local:Apex Serif' });
+      expect(listener).toHaveBeenCalledWith(expect.objectContaining({
+        channel: 'settings:font-changed',
+        payload: { font: 'local:Apex Serif' },
+      }));
     });
 
-    it('font: rejects unknown choices without saving', async () => {
-      vi.mocked(setConfigValue).mockClear();
-      await expect(invoke('settings:set', 'font', 'not-a-font')).rejects.toThrow('Unknown font selection');
-      expect(setConfigValue).not.toHaveBeenCalled();
+    it.each(['local:Removed', 'not-a-font'])('font: refuses %s without saving', async font => {
+      vi.mocked(storeConfig).mockClear();
+      expect(await invoke('settings:set', 'font', font)).toEqual({ error: expect.stringContaining('not installed') });
+      expect(storeConfig).not.toHaveBeenCalled();
     });
 
-    it('theme: calls setConfigValue', async () => {
+    it('theme: is stored and applied to native windows', async () => {
+      vi.mocked(storeConfig).mockImplementationOnce(({ theme }) => {
+        vi.mocked(getConfigValue).mockReturnValueOnce(theme);
+      });
       await invoke('settings:set', 'theme', 'light');
-      expect(setConfigValue).toHaveBeenCalledWith('theme', 'light');
+      expect(storeConfig).toHaveBeenCalledWith({ theme: 'light' });
+      expect(electron.nativeTheme.themeSource).toBe('light');
     });
 
-    it('model: calls setConfigValue and setAIModel', async () => {
+    it('model: is stored and used by the running helpers', async () => {
       await invoke('settings:set', 'model', 'gpt-4-turbo');
-      expect(setConfigValue).toHaveBeenCalledWith('model', 'gpt-4-turbo');
+      expect(storeConfig).toHaveBeenCalledWith({ model: 'gpt-4-turbo' });
       expect(setAIModel).toHaveBeenCalledWith('gpt-4-turbo');
+    });
+  });
+
+  describe('hotkeys', () => {
+    beforeEach(() => {
+      vi.mocked(storeConfig).mockReset();
+      electron.registerToggleShortcut.mockReset().mockReturnValue(true);
+    });
+    const savedHotkeys = (hotkeys: object) => vi.mocked(getConfigValue).mockReturnValueOnce(hotkeys as never);
+
+    it.each([
+      ['toggleWindow', 'Shift+K', 'every app'],
+      ['openSubmit', 'H', 'typing'],
+      ['toggleSearch', 'Space', 'typing'],
+      ['toggleSearch', 'Control+Unidentified Key', "can't be used"],
+    ])('refuses %s = %s without saving', async (key, accelerator, reason) => {
+      expect(await invoke('hotkeys:set', key, accelerator)).toEqual({ error: expect.stringContaining(reason) });
+      expect(storeConfig).not.toHaveBeenCalled();
+    });
+
+    it('keeps the old global shortcut when another app holds the new one', async () => {
+      electron.registerToggleShortcut.mockReturnValue(false);
+      savedHotkeys({});
+      expect(await invoke('hotkeys:set', 'toggleWindow', 'Control+Alt+K')).toEqual({ error: expect.stringContaining('Another app') });
+      expect(storeConfig).not.toHaveBeenCalled();
+    });
+
+    it('resets the rest and says so when the default global shortcut is taken', async () => {
+      electron.registerToggleShortcut.mockReturnValue(false);
+      savedHotkeys({ toggleWindow: 'Control+Alt+K', openSubmit: 'Control+O' });
+      expect(await invoke('hotkeys:reset')).toEqual({ error: expect.stringContaining('yours was kept') });
+      expect(vi.mocked(storeConfig).mock.calls).toEqual([[{ hotkeys: { toggleWindow: 'Control+Alt+K' } }]]);
     });
   });
 
@@ -638,7 +674,7 @@ describe('IPC handlers', () => {
       const servers = [{ name: 'srv', type: 'stdio', command: 'echo' }];
       const result = await invoke('mcp:save-custom', servers);
       expect(validateMcpServers).toHaveBeenCalledWith(servers);
-      expect(setConfigValue).toHaveBeenCalledWith('mcpServers', servers);
+      expect(storeConfig).toHaveBeenCalledWith({ mcpServers: servers });
       expect(result).toEqual({ ok: true });
     });
 
@@ -977,22 +1013,22 @@ describe('IPC handlers', () => {
     const DEFAULT_AGENT_PERSONA = {
       id: 'default-agent',
       handle: 'agent',
-      instructions: expect.stringContaining('users instructions'),
+      instructions: expect.stringContaining('Follow the user'),
       model: '',
       runLocation: 'local',
     };
 
     it('validates and saves personas (prepends default-agent when missing)', async () => {
-      vi.mocked(setConfigValue).mockClear();
+      vi.mocked(storeConfig).mockClear();
       const personas = [
         { id: 'p1', handle: 'reviewer', instructions: 'Review code', model: '', runLocation: 'local' },
       ];
       const result = await invoke('personas:save', personas);
       expect(result).toEqual({ ok: true });
-      expect(setConfigValue).toHaveBeenCalledWith('personas', [
+      expect(storeConfig).toHaveBeenCalledWith({ personas: [
         DEFAULT_AGENT_PERSONA,
         { id: 'p1', handle: 'reviewer', instructions: 'Review code', model: '', runLocation: 'local' },
-      ]);
+      ] });
     });
 
     it('returns error for non-array input', async () => {
@@ -1006,10 +1042,10 @@ describe('IPC handlers', () => {
       ];
       const result = await invoke('personas:save', personas);
       expect(result).toEqual({ ok: true });
-      expect(setConfigValue).toHaveBeenCalledWith('personas', [
+      expect(storeConfig).toHaveBeenCalledWith({ personas: [
         DEFAULT_AGENT_PERSONA,
         { id: 'p1', handle: 'safe-bot', instructions: 'Read only', model: '', runLocation: 'local', sandboxed: true },
-      ]);
+      ] });
     });
 
     it('omits sandboxed flag when false or missing (with default-agent prepended)', async () => {
@@ -1018,10 +1054,10 @@ describe('IPC handlers', () => {
       ];
       const result = await invoke('personas:save', personas);
       expect(result).toEqual({ ok: true });
-      expect(setConfigValue).toHaveBeenCalledWith('personas', [
+      expect(storeConfig).toHaveBeenCalledWith({ personas: [
         DEFAULT_AGENT_PERSONA,
         { id: 'p1', handle: 'normal-bot', instructions: 'Do things', model: '', runLocation: 'local' },
-      ]);
+      ] });
     });
 
     it('keeps a persona opted into canvas reports', async () => {
@@ -1030,10 +1066,10 @@ describe('IPC handlers', () => {
       ];
       const result = await invoke('personas:save', personas);
       expect(result).toEqual({ ok: true });
-      expect(setConfigValue).toHaveBeenCalledWith('personas', [
+      expect(storeConfig).toHaveBeenCalledWith({ personas: [
         DEFAULT_AGENT_PERSONA,
         { id: 'p1', handle: 'artifact', instructions: 'Make reports', model: '', runLocation: 'local', canvas: true },
-      ]);
+      ] });
     });
 
     it('keeps a named canvas type, so a persona can select its own layout', async () => {
@@ -1041,10 +1077,10 @@ describe('IPC handlers', () => {
         { id: 'p1', handle: 'artifact', instructions: 'Make reports', model: '', runLocation: 'local', canvas: 'digest' },
       ];
       await invoke('personas:save', personas);
-      expect(setConfigValue).toHaveBeenCalledWith('personas', [
+      expect(storeConfig).toHaveBeenCalledWith({ personas: [
         DEFAULT_AGENT_PERSONA,
         { id: 'p1', handle: 'artifact', instructions: 'Make reports', model: '', runLocation: 'local', canvas: 'digest' },
-      ]);
+      ] });
     });
 
     it('drops the canvas flag when off, so a persona is never opted in by accident', async () => {
@@ -1053,11 +1089,11 @@ describe('IPC handlers', () => {
         { id: 'p2', handle: 'plain-two', instructions: 'Do things', model: '', runLocation: 'local', canvas: 'false' },
       ];
       await invoke('personas:save', personas);
-      expect(setConfigValue).toHaveBeenCalledWith('personas', [
+      expect(storeConfig).toHaveBeenCalledWith({ personas: [
         DEFAULT_AGENT_PERSONA,
         { id: 'p1', handle: 'plain', instructions: 'Do things', model: '', runLocation: 'local' },
         { id: 'p2', handle: 'plain-two', instructions: 'Do things', model: '', runLocation: 'local' },
-      ]);
+      ] });
     });
 
     it('does not duplicate default-agent when caller already includes it', async () => {
@@ -1069,10 +1105,10 @@ describe('IPC handlers', () => {
       ];
       const result = await invoke('personas:save', personas);
       expect(result).toEqual({ ok: true });
-      expect(setConfigValue).toHaveBeenCalledWith('personas', [
+      expect(storeConfig).toHaveBeenCalledWith({ personas: [
         { id: 'default-agent', handle: 'agent', instructions: 'Custom @agent instructions', model: '', runLocation: 'local' },
         { id: 'p1', handle: 'reviewer', instructions: 'Review code', model: '', runLocation: 'local' },
-      ]);
+      ] });
     });
   });
 
@@ -1083,7 +1119,7 @@ describe('IPC handlers', () => {
       const tools = [{ name: 'tool1' }];
       const result = await invoke('cli-tools:save', tools);
       expect(validateCliTools).toHaveBeenCalledWith(tools);
-      expect(setConfigValue).toHaveBeenCalledWith('cliTools', tools);
+      expect(storeConfig).toHaveBeenCalledWith({ cliTools: tools });
       expect(result).toEqual({ ok: true });
     });
   });

@@ -305,15 +305,21 @@ export const MarkdownCanvas = forwardRef<MarkdownCanvasHandle, MarkdownCanvasPro
 
     useEffect(() => {
       let cancelled = false;
-      (async () => {
+      const load = async () => {
         try {
           const val = await whimAPI.getSetting('comment_trigger');
           if (!cancelled) {
             setCommentTrigger(val === 'hover-or-caret' ? 'hover-or-caret' : 'caret');
           }
         } catch { /* keep default */ }
-      })();
-      return () => { cancelled = true; };
+      };
+      void load();
+      // Settings is another window, so a change there shows up on returning to this one.
+      window.addEventListener('focus', load);
+      return () => {
+        cancelled = true;
+        window.removeEventListener('focus', load);
+      };
     }, []);
 
     contentRef.current = content;

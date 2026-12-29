@@ -3,60 +3,22 @@ import * as fs from 'fs';
 import { randomBytes } from 'crypto';
 import { app } from 'electron';
 import { writeFileAtomic } from './atomic-file';
-import { DEFAULT_SANDBOX_POLICY, type SandboxPolicy } from '../shared/ipc-contract';
+import { expandHome } from './home-path';
+import { DEFAULT_HOTKEYS } from '../shared/hotkeys';
+import { DEFAULT_SANDBOX_POLICY, type AgentPersona, type HotkeyConfig, type SandboxPolicy } from '../shared/ipc-contract';
 import type { ExportFormat, ExportDestination } from '../shared/types';
 import { normalizeFontChoice, type FontChoice } from '../shared/fonts';
-import {
-  classifyInterfaceScope,
-  defaultBindSelections,
-  listWebRemoteInterfaces,
-  migrateBindAddresses,
-  normalizeBindSelections,
-} from './web/interfaces';
-import type {
-  WebRemoteBindSelection,
-  WebRemoteInterface,
-  WebRemoteTlsMode,
-} from '../shared/ipc-contract';
+import { normalizeHostname } from './web/hosts';
+import { migrateBindAddresses, normalizeBindSelections } from './web/interfaces';
+import type { WebRemoteBindSelection, WebRemoteTlsMode } from '../shared/ipc-contract';
 import type { WebRemoteDeviceRecord } from './web/sessions';
 import type { WebRemoteLockoutRecord } from './web/auth';
 
-export type { SandboxPolicy };
+export type { AgentPersona, SandboxPolicy };
 export type { ExportFormat, ExportDestination };
-export type { WebRemoteBindSelection, WebRemoteInterface };
 export { DEFAULT_SANDBOX_POLICY };
-export { classifyInterfaceScope, defaultBindSelections, listWebRemoteInterfaces, normalizeBindSelections };
 
 export type SnapPosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'left-center' | 'right-center';
-
-export interface AgentPersona {
-  id: string;
-  handle: string;       // @mention name (stored lowercase, no @ prefix)
-  instructions: string;
-  model: string;        // model ID
-  runLocation: 'local' | 'cca' | 'cloud';  // where to execute the agent
-  sandboxed?: boolean;  // enable runtime sandbox for this persona
-  emoji?: string;       // emoji avatar for presence and worker tabs
-  /**
-   * Optional per-persona override of the global sandbox policy.
-   * When `sandboxed` is true and this is undefined, the persona inherits
-   * `AppConfig.sandboxDefaultPolicy`. When set, this fully replaces the default.
-   */
-  sandboxPolicyOverride?: SandboxPolicy;
-  /** When true, agents launched with this persona automatically enable yolo mode. */
-  yolo?: boolean;
-  /** When true, session state is kept in-memory only — nothing persisted to disk or DB. */
-  ephemeral?: boolean;
-  /**
-   * Whether an agent launched with this persona may publish canvas reports,
-   * and which canvas type it uses. `true` selects the built-in `whim-report`.
-   *
-   * Skill runs derive the same capability from their space's frontmatter. A
-   * persona carries it instead for comment-launched runs, which have no
-   * invocation frontmatter to read it from.
-   */
-  canvas?: boolean | string;
-}
 
 export interface CliToolDefinition {
   name: string;         // e.g. "gh"
@@ -72,55 +34,6 @@ export interface CustomMcpServer {
   tools: string[];
 }
 
-export interface HotkeyConfig {
-  toggleWindow: string;        // Global: show/hide the app window
-  canvasPinToTop: string;      // Canvas: pin/unpin window to top
-  canvasNewPage: string;       // Canvas: create new page
-  popOutWindow: string;        // Main: pop out in new window
-  toggleSearch: string;        // Main: toggle search mode
-  switchProfile: string;       // Main: cycle to next workspace profile
-  close: string;               // Navigation: close/back
-  navigateUp: string;          // Navigation: move selection up
-  navigateDown: string;        // Navigation: move selection down
-  openSubmit: string;          // Navigation: open/submit
-  stopRecording: string;       // Voice: stop recording
-}
-
-export const DEFAULT_HOTKEYS: HotkeyConfig = {
-  toggleWindow: 'CommandOrControl+Shift+Space',
-  canvasPinToTop: 'CommandOrControl+Shift+T',
-  canvasNewPage: 'CommandOrControl+Shift+N',
-  popOutWindow: 'CommandOrControl+Enter',
-  toggleSearch: 'Shift+Tab',
-  switchProfile: 'CommandOrControl+Shift+P',
-  close: 'Escape',
-  navigateUp: 'ArrowUp',
-  navigateDown: 'ArrowDown',
-  openSubmit: 'Enter',
-  stopRecording: 'Space',
-};
-
-export const HOTKEY_LABELS: Record<keyof HotkeyConfig, string> = {
-  toggleWindow: 'Toggle Window',
-  canvasPinToTop: 'Pin to Top (Canvas)',
-  canvasNewPage: 'New Page (Canvas)',
-  popOutWindow: 'Pop Out in New Window',
-  toggleSearch: 'Toggle Search',
-  switchProfile: 'Switch Profile',
-  close: 'Close / Back',
-  navigateUp: 'Navigate Up',
-  navigateDown: 'Navigate Down',
-  openSubmit: 'Open / Submit',
-  stopRecording: 'Stop Recording',
-};
-
-export const HOTKEY_CATEGORIES: Record<string, (keyof HotkeyConfig)[]> = {
-  'Global': ['toggleWindow'],
-  'Canvas': ['canvasPinToTop', 'canvasNewPage'],
-  'Actions': ['popOutWindow', 'toggleSearch', 'switchProfile'],
-  'Navigation': ['close', 'navigateUp', 'navigateDown', 'openSubmit', 'stopRecording'],
-};
-
 export interface WorkspaceProfile {
   id: string;            // stable identifier
   path: string;          // workspace directory (git repo root)
@@ -133,7 +46,7 @@ export interface AppConfig {
   theme: 'light' | 'dark' | 'system';
   font: FontChoice;
   model: string | null;
-  ahpComputeId: string | null;     // catalog identity of Whim's AHP host; created on first CLI attach
+  ahpComputeId: string | null;     // catalog identity of whim's AHP host; created on first CLI attach
   sessions: Record<string, string>; // spaceId → copilot CLI sessionId
   pinned: boolean;
   autoHideSidePane: boolean;       // when true, side pane auto-hides on blur & stays alwaysOnTop
@@ -161,6 +74,7 @@ export interface AppConfig {
   webRemoteDevices: WebRemoteDeviceRecord[];  // browsers holding a session cookie, individually revocable
   webRemoteLockouts: WebRemoteLockoutRecord[]; // auth lockouts, persisted so a restart doesn't clear them
   hotkeys: Partial<HotkeyConfig>;   // user hotkey overrides (missing keys fall back to DEFAULT_HOTKEYS)
+  focusedSpaces: Record<string, string>; // workspace path → id of the space focused there
   quickStartCompleted: boolean;     // true once the hotkey/tray quick-start tour has been finished or skipped
   onboardingTipsSeen: boolean;      // true once the shortcuts coach overlay has been dismissed
   commentTrigger: 'hover-or-caret' | 'caret'; // how the canvas surfaces comment threads
@@ -183,7 +97,7 @@ export const DEFAULT_PERSONAS: AgentPersona[] = [
   {
     id: 'default-agent',
     handle: 'agent',
-    instructions: 'Follow the users instructions and respond to comments or create comments when you work on canvas.md documents.',
+    instructions: 'Follow the user\'s instructions and respond to comments or create comments when you work on canvas.md documents.',
     model: '',
     runLocation: 'local',
   },
@@ -259,7 +173,7 @@ Guidelines:
   {
     id: 'default-pr',
     handle: 'pr',
-    instructions: `You handle development tasks using GitHub's Copilot coding agent (CCA) in the cloud. Work happens directly on github.com — you create branches, make changes, and open pull requests.
+    instructions: `You handle development tasks using the GitHub Copilot cloud agent. Work happens directly on github.com — you create branches, make changes, and open pull requests.
 
 The user may ask you to:
 - Implement features, fix bugs, or refactor code in a GitHub repository
@@ -377,6 +291,7 @@ const DEFAULT_CONFIG: AppConfig = {
   webRemoteDevices: [],
   webRemoteLockouts: [],
   hotkeys: {},
+  focusedSpaces: {},
   quickStartCompleted: false,
   onboardingTipsSeen: false,
   commentTrigger: 'caret',
@@ -385,11 +300,18 @@ const DEFAULT_CONFIG: AppConfig = {
   exportDestinations: [],
 };
 
-let config: AppConfig = { ...DEFAULT_CONFIG };
+let config: AppConfig = structuredClone(DEFAULT_CONFIG);
 
-/** Where an unreadable config.json was set aside during the last load, if it was. */
-let damagedConfigCopy: string | null = null;
+/** What to tell the user about a config.json that could not be read. */
+let settingsWarning: SettingsWarning | null = null;
+/** Set while config.json holds settings whim could neither read nor move aside; edits then last until it quits. */
+let saveBlocked = false;
 let saveError: Error | null = null;
+
+export interface SettingsWarning {
+  message: string;
+  detail: string;
+}
 
 export function generateWebRemoteToken(): string {
   return randomBytes(18).toString('base64url');
@@ -411,20 +333,19 @@ export function ensureWebRemoteToken(): string {
   return config.webRemoteToken;
 }
 
-export function rotateWebRemoteToken(): string {
-  config.webRemoteToken = generateWebRemoteToken();
-  saveConfig();
-  return config.webRemoteToken;
+export function rotateWebRemoteToken(): void {
+  storeConfig({ webRemoteToken: generateWebRemoteToken() });
 }
 
 export function loadConfig(): AppConfig {
   let preserveInactiveProfileState = false;
   let scrubbedLegacyRuntime = false;
+  saveBlocked = false;
+  config = structuredClone(DEFAULT_CONFIG);
   try {
-    if (fs.existsSync(CONFIG_PATH)) {
-      const raw = fs.readFileSync(CONFIG_PATH, 'utf-8');
-      const parsed = JSON.parse(raw);
-      config = { ...DEFAULT_CONFIG, ...parsed };
+    const parsed = readConfigFile();
+    if (parsed) {
+      Object.assign(config, parsed);
       config.font = normalizeFontChoice(config.font);
       preserveInactiveProfileState =
         Object.prototype.hasOwnProperty.call(parsed, 'activeProfileId') &&
@@ -467,13 +388,18 @@ export function loadConfig(): AppConfig {
         config.webRemoteBindSelections = migrateBindAddresses(parsed.webRemoteBindAddresses);
       }
       delete (config as unknown as Record<string, unknown>).webRemoteBindAddresses;
+      // "Off" was refused for every address but this computer's own, where
+      // automatic already uses plain HTTP.
+      if (config.webRemoteTlsMode !== 'custom') config.webRemoteTlsMode = 'auto';
+      // A hostname saved with its port kept the server from starting.
+      config.webRemoteAllowedHosts = config.webRemoteAllowedHosts
+        .map(normalizeHostname).filter(host => host !== null);
+      expandSavedPaths();
     }
   } catch (err) {
     console.error('[config] Failed to load config:', err);
-    config = { ...DEFAULT_CONFIG };
-    // Defaults are saved below, which would otherwise destroy the only copy of
-    // the user's personas, profiles and hotkeys.
-    damagedConfigCopy = setAsideDamagedConfig();
+    config = structuredClone(DEFAULT_CONFIG);
+    setAsideUnreadableConfig();
   }
   config.webRemotePort = normalizeWebRemotePort(config.webRemotePort);
   // Validate shape only. An interface that is currently down is *pending*, not
@@ -497,9 +423,7 @@ export function loadConfig(): AppConfig {
  *   large body of code that reads `getConfigValue('workspace')` is unaffected.
  */
 function migrateProfiles(preserveInactiveProfileState: boolean): void {
-  // Clone so we never mutate the shared DEFAULT_CONFIG.profiles array reference
-  // (a shallow `{ ...DEFAULT_CONFIG }` in loadConfig would otherwise alias it).
-  config.profiles = Array.isArray(config.profiles) ? config.profiles.slice() : [];
+  if (!Array.isArray(config.profiles)) config.profiles = [];
 
   if (config.profiles.length === 0 && config.workspace) {
     const profile: WorkspaceProfile = {
@@ -529,42 +453,109 @@ function migrateProfiles(preserveInactiveProfileState: boolean): void {
   }
 }
 
-function setAsideDamagedConfig(): string | null {
-  const copy = `${CONFIG_PATH.replace(/\.json$/, '')}.damaged-${Date.now()}.json`;
+/** The saved settings, or null before the first save. Throws when there is a file that can't be used. */
+function readConfigFile(): any {
+  let raw: string;
   try {
-    fs.copyFileSync(CONFIG_PATH, copy);
-    return copy;
+    raw = fs.readFileSync(CONFIG_PATH, 'utf-8');
   } catch (err) {
-    console.error('[config] Could not keep a copy of the damaged config:', err);
-    return null;
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+  // Windows PowerShell and some editors start the file with a byte-order mark.
+  const parsed: unknown = JSON.parse(raw.replace(/^\uFEFF/, ''));
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('config.json holds no settings');
+  return parsed;
+}
+
+/** Folders saved before `~` was expanded named nothing, so a denied `~/.ssh` was not denied. */
+function expandSavedPaths(): void {
+  const paths = (list: unknown): string[] => (
+    Array.isArray(list) ? list.filter(item => typeof item === 'string').map(expandHome) : []);
+  const expand = (policy: SandboxPolicy): SandboxPolicy => ({
+    ...policy,
+    extraReadwritePaths: paths(policy.extraReadwritePaths),
+    extraReadonlyPaths: paths(policy.extraReadonlyPaths),
+    extraDeniedPaths: paths(policy.extraDeniedPaths),
+  });
+  config.sandboxDefaultPolicy = expand(config.sandboxDefaultPolicy);
+  if (Array.isArray(config.personas)) {
+    config.personas = config.personas.map(persona => persona.sandboxPolicyOverride
+      ? { ...persona, sandboxPolicyOverride: expand(persona.sandboxPolicyOverride) }
+      : persona);
+  }
+  config.exportDestinations = validateExportDestinations(config.exportDestinations);
+}
+
+/**
+ * Defaults are saved as soon as whim starts, so a file it could not read has to
+ * be out of the way first: it may be the only copy of the user's settings.
+ */
+function setAsideUnreadableConfig(): void {
+  const aside = `${CONFIG_PATH.replace(/\.json$/, '')}.damaged-${Date.now()}.json`;
+  try {
+    try {
+      fs.renameSync(CONFIG_PATH, aside);
+    } catch {
+      fs.copyFileSync(CONFIG_PATH, aside);
+    }
+    settingsWarning = {
+      message: 'whim could not read its settings',
+      detail: `The settings file was damaged, so whim started with the default settings. Your spaces are not affected.\n\nThe damaged file was kept at:\n${aside}`,
+    };
+  } catch (err) {
+    console.error('[config] Could not set the unreadable config aside:', err);
+    saveBlocked = true;
+    settingsWarning = {
+      message: 'whim could not read its settings',
+      detail: `whim started with the default settings. Changes you make to them last only until you quit, because saving would replace the file whim could not read. Your spaces are not affected.\n\nCheck that you can open this file, then restart whim:\n${CONFIG_PATH}`,
+    };
   }
 }
 
-/** Path of the unreadable settings file kept from this launch, for telling the user once. */
-export function takeDamagedConfigCopy(): string | null {
-  const copy = damagedConfigCopy;
-  damagedConfigCopy = null;
-  return copy;
+/** What went wrong while loading the settings, for telling the user once. */
+export function takeSettingsWarning(): SettingsWarning | null {
+  const warning = settingsWarning;
+  settingsWarning = null;
+  return warning;
+}
+
+function describeSaveError(err: unknown): string {
+  const code = (err as NodeJS.ErrnoException).code;
+  return code === 'ENOSPC' || code === 'EDQUOT'
+    ? 'Settings could not be saved because the disk is full.'
+    : `Settings could not be saved. Check that whim can write to ${path.dirname(CONFIG_PATH)}.`;
 }
 
 /**
  * Background callers (window moves, device timestamps) must not crash over a
- * failed save, so this records the failure instead of throwing. Handlers for
- * an explicit user edit follow up with `assertConfigSaved()`.
+ * failed save, so this records the failure instead of throwing. An explicit
+ * user edit goes through `storeConfig()`, which reports it.
  */
 export function saveConfig(): void {
+  if (saveBlocked) return;
   try {
     writeFileAtomic(CONFIG_PATH, JSON.stringify(config, null, 2));
     saveError = null;
   } catch (err) {
     console.error('[config] Failed to save config:', err);
-    saveError = err instanceof Error ? err : new Error(String(err));
+    saveError = new Error(describeSaveError(err));
   }
 }
 
-/** Throws when the most recent save did not reach disk. */
-export function assertConfigSaved(): void {
-  if (saveError) throw new Error(`Settings could not be saved: ${saveError.message}`);
+/**
+ * Apply an explicit user edit. Either all of it reaches disk, or none of it
+ * takes effect and this throws. An edit reported as failed must not stay in
+ * memory, where the next background save would quietly store it.
+ */
+export function storeConfig(patch: Partial<AppConfig>): void {
+  const previous = { ...config };
+  Object.assign(config, patch);
+  saveConfig();
+  if (saveError) {
+    Object.assign(config, previous);
+    throw saveError;
+  }
 }
 
 export function getConfig(): AppConfig {
@@ -608,9 +599,17 @@ export function setSessionId(spaceId: string, sessionId: string): void {
   saveConfig();
 }
 
-export function removeSession(spaceId: string): void {
-  delete config.sessions[spaceId];
-  saveConfig();
+// ── Focused space ───────────────────────────────────────
+
+/** The space focused in the open workspace, if any. */
+export function getFocusedSpaceId(): string | null {
+  return config.workspace ? config.focusedSpaces[normalizeProfilePath(config.workspace)] ?? null : null;
+}
+
+export function setFocusedSpaceId(id: string | null): void {
+  if (!config.workspace) return;
+  const { [normalizeProfilePath(config.workspace)]: _previous, ...others } = config.focusedSpaces;
+  storeConfig({ focusedSpaces: id ? { ...others, [normalizeProfilePath(config.workspace)]: id } : others });
 }
 
 // ── Workspace profiles ──────────────────────────────────
@@ -656,26 +655,23 @@ export function updateProfile(
   id: string,
   patch: { name?: string | null; tint?: string | null },
 ): WorkspaceProfile | null {
-  const profile = config.profiles.find((p) => p.id === id);
-  if (!profile) return null;
-  if ('name' in patch) {
-    const trimmed = (patch.name ?? '').trim();
-    profile.name = trimmed.length > 0 ? trimmed : null;
-  }
-  if ('tint' in patch) {
-    profile.tint = patch.tint || null;
-  }
-  saveConfig();
+  const current = getProfileById(id);
+  if (!current) return null;
+  const profile = {
+    ...current,
+    ...('name' in patch ? { name: patch.name?.trim() || null } : {}),
+    ...('tint' in patch ? { tint: patch.tint || null } : {}),
+  };
+  storeConfig({ profiles: config.profiles.map((p) => (p.id === id ? profile : p)) });
   return profile;
 }
 
 /** Remove a profile. If it was active, the active id is cleared. */
 export function removeProfileById(id: string): void {
-  config.profiles = config.profiles.filter((p) => p.id !== id);
-  if (config.activeProfileId === id) {
-    config.activeProfileId = null;
-  }
-  saveConfig();
+  storeConfig({
+    profiles: config.profiles.filter((p) => p.id !== id),
+    ...(config.activeProfileId === id ? { activeProfileId: null } : {}),
+  });
 }
 
 /**
@@ -716,7 +712,7 @@ export function generateExportDestinationId(): string {
 }
 
 export function getExportDestinations(): ExportDestination[] {
-  return config.exportDestinations || [];
+  return config.exportDestinations;
 }
 
 /**
@@ -739,19 +735,31 @@ export function validateExportDestinations(value: unknown): ExportDestination[] 
     const id = typeof entry.id === 'string' && entry.id.trim()
       ? entry.id.trim()
       : generateExportDestinationId();
-    valid.push({ id, label, path: destPath, defaultFormat });
+    valid.push({ id, label, path: expandHome(destPath), defaultFormat });
     if (valid.length >= 32) break;
   }
   return valid;
 }
 
+function isFolder(target: string): boolean {
+  try {
+    return path.isAbsolute(target) && fs.statSync(target).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Store the list edited in Settings. Throws when a new folder can't be used. */
 export function setExportDestinations(value: unknown): ExportDestination[] {
-  const validated = validateExportDestinations(value);
-  config.exportDestinations = validated;
-  saveConfig();
-  return validated;
+  const exportDestinations = validateExportDestinations(value);
+  // A folder saved earlier may be on a drive that isn't connected right now.
+  const known = new Set(config.exportDestinations.map((d) => d.path));
+  const missing = exportDestinations.find((d) => !known.has(d.path) && !isFolder(d.path));
+  if (missing) throw new Error(`There is no folder at ${missing.path}. Check the path, or use Browse to choose the folder.`);
+  storeConfig({ exportDestinations });
+  return exportDestinations;
 }
 
 export function getExportDestinationById(id: string): ExportDestination | null {
-  return (config.exportDestinations || []).find((d) => d.id === id) ?? null;
+  return config.exportDestinations.find((d) => d.id === id) ?? null;
 }

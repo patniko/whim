@@ -124,17 +124,22 @@ describe('copilot-auth', () => {
     expect(ai.resetAfterAuthChange).not.toHaveBeenCalled();
   });
 
-  it('allows only one sign-in at a time', async () => {
-    login.begin.mockResolvedValue({ flowId: 'f6', step: { kind: 'open-url', url: 'https://github.com/login' } });
-    let finish!: (step: unknown) => void;
-    login.advance.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  it('starting again replaces an unfinished attempt', async () => {
+    login.begin
+      .mockResolvedValueOnce({ flowId: 'abandoned', step: { kind: 'open-url', url: 'https://github.com/login' } })
+      .mockResolvedValueOnce({ flowId: 'f6', step: { kind: 'open-url', url: 'https://github.com/login' } });
+    login.advance.mockImplementation(({ flowId }) => new Promise((resolve, reject) => {
+      if (flowId === 'abandoned') login.cancel.mockImplementation(async () => reject(new Error('Login flow cancelled')));
+      else {
+        client.getAuthStatus.mockResolvedValue(octocat);
+        resolve(completed);
+      }
+    }));
 
-    const first = signInToGitHub('web', vi.fn());
+    const abandoned = signInToGitHub('web', vi.fn());
     await vi.waitFor(() => expect(login.advance).toHaveBeenCalled());
-    await expect(signInToGitHub('web', vi.fn())).resolves.toEqual({ ok: false, error: 'A sign-in is already in progress.' });
-    client.getAuthStatus.mockResolvedValue(octocat);
-    finish(completed);
-    await expect(first).resolves.toMatchObject({ ok: true });
+    await expect(signInToGitHub('web', vi.fn())).resolves.toMatchObject({ ok: true });
+    await expect(abandoned).resolves.toEqual({ ok: false, cancelled: true });
   });
 
   it('leaves a GitHub CLI login for gh to remove', async () => {

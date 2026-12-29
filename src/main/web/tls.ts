@@ -11,7 +11,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { createHash } from 'crypto';
+import { createHash, createPrivateKey, X509Certificate, type KeyObject } from 'crypto';
 import { generate as generateCertificate } from 'selfsigned';
 import type { WebRemoteTlsMode, WebRemoteTlsState } from '../../shared/ipc-contract';
 
@@ -138,6 +138,35 @@ function cacheIsUsable(cached: CachedCert, names: string[]): boolean {
   return names.every((name) => covered.has(name));
 }
 
+/** Read the user's own certificate. Throws with a message meant for the settings form. */
+export function readCustomCertificate(certPath: string, keyPath: string): TlsMaterial {
+  const read = (file: string, what: string): string => {
+    if (!file) throw new Error(`Enter the path of the ${what} file.`);
+    try {
+      return fs.readFileSync(file, 'utf-8');
+    } catch {
+      throw new Error(`whim can't read the ${what} at ${file}.`);
+    }
+  };
+  const cert = read(certPath, 'certificate');
+  const key = read(keyPath, 'private key');
+  let parsed: X509Certificate;
+  try {
+    parsed = new X509Certificate(cert);
+  } catch {
+    throw new Error(`${certPath} is not a certificate in PEM format.`);
+  }
+  let privateKey: KeyObject;
+  try {
+    privateKey = createPrivateKey(key);
+  } catch {
+    throw new Error(`${keyPath} is not a private key in PEM format, or it needs a passphrase.`);
+  }
+  if (!parsed.checkPrivateKey(privateKey)) throw new Error('This private key does not belong to the certificate.');
+  // A chain file starts with this server's own certificate, the only one browsers show.
+  return { cert, key, fingerprint: parsed.fingerprint256, expiresAt: parsed.validToDate.toISOString(), names: [] };
+}
+
 export interface ResolveTlsOptions {
   mode: WebRemoteTlsMode;
   certPath: string;
@@ -154,47 +183,17 @@ export interface ResolveTlsOptions {
 }
 
 export async function resolveTls(options: ResolveTlsOptions): Promise<TlsResolution> {
-  if (options.mode === 'off') {
-    // Browsers gate getUserMedia, the clipboard API and service workers on a
-    // secure context, and a pairing token plus a long-lived session cookie
-    // would otherwise cross the network in the clear. `off` was returning
-    // before this check, so the "TLS is required off loopback" invariant held
-    // only for the modes that were already generating a certificate.
-    if (!options.loopbackOnly) {
-      return {
-        material: null,
-        state: {
-          mode: 'off',
-          active: false,
-          fingerprint: null,
-          expiresAt: null,
-          error: 'TLS cannot be disabled while binding a non-loopback address. Use automatic or custom certificates.',
-        },
-      };
-    }
-    return {
-      material: null,
-      state: { mode: 'off', active: false, fingerprint: null, expiresAt: null, error: null },
-    };
-  }
-
   if (options.mode === 'custom') {
     try {
-      if (!options.certPath || !options.keyPath) {
-        throw new Error('Certificate and key paths are required for custom TLS.');
-      }
-      const cert = fs.readFileSync(options.certPath, 'utf-8');
-      const key = fs.readFileSync(options.keyPath, 'utf-8');
-      const fingerprint = fingerprintOf(cert);
+      const material = readCustomCertificate(options.certPath, options.keyPath);
       return {
-        material: { cert, key, fingerprint, expiresAt: '', names: [] },
-        state: { mode: 'custom', active: true, fingerprint, expiresAt: null, error: null },
+        material,
+        state: { mode: 'custom', active: true, fingerprint: material.fingerprint, expiresAt: material.expiresAt, error: null },
       };
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
       return {
         material: null,
-        state: { mode: 'custom', active: false, fingerprint: null, expiresAt: null, error: message },
+        state: { mode: 'custom', active: false, fingerprint: null, expiresAt: null, error: (err as Error).message },
       };
     }
   }

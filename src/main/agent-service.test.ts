@@ -42,6 +42,9 @@ const mockClient = {
     sessions: {
       connect: vi.fn().mockResolvedValue(undefined),
     },
+    models: {
+      list: vi.fn().mockResolvedValue({ models: [{ id: 'gpt-5' }] }),
+    },
   },
 };
 
@@ -114,6 +117,7 @@ vi.mock('./mcp', () => ({
 }));
 
 const mockCliTools = vi.fn().mockReturnValue([]);
+const mockModelSetting = vi.fn((): string | null => null);
 const mockSetConfigValue = vi.fn();
 const scheduledMocks = vi.hoisted(() => ({
   context: { invocation: { scheduleId: 'schedule-1', runId: 'run-1' } },
@@ -154,6 +158,7 @@ vi.mock('./config', async () => {
     getConfig: vi.fn().mockReturnValue({ workspace: null }),
     getConfigValue: (...args: any[]) => {
       if (args[0] === 'cliTools') return mockCliTools();
+      if (args[0] === 'model') return mockModelSetting();
       if (args[0] === 'workspace') return '/mock/workspace';
       if (args[0] === 'remoteAutoEnable') return false;
       if (args[0] === 'remoteEnabled') return false;
@@ -486,6 +491,16 @@ describe('launchQuickAgent', () => {
     disableMockClient();
     const result = await launchQuickAgent('do something', '/ws');
     expect(result).toEqual({ error: 'Copilot SDK not initialized' });
+  });
+
+  it('uses the model from Settings for an agent without its own, unless it was retired', async () => {
+    enableMockClient();
+    const agent = { id: 'a', handle: 'dev', instructions: '', model: '', runLocation: 'local' as const };
+    mockModelSetting.mockReturnValueOnce('gpt-5').mockReturnValueOnce('gpt-3');
+    await launchQuickAgent('chosen in Settings', '/ws', agent as any);
+    await launchQuickAgent('no longer offered', '/ws', agent as any);
+    await launchQuickAgent('named by the agent', '/ws', { ...agent, model: 'gpt-4o' } as any);
+    expect(mockClient.createSession.mock.calls.map(([options]) => options.model)).toEqual(['gpt-5', undefined, 'gpt-4o']);
   });
 
   it('launches without persona and persists with persona_handle null', async () => {

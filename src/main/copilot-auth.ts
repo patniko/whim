@@ -86,11 +86,11 @@ async function announceAuthChange(): Promise<CopilotAuthState> {
 async function confirmPlaintextStorage(): Promise<boolean> {
   const options: Electron.MessageBoxOptions = {
     type: 'warning',
-    buttons: ['Store in Plain Text', 'Cancel Sign-In'],
+    buttons: ['Store in plain text', 'Cancel sign-in'],
     defaultId: 1,
     cancelId: 1,
     message: 'Secure credential storage is not available',
-    detail: 'Whim can save your GitHub sign-in in plain text in the Copilot configuration file instead. Anyone with access to your user account could read it.',
+    detail: 'whim can save your GitHub sign-in in plain text in the Copilot configuration file instead. Anyone with access to your user account could read it.',
   };
   const parent = BrowserWindow.getFocusedWindow();
   const { response } = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
@@ -132,11 +132,11 @@ async function driveSignIn(
         if (step.result.status === 'declined') {
           throw new Error('Sign-in was cancelled, so your GitHub token was not saved.');
         }
-        throw new Error('This account needs an account selection that Whim does not support.');
+        throw new Error('GitHub asked which account to use, which whim does not support. Sign in with the Copilot CLI instead.');
       case 'error':
         throw new Error(step.message);
       case 'input-required':
-        throw new Error(`Sign-in asked for input Whim cannot provide: ${step.prompt}`);
+        throw new Error(`Sign-in asked for something whim cannot provide: ${step.prompt}`);
       case 'open-url':
         report({ kind: 'browser' });
         try {
@@ -166,7 +166,9 @@ export async function signInToGitHub(
   method: GitHubSignInMethod,
   report: (progress: GitHubSignInProgress) => void,
 ): Promise<GitHubSignInResult> {
-  if (activeSignIn) return { ok: false, error: 'A sign-in is already in progress.' };
+  // The window that started an unfinished attempt may be gone, and its Cancel
+  // button with it, so starting again takes over.
+  await cancelGitHubSignIn();
   const flow: ActiveSignIn = { cancelled: false };
   activeSignIn = flow;
   let signedIn = false;
@@ -206,8 +208,8 @@ export async function cancelGitHubSignIn(): Promise<void> {
 }
 
 /**
- * Sign out of the account Whim and the Copilot CLI share. Credentials from the
- * GitHub CLI or the environment are not Whim's to remove.
+ * Sign out of the account whim and the Copilot CLI share. Credentials from the
+ * GitHub CLI or the environment are not whim's to remove.
  */
 export async function signOutOfGitHub(): Promise<CopilotAuthState> {
   const current = await getCopilotAuthState();

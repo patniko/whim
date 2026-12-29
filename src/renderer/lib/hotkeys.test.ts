@@ -64,6 +64,21 @@ describe('renderer hotkeys', () => {
     )).toBe('Alt+K');
   });
 
+  it('names keys as Electron does, and still honours shortcuts saved under the browser name', () => {
+    const up = keyEvent({ key: 'ArrowUp', altKey: true });
+    expect(keyboardEventToAccelerator(up, 'MacIntel')).toBe('Alt+Up');
+    expect(keyboardEventToAccelerator(keyEvent({ key: '+', ctrlKey: true, shiftKey: true }), 'Win32'))
+      .toBe('Control+Shift+Plus');
+    expect(eventMatchesAccelerator(up, 'Alt+ArrowUp', 'MacIntel')).toBe(true);
+    expect(eventMatchesAccelerator(up, 'Alt+Up', 'MacIntel')).toBe(true);
+    expect(formatAccelerator('Alt+ArrowUp', 'MacIntel')).toBe('⌥↑');
+  });
+
+  it('records the letter behind a macOS dead key', () => {
+    expect(keyboardEventToAccelerator(keyEvent({ key: 'Dead', code: 'KeyE', altKey: true, metaKey: true }), 'MacIntel'))
+      .toBe('Command+Alt+E');
+  });
+
   it('matches CommandOrControl using platform-specific Electron semantics', () => {
     const shortcut = 'CommandOrControl+Shift+Space';
 

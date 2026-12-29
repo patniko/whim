@@ -17,10 +17,9 @@ import type {
   CustomMcpServer,
   SandboxPolicy,
   HotkeyConfig,
-  WebRemoteInterface,
-  WebRemoteBindSelection,
+  WebRemoteConfig,
   WebRemoteState,
-  WebRemoteTlsMode,
+  SettingsTarget,
 } from './ipc-contract';
 import type { ChatEvent } from './chat-types';
 import type { ScheduleOptions } from './skill-schedule';
@@ -89,17 +88,9 @@ export interface WhimAPI {
   setSetting(key: string, value: string): Promise<IpcCommandResult<'settings:set'>>;
   getWebRemoteState(): Promise<WebRemoteState>;
   setWebRemoteEnabled(enabled: boolean): Promise<WebRemoteState>;
-  setWebRemoteConfig(config: {
-    port?: number;
-    selections?: WebRemoteBindSelection[];
-    tlsMode?: WebRemoteTlsMode;
-    tlsCertPath?: string;
-    tlsKeyPath?: string;
-    allowedHosts?: string[];
-  }): Promise<WebRemoteState | { error: string }>;
+  setWebRemoteConfig(config: WebRemoteConfig): Promise<IpcCommandResult<'web-remote:set-config'>>;
   regenerateWebRemoteToken(): Promise<WebRemoteState>;
   revokeWebRemoteDevice(deviceId: string): Promise<WebRemoteState>;
-  listWebRemoteInterfaces(): Promise<WebRemoteInterface[]>;
 
   // ── Hotkeys ──────────────────────────────────────────────
   getHotkeys(): Promise<IpcCommandResult<'hotkeys:get'>>;
@@ -260,12 +251,8 @@ export interface WhimAPI {
   openAgentChatInPanel(data: { agentId: string; agentPrompt: string; agentStatus: string; agentSource?: 'sdk' | 'cli'; spaceId?: string }): void;
   onOpenAgentChatInPanel(callback: (data: { agentId: string; agentPrompt: string; agentStatus: string; agentSource?: 'sdk' | 'cli'; spaceId?: string }) => void): () => void;
 
-  /** Cross-window: ask the main window to focus its Agents tab and open the
-   *  sandbox section of the persona editor for the given personaHandle.
-   *  Used by canvas worker-tile sandbox blocks so the user can edit the
-   *  sandbox config without context-switching out of the demo flow. */
+  /** Open Settings at the agent with this handle, to change its sandbox rules. */
   openPersonaSandboxEditor(personaHandle: string): void;
-  onOpenPersonaSandboxEditor(callback: (data: { personaHandle: string }) => void): () => void;
 
   // ── Canvas child pages ──────────────────────────────────
   createPage(spaceId: string, pageName: string): Promise<{ success: boolean; page: string; error?: string }>;
@@ -278,10 +265,10 @@ export interface WhimAPI {
   resolveLink(spaceId: string, url: string): Promise<IpcCommandResult<'canvas:resolve-link'>>;
 
   // ── Settings popout window ──────────────────────────────
-  openSettingsWindow(): void;
-  /** Fired on the settings window when it's re-shown, so it can reload
-   *  every setting instead of displaying state cached at app start. */
-  onSettingsRefresh(callback: () => void): () => void;
+  openSettingsWindow(target?: SettingsTarget): void;
+  /** Fired on the settings window when it's re-shown, so it can reload every
+   *  setting instead of displaying old values, and go where it was asked to. */
+  onSettingsRefresh(callback: (target: SettingsTarget) => void): () => void;
   /** Fired on every window when the hotkey config changes. */
   onHotkeysChanged(callback: () => void): () => void;
 
@@ -414,7 +401,6 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
     setWebRemoteConfig: (config) => ipcRenderer.invoke('web-remote:set-config', config),
     regenerateWebRemoteToken: () => ipcRenderer.invoke('web-remote:regenerate-token'),
     revokeWebRemoteDevice: (deviceId) => ipcRenderer.invoke('web-remote:revoke-device', deviceId),
-    listWebRemoteInterfaces: () => ipcRenderer.invoke('web-remote:list-interfaces'),
 
     // ── Hotkeys ──────────────────────────────────────────────
     getHotkeys: () => ipcRenderer.invoke('hotkeys:get'),
@@ -614,9 +600,7 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
     canvasHideReady: () => ipcRenderer.send('canvas-window:hide-ready'),
     openAgentChatInPanel: (data) => ipcRenderer.send('main-window:open-agent-chat', data),
     onOpenAgentChatInPanel: (callback) => subscribe('main-window:open-agent-chat', callback),
-    openPersonaSandboxEditor: (personaHandle) =>
-      ipcRenderer.send('main-window:open-persona-sandbox-editor', { personaHandle }),
-    onOpenPersonaSandboxEditor: (callback) => subscribe('main-window:open-persona-sandbox-editor', callback),
+    openPersonaSandboxEditor: (personaHandle) => ipcRenderer.send('settings-window:open', { agent: personaHandle }),
 
     // ── Canvas child pages ──────────────────────────────────
     createPage: (spaceId, pageName) => ipcRenderer.invoke('canvas:create-page', spaceId, pageName),
@@ -629,7 +613,7 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
     resolveLink: (spaceId, url) => ipcRenderer.invoke('canvas:resolve-link', spaceId, url),
 
     // ── Settings popout window ──────────────────────────────
-    openSettingsWindow: () => ipcRenderer.send('settings-window:open'),
+    openSettingsWindow: (target) => ipcRenderer.send('settings-window:open', target),
     onSettingsRefresh: (callback) => subscribe('settings-window:refresh', callback),
     onHotkeysChanged: (callback) => subscribe('hotkeys:changed', callback),
 

@@ -1,145 +1,150 @@
-import type { IpcMainInvokeEvent } from 'electron';
+import { Notification } from 'electron';
 import { registerIpcHandler } from './registry';
 import * as fs from 'fs';
 import * as path from 'path';
 import { setAIModel, listAvailableModels, listModelsDetailed, previewSandboxConfig } from '../ai';
 import { getCopilotAuthState, signInToGitHub, cancelGitHubSignIn, signOutOfGitHub } from '../copilot-auth';
-// `normalizeWebRemoteBindAddresses` and `listWebRemoteInterfaces` no longer
-// live in config: bind selections are durable intent resolved at bind time,
-// so both moved to ../web/interfaces (imported below).
-import { assertConfigSaved, getConfigValue, setConfigValue, getResolvedHotkeys, DEFAULT_PERSONAS, DEFAULT_HOTKEYS, rotateWebRemoteToken, normalizeWebRemotePort, type AgentPersona, type HotkeyConfig } from '../config';
+import { getConfigValue, setConfigValue, storeConfig, setFocusedSpaceId, getResolvedHotkeys, DEFAULT_PERSONAS, rotateWebRemoteToken, type AgentPersona } from '../config';
 import { listDiscoveredMcpServers } from '../mcp';
-import { validateMcpServers, validateCliTools, validateSandboxPolicy } from '../validators';
-import { onAutoHideSidePaneChanged, broadcastHotkeysChanged } from '../window-manager';
+import { applyNativeTheme } from '../native-theme';
+import { validateMcpServers, validateCliTools, validateSandboxPolicy, validateWebRemoteConfig } from '../validators';
+import { onAutoHideSidePaneChanged, broadcastHotkeysChanged, openSettingsWindow } from '../window-manager';
 import { setAutoDownload } from '../update-service';
 import { getWebRemoteState, restartWebRemoteServer, sessionStore, syncWebRemoteServer } from '../web/server';
-import { listWebRemoteInterfaces, normalizeBindSelections } from '../web/interfaces';
 import { readSetting } from '../services/settings';
 import { isFontChoice } from '../../shared/fonts';
+import { DEFAULT_HOTKEYS } from '../../shared/hotkeys';
+import type { HotkeyConfig, SandboxPolicy } from '../../shared/ipc-contract';
 import { sendToAllWindows } from './typed-handler';
 import { listInstalledFonts } from '../services/fonts';
 
 const HANDLE_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
-/** An explicit edit must not report success when it never reached disk. */
-function persisted<A extends unknown[], R>(handler: (event: IpcMainInvokeEvent, ...args: A) => R | Promise<R>) {
-  return async (event: IpcMainInvokeEvent, ...args: A): Promise<R> => {
-    const result = await handler(event, ...args);
-    assertConfigSaved();
-    return result;
-  };
+const MODIFIERS = new Set(['CommandOrControl', 'Command', 'Control', 'Alt', 'Super', 'Meta', 'Shift']);
+const STRONG_MODIFIERS = process.platform === 'darwin' ? '⌘, ⌃ or ⌥' : 'Ctrl, Alt or the Windows key';
+
+/** Why a recorded shortcut can't be used, or null when it can. */
+function refuseHotkey(key: keyof HotkeyConfig, accelerator: string): string | null {
+  const modifiers = accelerator.split('+');
+  const pressed = modifiers.pop() ?? '';
+  if (!/^[\x21-\x7e]+$/.test(pressed) || !modifiers.every(part => MODIFIERS.has(part))) {
+    return "That key can't be used in a shortcut. Try another one.";
+  }
+  if (MODIFIERS.has(pressed)) return 'Press another key together with it.';
+  if (modifiers.some(part => part !== 'Shift')) return null;
+  if (key === 'toggleWindow') return `Add ${STRONG_MODIFIERS}, because this shortcut works in every app.`;
+  if (accelerator === 'Tab') return `Add ${STRONG_MODIFIERS}, because Tab moves between controls.`;
+  const types = pressed.length === 1 || pressed === 'Plus' || (pressed === 'Space' && key !== 'stopRecording');
+  return types ? `Add ${STRONG_MODIFIERS}, so the shortcut doesn't get in the way of typing.` : null;
 }
 
+/** main.ts registers the global shortcut with the OS. It loads this file, so it can only be asked for later. */
+const mainProcess = () => import('../main');
+
+/**
+ * Store the user's shortcuts. With `whenTaken`, the global one is switched
+ * first, because only the OS can say whether another app holds it.
+ */
+async function changeHotkeys(hotkeys: Partial<HotkeyConfig>, whenTaken?: string): Promise<{ ok: true } | { error: string }> {
+  const { registerToggleShortcut } = await mainProcess();
+  const previous = getResolvedHotkeys().toggleWindow;
+  if (whenTaken && !registerToggleShortcut(hotkeys.toggleWindow ?? DEFAULT_HOTKEYS.toggleWindow)) {
+    return { error: whenTaken };
+  }
+  try {
+    storeConfig({ hotkeys });
+  } catch (error) {
+    if (whenTaken) registerToggleShortcut(previous);
+    throw error;
+  }
+  broadcastHotkeysChanged();
+  return { ok: true };
+}
+
+/** Held so that a click on it is still delivered. */
+let shortcutNotice: Notification | null = null;
+
+/** The shortcut is how whim is opened, so starting without it must not go unnoticed. */
+export function announceToggleShortcutTaken(): void {
+  // The quick start says so itself, next to the shortcut.
+  if (!getConfigValue('quickStartCompleted') || !Notification.isSupported()) return;
+  shortcutNotice = new Notification({
+    title: 'The whim shortcut is not working',
+    body: 'Another app is using it. Click to choose a different one.',
+  });
+  shortcutNotice.on('click', () => openSettingsWindow({ tab: 'hotkeys' }));
+  shortcutNotice.show();
+}
+
+/**
+ * A value whim refuses comes back as `{ error }`, to be shown beside the field.
+ * Only an edit that could not be written to disk throws.
+ */
 export function registerSettingsHandlers(): void {
   registerIpcHandler('settings:get', (_event, key: string) => readSetting(key));
   registerIpcHandler('fonts:list', () => listInstalledFonts());
 
-  registerIpcHandler('settings:set', persisted(async (_event, key: string, value: string) => {
-    if (key === 'theme') {
-      setConfigValue('theme', value as 'light' | 'dark' | 'system');
-    } else if (key === 'font') {
-      if (!isFontChoice(value)) throw new Error('Unknown font selection');
-      if (value.startsWith('local:') && !(await listInstalledFonts()).includes(value.slice(6))) {
-        throw new Error('The selected font is no longer installed');
-      }
-      setConfigValue('font', value);
-      sendToAllWindows('settings:font-changed', { font: value });
-      return value;
-    } else if (key === 'model') {
-      setConfigValue('model', value);
-      await setAIModel(value);
-    } else if (key === 'auto_hide_side_pane') {
-      const enabled = value === 'true';
-      setConfigValue('autoHideSidePane', enabled);
-      onAutoHideSidePaneChanged();
-    } else if (key === 'auto_download_updates') {
-      const enabled = value === 'true';
-      setConfigValue('autoDownloadUpdates', enabled);
-      setAutoDownload(enabled);
-    } else if (key === 'remoteAutoEnable') {
-      setConfigValue('remoteAutoEnable', value === 'true');
-    } else if (key === 'comment_trigger') {
-      const next = value === 'hover-or-caret' ? 'hover-or-caret' : 'caret';
-      setConfigValue('commentTrigger', next);
-      return next;
-    } else if (key === 'quick_start_completed') {
-      setConfigValue('quickStartCompleted', value === 'true' || value === '1');
-    } else if (key === 'onboarding_tips_seen') {
-      setConfigValue('onboardingTipsSeen', value === 'true' || value === '1');
+  registerIpcHandler('settings:set', async (_event, key: string, value: string) => {
+    switch (key) {
+      case 'theme':
+        storeConfig({ theme: value === 'light' || value === 'dark' ? value : 'system' });
+        applyNativeTheme();
+        break;
+      case 'font':
+        if (!isFontChoice(value) || (value.startsWith('local:') && !(await listInstalledFonts()).includes(value.slice(6)))) {
+          return { error: 'That font is not installed any more. Choose another one.' };
+        }
+        storeConfig({ font: value });
+        sendToAllWindows('settings:font-changed', { font: value });
+        break;
+      case 'model':
+        storeConfig({ model: value || null });
+        await setAIModel(value);
+        break;
+      case 'auto_hide_side_pane':
+        storeConfig({ autoHideSidePane: value === 'true' });
+        onAutoHideSidePaneChanged();
+        break;
+      case 'auto_download_updates':
+        storeConfig({ autoDownloadUpdates: value === 'true' });
+        setAutoDownload(value === 'true');
+        break;
+      case 'remoteAutoEnable':
+        storeConfig({ remoteAutoEnable: value === 'true' });
+        break;
+      case 'comment_trigger':
+        storeConfig({ commentTrigger: value === 'hover-or-caret' ? value : 'caret' });
+        break;
+      case 'focused_intent':
+        setFocusedSpaceId(value || null);
+        break;
+      case 'quick_start_completed':
+        storeConfig({ quickStartCompleted: value === '1' });
+        break;
+      case 'onboarding_tips_seen':
+        storeConfig({ onboardingTipsSeen: value === '1' });
+        break;
+      default:
+        throw new Error(`Unknown setting: ${key}`);
     }
-  }));
+    return { ok: true as const };
+  });
 
   registerIpcHandler('web-remote:get-state', async () => {
     return getWebRemoteState();
   });
 
   registerIpcHandler('web-remote:set-enabled', async (_event, enabled: boolean) => {
-    setConfigValue('webRemoteEnabled', enabled === true);
+    storeConfig({ webRemoteEnabled: enabled === true });
     return syncWebRemoteServer();
   });
 
-  registerIpcHandler('web-remote:set-config', persisted(async (_event, next: unknown) => {
-    if (!next || typeof next !== 'object' || Array.isArray(next)) {
-      return { error: 'invalid payload' };
-    }
-
-    const raw = next as {
-      port?: unknown;
-      selections?: unknown;
-      tlsMode?: unknown;
-      tlsCertPath?: unknown;
-      tlsKeyPath?: unknown;
-      allowedHosts?: unknown;
-    };
-    if (raw.port !== undefined) {
-      const port = normalizeWebRemotePort(raw.port);
-      if (port !== Number(raw.port)) {
-        return { error: 'Port must be between 1024 and 65535.' };
-      }
-      setConfigValue('webRemotePort', port);
-    }
-
-    if (raw.selections !== undefined) {
-      if (!Array.isArray(raw.selections) || raw.selections.length === 0) {
-        return { error: 'Select at least one network interface.' };
-      }
-      // Shape validation only — a selected interface that happens to be down
-      // right now is still a valid choice and must be preserved.
-      setConfigValue('webRemoteBindSelections', normalizeBindSelections(raw.selections));
-    }
-
-    if (raw.tlsMode !== undefined) {
-      if (raw.tlsMode !== 'auto' && raw.tlsMode !== 'off' && raw.tlsMode !== 'custom') {
-        return { error: 'Invalid TLS mode.' };
-      }
-      if (raw.tlsMode === 'custom' && !(raw.tlsCertPath && raw.tlsKeyPath)) {
-        return { error: 'A certificate and key path are required for a custom certificate.' };
-      }
-      setConfigValue('webRemoteTlsMode', raw.tlsMode);
-    }
-
-    if (raw.tlsCertPath !== undefined) {
-      setConfigValue('webRemoteTlsCertPath', String(raw.tlsCertPath ?? ''));
-    }
-    if (raw.tlsKeyPath !== undefined) {
-      setConfigValue('webRemoteTlsKeyPath', String(raw.tlsKeyPath ?? ''));
-    }
-
-    if (raw.allowedHosts !== undefined) {
-      if (!Array.isArray(raw.allowedHosts)) {
-        return { error: 'Allowed hosts must be a list.' };
-      }
-      const hosts = raw.allowedHosts
-        .map(host => String(host).trim().toLowerCase())
-        .filter(host => host.length > 0 && !/[/\s]/.test(host));
-      if (hosts.length !== raw.allowedHosts.filter(host => String(host).trim()).length) {
-        return { error: 'Allowed hosts must be bare hostnames, without a scheme or path.' };
-      }
-      setConfigValue('webRemoteAllowedHosts', [...new Set(hosts)]);
-    }
-
+  registerIpcHandler('web-remote:set-config', async (_event, form: unknown) => {
+    const config = validateWebRemoteConfig(form);
+    if ('error' in config) return config;
+    storeConfig(config);
     return restartWebRemoteServer();
-  }));
+  });
 
   registerIpcHandler('web-remote:regenerate-token', async () => {
     rotateWebRemoteToken();
@@ -152,10 +157,6 @@ export function registerSettingsHandlers(): void {
   registerIpcHandler('web-remote:revoke-device', async (_event, deviceId: unknown) => {
     if (typeof deviceId === 'string') sessionStore.revoke(deviceId);
     return getWebRemoteState();
-  });
-
-  registerIpcHandler('web-remote:list-interfaces', () => {
-    return listWebRemoteInterfaces();
   });
 
   // ── GitHub account ───────────────────────────────────────
@@ -278,7 +279,7 @@ export function registerSettingsHandlers(): void {
     return personas;
   });
 
-  registerIpcHandler('personas:save', persisted((_event, personas: unknown) => {
+  registerIpcHandler('personas:save', (_event, personas: unknown) => {
     if (!Array.isArray(personas)) return { error: 'invalid payload' };
 
     const seen = new Set<string>();
@@ -315,16 +316,18 @@ export function registerSettingsHandlers(): void {
       if (seen.has(handle)) continue;
       seen.add(handle);
 
+      let sandboxPolicyOverride: SandboxPolicy | undefined;
+      if (raw.sandboxed === true && raw.sandboxPolicyOverride) {
+        const policy = validateSandboxPolicy(raw.sandboxPolicyOverride);
+        if ('error' in policy) return { error: `@${handle}: ${policy.error}` };
+        sandboxPolicyOverride = policy;
+      }
+
       validated.push({
         id, handle, instructions, model, runLocation,
         ...(raw.sandboxed === true ? { sandboxed: true } : {}),
         ...(emoji ? { emoji } : {}),
-        ...(raw.sandboxed === true && raw.sandboxPolicyOverride !== undefined
-          ? (() => {
-              const override = validateSandboxPolicy(raw.sandboxPolicyOverride);
-              return override ? { sandboxPolicyOverride: override } : {};
-            })()
-          : {}),
+        ...(sandboxPolicyOverride ? { sandboxPolicyOverride } : {}),
         ...(raw.yolo === true ? { yolo: true } : {}),
         ...(raw.ephemeral === true ? { ephemeral: true } : {}),
         ...(canvas !== undefined ? { canvas } : {}),
@@ -343,9 +346,9 @@ export function registerSettingsHandlers(): void {
       }
     }
 
-    setConfigValue('personas', validated);
+    storeConfig({ personas: validated });
     return { ok: true };
-  }));
+  });
 
   // ── MCP Servers ──────────────────────────────────────────
   registerIpcHandler('mcp:list-discovered', () => {
@@ -356,59 +359,53 @@ export function registerSettingsHandlers(): void {
     return getConfigValue('mcpServers') || [];
   });
 
-  registerIpcHandler('mcp:save-custom', persisted((_event, servers: unknown) => {
+  registerIpcHandler('mcp:save-custom', (_event, servers: unknown) => {
     const result = validateMcpServers(servers);
     if ('error' in result) return result;
-    setConfigValue('mcpServers', result);
+    storeConfig({ mcpServers: result });
     return { ok: true };
-  }));
+  });
 
   // ── CLI Tool Definitions ─────────────────────────────────
   registerIpcHandler('cli-tools:list', () => {
     return getConfigValue('cliTools') || [];
   });
 
-  registerIpcHandler('cli-tools:save', persisted((_event, tools: unknown) => {
+  registerIpcHandler('cli-tools:save', (_event, tools: unknown) => {
     const result = validateCliTools(tools);
     if ('error' in result) return result;
-    setConfigValue('cliTools', result);
+    storeConfig({ cliTools: result });
     return { ok: true };
-  }));
+  });
 
   // ── Sandbox default policy ───────────────────────────────
   registerIpcHandler('sandbox:get-default', () => {
     return getConfigValue('sandboxDefaultPolicy');
   });
 
-  registerIpcHandler('sandbox:save-default', persisted((_event, policy: unknown) => {
+  registerIpcHandler('sandbox:save-default', (_event, policy: unknown) => {
     const validated = validateSandboxPolicy(policy);
-    if (!validated) return { error: 'invalid payload' };
-    setConfigValue('sandboxDefaultPolicy', validated);
+    if ('error' in validated) return validated;
+    storeConfig({ sandboxDefaultPolicy: validated });
     return { ok: true, policy: validated };
-  }));
+  });
 
-  // Materializes the runtime-format config.json the same way buildSandboxConfigs
-  // does at agent launch, writes it to a stable preview file under userData,
-  // and opens it in the OS default editor via shell.openPath. Lets the user
-  // see exactly what their policy translates into without spawning an agent.
+  // Writes the rules in the form the runtime receives them to a preview file
+  // and opens it, so the user can see what a policy means without an agent.
   registerIpcHandler('sandbox:open-config-preview', async (_event, policy: unknown) => {
     const validated = validateSandboxPolicy(policy);
-    if (!validated) return { error: 'invalid payload' };
+    if ('error' in validated) return validated;
+    const { app, shell } = await import('electron');
+    const previewPath = path.join(app.getPath('userData'), 'sandbox-config', 'preview', 'config.json');
     try {
-      const { app, shell } = await import('electron');
-      const previewDir = path.join(app.getPath('userData'), 'sandbox-config', 'preview');
-      fs.mkdirSync(previewDir, { recursive: true });
-      const previewPath = path.join(previewDir, 'config.json');
-      const content = previewSandboxConfig(validated);
-      fs.writeFileSync(previewPath, JSON.stringify(content, null, 2));
-      const openErr = await shell.openPath(previewPath);
-      if (openErr) {
-        return { error: `Failed to open preview: ${openErr}` };
-      }
-      return { ok: true as const, path: previewPath };
-    } catch (err: any) {
-      return { error: err?.message || 'Failed to materialize sandbox config preview' };
+      fs.mkdirSync(path.dirname(previewPath), { recursive: true });
+      fs.writeFileSync(previewPath, JSON.stringify(previewSandboxConfig(validated), null, 2));
+    } catch (err) {
+      console.error('[settings] Could not write the sandbox preview:', err);
+      return { error: `whim could not write the preview to ${path.dirname(previewPath)}.` };
     }
+    const problem = await shell.openPath(previewPath);
+    return problem ? { error: `No app could open the preview: ${problem}` } : { ok: true as const, path: previewPath };
   });
 
   // ── Hotkeys ─────────────────────────────────────────────
@@ -419,91 +416,34 @@ export function registerSettingsHandlers(): void {
   // Whether the OS actually accepted the global toggle shortcut. The quick-start
   // tour asks the user to press it, so it needs to warn up front (and offer a
   // rebind) when another app is already holding the combo.
-  registerIpcHandler('hotkeys:toggle-status', () => {
-    const accelerator = getResolvedHotkeys().toggleWindow;
-    const { isToggleShortcutRegistered } = require('../main');
-    return { accelerator, registered: isToggleShortcutRegistered() as boolean };
+  registerIpcHandler('hotkeys:toggle-status', async () => ({
+    accelerator: getResolvedHotkeys().toggleWindow,
+    registered: (await mainProcess()).isToggleShortcutRegistered(),
+  }));
+
+  registerIpcHandler('hotkeys:set', async (_event, name: string, accelerator: string) => {
+    if (!(name in DEFAULT_HOTKEYS)) throw new Error(`Unknown hotkey: ${name}`);
+    const key = name as keyof HotkeyConfig;
+    const refused = refuseHotkey(key, accelerator);
+    if (refused) return { error: refused };
+
+    const { [key]: _previous, ...others } = getConfigValue('hotkeys');
+    return changeHotkeys(
+      accelerator === DEFAULT_HOTKEYS[key] ? others : { ...others, [key]: accelerator },
+      key === 'toggleWindow' ? 'Another app is using that shortcut. Choose a different one.' : undefined,
+    );
   });
 
-  registerIpcHandler('hotkeys:set', persisted((_event, key: string, accelerator: string) => {
-    if (!(key in DEFAULT_HOTKEYS)) {
-      return { error: `Unknown hotkey: ${key}` };
+  registerIpcHandler('hotkeys:reset', async (_event, name?: string) => {
+    const saved = getConfigValue('hotkeys');
+    const { toggleWindow, ...others } = saved;
+    if (name && name !== 'toggleWindow') {
+      const { [name as keyof HotkeyConfig]: _reset, ...kept } = saved;
+      return changeHotkeys(kept);
     }
-    if (typeof accelerator !== 'string' || !accelerator.trim()) {
-      return { error: 'Accelerator cannot be empty' };
-    }
-    if (!/^[\x20-\x7e]+$/.test(accelerator)) {
-      return { error: 'Shortcut contains a key Electron cannot register. Try pressing the shortcut again.' };
-    }
-
-    // Global shortcuts must include a real modifier (not just Shift alone)
-    if (key === 'toggleWindow') {
-      const parts = accelerator.split('+').map(p => p.trim());
-      if (parts.length < 2 || parts.some(part => !part)) {
-        return { error: 'Shortcut must include a key in addition to its modifiers.' };
-      }
-      const modifierNames = ['CommandOrControl', 'Control', 'Command', 'Alt', 'Meta', 'Super', 'Shift'];
-      if (modifierNames.includes(parts[parts.length - 1])) {
-        return { error: 'Shortcut must include a non-modifier key.' };
-      }
-      const hasRealModifier = parts.slice(0, -1).some(p =>
-        ['CommandOrControl', 'Control', 'Command', 'Alt', 'Meta', 'Super'].includes(p)
-      );
-      if (!hasRealModifier) {
-        return { error: 'Global shortcuts must include a modifier (Ctrl, Cmd, or Alt).' };
-      }
-    }
-
-    const hotkeyKey = key as keyof HotkeyConfig;
-    const previousOverrides = { ...(getConfigValue('hotkeys') || {}) };
-    const overrides = { ...previousOverrides };
-
-    // If it matches the default, remove the override instead of storing it
-    if (accelerator === DEFAULT_HOTKEYS[hotkeyKey]) {
-      delete overrides[hotkeyKey];
-    } else {
-      overrides[hotkeyKey] = accelerator;
-    }
-    setConfigValue('hotkeys', overrides);
-
-    // Re-register global shortcut if toggleWindow changed
-    if (hotkeyKey === 'toggleWindow') {
-      const { registerToggleShortcut } = require('../main');
-      const success = registerToggleShortcut(accelerator);
-      if (!success) {
-        // Revert to previous config state (not just delete override)
-        setConfigValue('hotkeys', previousOverrides);
-        return { error: `Failed to register shortcut "${accelerator}" — it may be held by another application.` };
-      }
-    }
-
-    broadcastHotkeysChanged();
-    return { ok: true as const };
-  }));
-
-  registerIpcHandler('hotkeys:reset', persisted((_event, key?: string) => {
-    if (key && !(key in DEFAULT_HOTKEYS)) {
-      return { error: `Unknown hotkey: ${key}` };
-    }
-
-    const overrides = { ...(getConfigValue('hotkeys') || {}) };
-    if (key) {
-      delete overrides[key as keyof HotkeyConfig];
-    } else {
-      // Reset all
-      for (const k of Object.keys(overrides)) {
-        delete overrides[k as keyof HotkeyConfig];
-      }
-    }
-    setConfigValue('hotkeys', overrides);
-
-    // Re-register global shortcut if toggleWindow was reset
-    if (!key || key === 'toggleWindow') {
-      const { registerToggleShortcut } = require('../main');
-      registerToggleShortcut(DEFAULT_HOTKEYS.toggleWindow);
-    }
-
-    broadcastHotkeysChanged();
-    return { ok: true as const, hotkeys: getResolvedHotkeys() };
-  }));
+    // Only the global shortcut can be refused, so the rest goes first.
+    if (!name) await changeHotkeys(toggleWindow ? { toggleWindow } : {});
+    if (!toggleWindow) return { ok: true as const };
+    return changeHotkeys(name ? others : {}, 'Another app is using the default shortcut, so yours was kept.');
+  });
 }
