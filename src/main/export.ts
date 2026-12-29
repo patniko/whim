@@ -140,6 +140,8 @@ const PRINT_CSS = `
   a { color: #2563eb; text-decoration: none; }
   ul, ol { padding-left: 1.5em; margin: 0.6em 0; }
   li { margin: 0.2em 0; }
+  li:has(> input, > p:first-child > input) { list-style: none; }
+  li input { margin: 0 0.4em 0 -1.4em; vertical-align: -1px; }
   blockquote {
     margin: 0.8em 0; padding: 0.2em 1em;
     border-left: 3px solid #d1d5db; color: #4b5563;
@@ -159,6 +161,8 @@ const PRINT_CSS = `
   th, td { border: 1px solid #d1d5db; padding: 6px 10px; text-align: left; }
   th { background: #f3f4f6; }
   hr { border: none; border-top: 1px solid #e5e7eb; margin: 1.5em 0; }
+  h1, h2, h3, h4, h5, h6 { break-after: avoid; }
+  pre, blockquote, img, tr { break-inside: avoid; }
 `;
 
 /** A name with a plain `%` in it is not encoded, and can't be decoded either. */
@@ -226,6 +230,9 @@ async function renderCanvasHtml(canvas: LoadedCanvas, format: 'pdf' | 'docx'): P
     for (const box of article.querySelectorAll('input[type="checkbox"]')) {
       box.replaceWith(document.createTextNode(box.hasAttribute('checked') ? '☑' : '☐'));
     }
+  } else {
+    // Greyed out, one can hardly be told from the other on paper.
+    for (const box of article.querySelectorAll('input')) box.removeAttribute('disabled');
   }
 
   // The policy comes first, since it only covers what follows it.
@@ -273,6 +280,7 @@ async function convertToWord(html: string, title: string): Promise<Buffer> {
   return await HTMLtoDOCX(html, null, {
     // This one goes through XML twice.
     title: escapeHtml(wordText(title)),
+    font: 'Calibri',
     footer: false,
     table: { row: { cantSplit: true } },
   }) as Buffer; // Only browsers get a Blob.
