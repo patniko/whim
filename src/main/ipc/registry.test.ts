@@ -56,18 +56,12 @@ describe('ipc handler registry', () => {
 
   it('registers every channel the web remote is allowed to reach', () => {
     const registered = registeredChannels();
-    const gatewaySource = fs.readFileSync(path.join(MAIN_DIR, 'web', 'gateway.ts'), 'utf8');
-    const gatewayBody = gatewaySource.slice(gatewaySource.indexOf('const HANDLERS'));
-    const implementedByGateway = new Set(
-      [...gatewayBody.matchAll(/^\s{2}'([^']+)':/gm)].map((match) => match[1]),
-    );
-
     const unreachable = Object.entries(WEB_ACCESS)
       .filter(([, access]) => access === 'allow')
       .map(([channel]) => channel)
       // `registerHandler` (typed-handler.ts) registers through the registry too,
       // but with a generic channel argument, so match those separately.
-      .filter((channel) => !registered.has(channel) && !implementedByGateway.has(channel))
+      .filter((channel) => !registered.has(channel))
       .filter((channel) => !SOURCES.some(({ text }) => text.includes(`registerHandler('${channel}'`)));
 
     expect(unreachable).toEqual([]);

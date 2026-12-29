@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { IpcCommandChannel } from './ipc-contract';
-import { WEB_ACCESS, webAccessFor, webAllowedChannels } from './web-access';
+import { WEB_ACCESS, webAccessFor } from './web-access';
 
 /**
  * `WEB_ACCESS` is typed `Record<IpcCommandChannel, WebAccess>`, so exhaustive-
@@ -21,7 +21,6 @@ describe('WEB_ACCESS', () => {
 
   it('withholds everything that reconfigures the machine or widens privileges', () => {
     const mustBeDenied: IpcCommandChannel[] = [
-      'settings:set',
       'web-remote:set-enabled',
       'web-remote:set-config',
       'web-remote:regenerate-token',
@@ -74,11 +73,5 @@ describe('WEB_ACCESS', () => {
   it('resolves a known channel and rejects an unknown one', () => {
     expect(webAccessFor('space:list')).toBe('allow');
     expect(webAccessFor('not:a:channel')).toBeNull();
-  });
-
-  it('lists only allowed channels', () => {
-    expect(webAllowedChannels().every((channel) => WEB_ACCESS[channel] === 'allow')).toBe(true);
-    expect(webAllowedChannels()).toContain('space:list');
-    expect(webAllowedChannels()).not.toContain('settings:set');
   });
 });

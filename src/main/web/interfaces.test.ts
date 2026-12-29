@@ -1,12 +1,26 @@
-import { describe, expect, it } from 'vitest';
-import type { WebRemoteInterface } from '../../shared/ipc-contract';
+import { describe, expect, it, vi } from 'vitest';
+import type { WebRemoteBindSelection, WebRemoteInterface } from '../../shared/ipc-contract';
+
+vi.mock('os', async (original) => ({
+  ...await original<typeof import('os')>(),
+  networkInterfaces: () => ({
+    en0: [
+      { address: 'fe80::1c:2', family: 'IPv6', internal: false },
+      { address: '2001:db8::5', family: 'IPv6', internal: false },
+      { address: '192.168.1.20', family: 'IPv4', internal: false },
+    ],
+  }),
+}));
+
 import {
   classifyInterfaceScope,
   defaultBindSelections,
   interfaceFingerprint,
+  listWebRemoteInterfaces,
   migrateBindAddresses,
   normalizeBindSelections,
-  resolveBindAddresses,
+  pickPhoneAddress,
+  reachableAddresses,
   resolveBindSelections,
 } from './interfaces';
 
@@ -112,6 +126,13 @@ describe('migrateBindAddresses', () => {
   });
 });
 
+describe('listWebRemoteInterfaces', () => {
+  // They need a zone id, so nothing can listen on them by address.
+  it('leaves out link-local IPv6 addresses', () => {
+    expect(listWebRemoteInterfaces().map((entry) => entry.address)).toEqual(['192.168.1.20', '2001:db8::5']);
+  });
+});
+
 describe('resolveBindSelections', () => {
   const interfaces = [
     iface({ name: 'lo0', address: '127.0.0.1', internal: true }),
@@ -137,25 +158,51 @@ describe('resolveBindSelections', () => {
     expect(resolved.label).toContain('not currently available');
   });
 
-  it('follows an interface across renumbering', () => {
-    const selection = [{ kind: 'interface' as const, interfaceName: 'en0', family: 'IPv4' as const }];
-    expect(resolveBindAddresses(selection, interfaces)).toEqual(['192.168.1.20', '192.168.1.21']);
+  const addressesOf = (selection: WebRemoteBindSelection, available = interfaces) =>
+    resolveBindSelections([selection], available)[0].addresses;
 
-    const renumbered = [iface({ name: 'en0', address: '10.0.0.7' })];
-    expect(resolveBindAddresses(selection, renumbered)).toEqual(['10.0.0.7']);
+  it('follows an interface across renumbering', () => {
+    const selection: WebRemoteBindSelection = { kind: 'interface', interfaceName: 'en0', family: 'IPv4' };
+    expect(addressesOf(selection)).toEqual(['192.168.1.20', '192.168.1.21']);
+    expect(addressesOf(selection, [iface({ name: 'en0', address: '10.0.0.7' })])).toEqual(['10.0.0.7']);
   });
 
   it('resolves the all-interfaces selection to a wildcard address', () => {
-    expect(resolveBindAddresses([{ kind: 'all', family: 'IPv4' }], interfaces)).toEqual(['0.0.0.0']);
-    expect(resolveBindAddresses([{ kind: 'all', family: 'IPv6' }], interfaces)).toEqual(['::']);
+    expect(addressesOf({ kind: 'all', family: 'IPv4' })).toEqual(['0.0.0.0']);
+    expect(addressesOf({ kind: 'all', family: 'IPv6' })).toEqual(['::']);
   });
 
   it('treats loopback addresses as always available', () => {
-    expect(resolveBindAddresses([{ kind: 'address', address: '127.0.0.1' }], [])).toEqual(['127.0.0.1']);
+    expect(addressesOf({ kind: 'address', address: '127.0.0.1' }, [])).toEqual(['127.0.0.1']);
   });
 
   it('reports a pinned address whose interface vanished as unavailable', () => {
-    expect(resolveBindAddresses([{ kind: 'address', address: '192.168.5.5' }], interfaces)).toEqual([]);
+    expect(addressesOf({ kind: 'address', address: '192.168.5.5' })).toEqual([]);
+  });
+});
+
+describe('addresses shown to the user', () => {
+  const interfaces = [
+    iface({ name: 'utun4', address: '100.90.1.2' }),
+    iface({ name: 'bridge100', address: '192.168.64.1' }),
+    iface({ name: 'en0', address: '192.168.1.20' }),
+    iface({ name: 'en0', address: '2001:db8::5', family: 'IPv6' }),
+    iface({ name: 'lo0', address: '127.0.0.1', internal: true }),
+  ];
+
+  it('spells out "every interface", which is not an address a browser can open', () => {
+    const v4 = ['100.90.1.2', '192.168.64.1', '192.168.1.20', '127.0.0.1'];
+    expect(reachableAddresses(['0.0.0.0'], interfaces)).toEqual(v4);
+    // An IPv6 wildcard accepts IPv4 connections as well.
+    expect(reachableAddresses(['::'], interfaces)).toEqual(expect.arrayContaining([...v4, '2001:db8::5']));
+    expect(reachableAddresses(['127.0.0.1'], interfaces)).toEqual(['127.0.0.1']);
+  });
+
+  it('sends a phone to the local network before a VPN or a virtual machine network', () => {
+    const pick = (...addresses: string[]) => pickPhoneAddress(addresses, interfaces);
+    expect(pick('100.90.1.2', '192.168.64.1', '192.168.1.20', '127.0.0.1')).toBe('192.168.1.20');
+    expect(pick('100.90.1.2', '192.168.64.1')).toBe('100.90.1.2');
+    expect(pick('127.0.0.1')).toBeNull();
   });
 });
 

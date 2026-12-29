@@ -63,10 +63,6 @@ export class WebRemoteAuditLog {
   recent(limit = 50): AuditEntry[] {
     return this.entries.slice(-limit).reverse();
   }
-
-  clear(): void {
-    this.entries = [];
-  }
 }
 
 export interface RateLimitDecision {
@@ -120,9 +116,5 @@ export class WebRemoteRateLimiter {
 
     this.buckets.set(identity, { tokens: tokens - 1, updatedAt: now });
     return { allowed: true, retryAfterSeconds: 0 };
-  }
-
-  reset(): void {
-    this.buckets.clear();
   }
 }

@@ -36,12 +36,6 @@ describe('certificateNames', () => {
     expect(names).toContain('192.168.1.20');
     expect(names).toContain('whim.internal.example');
   });
-
-  it('omits wildcard bind addresses, which are not valid SANs', async () => {
-    const names = certificateNames(['0.0.0.0', '::']);
-    expect(names).not.toContain('0.0.0.0');
-    expect(names).not.toContain('::');
-  });
 });
 
 describe('resolveTls', () => {
@@ -74,6 +68,14 @@ describe('resolveTls', () => {
     // is merely down at generation time loses its certificate coverage.
     expect(second.material?.names).toContain('192.168.1.20');
     expect(second.material?.names).toContain('10.9.9.9');
+  });
+
+  // Each new certificate makes every browser ask for trust again.
+  it('keeps the certificate when only an IPv6 address changed', async () => {
+    const first = await resolveTls(autoOptions({ addresses: ['192.168.1.20', '2001:db8::5'] }));
+    const second = await resolveTls(autoOptions({ addresses: ['192.168.1.20', '2001:db8::6'] }));
+    expect(first.state.active).toBe(true);
+    expect(second.state.fingerprint).toBe(first.state.fingerprint);
   });
 
   it('surfaces a missing custom certificate as an error instead of failing silently', async () => {

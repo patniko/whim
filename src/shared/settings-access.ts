@@ -1,15 +1,10 @@
 /**
  * Which settings a paired browser may read and write.
  *
- * `settings:get` and `settings:set` were withheld from the web entirely, and
- * for a defensible reason: settings hold the workspace location, the updater
- * configuration, and the remote-access controls themselves, so a blanket
- * allow would let anyone who reached the remote widen their own privileges.
- *
- * But the renderer's whole bootstrap hangs off reading `workspace_root` — it
- * decides between the setup flow and the real interface — so denying the
- * channel outright meant the full interface never started at all. The useful
- * distinction is not the channel, it is the key.
+ * Settings hold the updater configuration, sandbox defaults and the remote
+ * access controls themselves, so opening them all would let anyone who reached
+ * the remote widen their own privileges. The useful distinction is not the
+ * channel, it is the key.
  *
  * Both lists are allowlists: an unrecognised key is refused. A setting added
  * later is invisible to the web until someone decides it should not be, which
@@ -38,28 +33,15 @@ const READABLE_SETTINGS = new Set([
 ]);
 
 /**
- * Writing settings stays denied entirely.
- *
- * Not because no key is safe — `theme` plainly is — but because the desktop
- * setter carries side effects that reach well past storing a value: it
- * changes the model live sessions use, reconfigures the updater, and moves
- * panes in the desktop window. Reaching that from a browser deserves its own
- * design rather than being tacked onto the work that made the interface load.
+ * Writable remotely. Only what the user is looking at, never anything that
+ * changes how whim or its agents behave.
  */
-
-/**
- * Never readable, and listed explicitly rather than left to the default.
- * A test asserts these stay out of the allowlists, so a careless addition
- * fails loudly.
- */
-export const SECRET_SETTINGS = [
-  'auto_download_updates',
-];
+const WRITABLE_SETTINGS = new Set(['focused_intent', 'onboarding_tips_seen']);
 
 export function canReadSetting(key: unknown): boolean {
   return typeof key === 'string' && READABLE_SETTINGS.has(key);
 }
 
-export function readableSettings(): string[] {
-  return [...READABLE_SETTINGS];
+export function canWriteSetting(key: unknown): boolean {
+  return typeof key === 'string' && WRITABLE_SETTINGS.has(key);
 }

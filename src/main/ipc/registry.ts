@@ -1,16 +1,9 @@
 /**
  * A record of every command handler the app registers.
  *
- * The web gateway used to re-implement handlers that already existed for the
- * desktop. That is a treadmill with a guaranteed ending: the two copies drift,
- * and every desktop feature has to be hand-ported before a browser can use it.
- * Commit 7af6de7 ("harden remote web and workspace parity") exists purely
- * because that drift already happened once.
- *
- * Now that the browser runs the *real* renderer, the renderer calls every
- * method the desktop does, and re-implementing ~150 handlers is not a plan.
- * So registration goes through here, the handler is recorded as it is
- * installed, and the gateway dispatches to the same function the desktop
+ * The browser runs the real renderer, so it calls every command the desktop
+ * does. Registration goes through here, the handler is recorded as it is
+ * installed, and the web gateway dispatches to the same function the desktop
  * calls. There is only one implementation of any command, and a new desktop
  * feature reaches the browser without anyone porting it.
  *
@@ -40,22 +33,14 @@ export function registerIpcHandler(channel: string, handler: AnyHandler): void {
   ipcMain.handle(channel, scoped);
 }
 
-export function hasRegisteredHandler(channel: string): boolean {
-  return handlers.has(channel);
-}
-
-export function registeredHandlerChannels(): string[] {
-  return [...handlers.keys()];
-}
-
 /**
  * Call a registered handler outside of Electron IPC.
  *
  * The `event` argument is the one piece that cannot be honest here: there is
  * no `WebContents` behind a browser request. Handlers that genuinely need it
  * are window- and dialog-bound (`dialog:select-folder`, `workspace:select`,
- * `canvas-window:*`), and all of them are classified `desktop-only`, so they
- * never reach this path. Passing a stub rather than a fake `WebContents` keeps
+ * `canvas-window:*`), and none of them is classified `allow`, so they never
+ * reach this path. Passing a stub rather than a fake `WebContents` keeps
  * that assumption loud: if one ever does get here, it throws a clear error
  * instead of silently acting on the wrong window.
  */

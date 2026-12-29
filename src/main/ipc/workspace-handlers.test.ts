@@ -407,7 +407,7 @@ describe('workspace handlers', () => {
       expect(initDatabase).toHaveBeenCalled();
       expect(setActiveProfile).toHaveBeenCalledWith('b');
       expect(notifyAllWindows).toHaveBeenCalledWith('workspace:changed', '/personal');
-      expect(mockSend).toHaveBeenCalledWith('profiles:changed', expect.anything());
+      expect(notifyAllWindows).toHaveBeenCalledWith('profiles:changed', expect.anything());
     });
 
     it('returns not_found for an unknown profile', async () => {
@@ -457,7 +457,7 @@ describe('workspace handlers', () => {
       const result = await invoke('profiles:update', 'a', { tint: '#abcdef' });
       expect(result).toEqual({ ok: true });
       expect(updateProfile).toHaveBeenCalledWith('a', { tint: '#abcdef' });
-      expect(mockSend).toHaveBeenCalledWith('profiles:changed', expect.anything());
+      expect(notifyAllWindows).toHaveBeenCalledWith('profiles:changed', expect.anything());
     });
 
     it('returns ok:false for an unknown profile', async () => {

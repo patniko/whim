@@ -228,10 +228,7 @@ async function buildProfilesState(): Promise<ProfilesState> {
 }
 
 async function broadcastProfilesChanged(): Promise<void> {
-  const state = await buildProfilesState();
-  for (const w of BrowserWindow.getAllWindows()) {
-    w.webContents.send('profiles:changed', state);
-  }
+  notifyAllWindows('profiles:changed', await buildProfilesState());
 }
 
 /**

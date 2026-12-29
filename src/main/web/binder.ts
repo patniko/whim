@@ -145,7 +145,7 @@ export class WebRemoteBinder {
           scope: entry.scope,
           state: 'pending' as const,
           addresses: [],
-          detail: 'Interface is not currently available. It will be bound automatically when it comes up.',
+          detail: 'Not connected right now. whim starts using it when it comes back.',
         };
       }
 
@@ -166,7 +166,7 @@ export class WebRemoteBinder {
         scope: entry.scope,
         state: 'failed' as const,
         addresses: bound,
-        detail: failed[0]?.message ?? 'Failed to bind.',
+        detail: failed[0]?.message ?? 'whim could not listen on this address.',
       };
     });
   }

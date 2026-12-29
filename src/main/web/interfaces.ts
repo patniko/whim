@@ -88,10 +88,6 @@ export function classifyInterfaceScope(name: string, address: string, internal: 
   return 'public';
 }
 
-export function describeScope(scope: InterfaceScope): string {
-  return SCOPE_LABELS[scope];
-}
-
 export function listWebRemoteInterfaces(): WebRemoteInterface[] {
   const interfaces = os.networkInterfaces();
   const results: WebRemoteInterface[] = [];
@@ -100,6 +96,9 @@ export function listWebRemoteInterfaces(): WebRemoteInterface[] {
     for (const entry of entries || []) {
       const family = entry.family;
       if (family !== 'IPv4' && family !== 'IPv6') continue;
+      // Link-local IPv6 (fe80::/10) only works together with a zone id, which
+      // can't be listened on by address or typed into a browser.
+      if (/^fe[89ab]/i.test(entry.address)) continue;
 
       const scope = classifyInterfaceScope(name, entry.address, entry.internal);
       results.push({
@@ -260,16 +259,36 @@ export function resolveBindSelections(
   });
 }
 
-/** Flatten resolved selections to the distinct addresses that should be bound. */
-export function resolveBindAddresses(
-  selections: WebRemoteBindSelection[],
+/** The addresses a browser can use for what is bound, with "every interface" spelled out. */
+export function reachableAddresses(
+  bound: string[],
   interfaces: WebRemoteInterface[] = listWebRemoteInterfaces(),
 ): string[] {
-  const addresses = new Set<string>();
-  for (const resolved of resolveBindSelections(selections, interfaces)) {
-    for (const address of resolved.addresses) addresses.add(address);
-  }
-  return [...addresses];
+  return [...new Set(bound.flatMap((address) => {
+    // Listening on `::` accepts IPv4 connections as well.
+    if (address === '::') return interfaces.map((iface) => iface.address);
+    if (address === '0.0.0.0') {
+      return interfaces.filter((iface) => iface.family === 'IPv4').map((iface) => iface.address);
+    }
+    return [address];
+  }))];
+}
+
+/** Networks that exist only inside this computer, for virtual machines and containers. */
+const VIRTUAL_NAME_RE = /^(bridge|vmnet|vboxnet|docker|veth|virbr|br-)/i;
+const PHONE_SCOPE_ORDER: InterfaceScope[] = ['private', 'vpn', 'public'];
+
+/** The address a phone nearby is most likely to reach, or null when only this computer can connect. */
+export function pickPhoneAddress(
+  addresses: string[],
+  interfaces: WebRemoteInterface[] = listWebRemoteInterfaces(),
+): string | null {
+  const rank = (iface: WebRemoteInterface) =>
+    (VIRTUAL_NAME_RE.test(iface.name) ? 10 : 0) + PHONE_SCOPE_ORDER.indexOf(iface.scope);
+  const [best] = interfaces
+    .filter((iface) => iface.scope !== 'loopback' && addresses.includes(iface.address))
+    .sort((a, b) => rank(a) - rank(b));
+  return best?.address ?? null;
 }
 
 /**

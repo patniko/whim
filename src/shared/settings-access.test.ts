@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canReadSetting, readableSettings, SECRET_SETTINGS } from './settings-access';
+import { canReadSetting, canWriteSetting } from './settings-access';
 
 describe('settings access policy', () => {
   it('allows the settings the renderer needs in order to start', () => {
@@ -11,21 +11,17 @@ describe('settings access policy', () => {
     expect(canReadSetting('font')).toBe(true);
   });
 
-  it('never exposes credentials or host execution config', () => {
-    for (const key of SECRET_SETTINGS) {
-      expect(canReadSetting(key)).toBe(false);
-    }
-  });
-
-  it('keeps the secret list and the allowlist disjoint', () => {
-    // Guards against someone adding a key to both while chasing a bug.
-    const overlap = SECRET_SETTINGS.filter((key) => readableSettings().includes(key));
-    expect(overlap).toEqual([]);
-  });
-
   it('refuses unknown keys rather than defaulting to readable', () => {
+    expect(canReadSetting('auto_download_updates')).toBe(false);
     expect(canReadSetting('some_setting_added_next_year')).toBe(false);
     expect(canReadSetting('')).toBe(false);
+  });
+
+  it('lets a browser change what it shows, never how whim behaves', () => {
+    expect(canWriteSetting('focused_intent')).toBe(true);
+    for (const key of ['model', 'theme', 'remoteAutoEnable', 'auto_download_updates', 'workspace_root']) {
+      expect(canWriteSetting(key), key).toBe(false);
+    }
   });
 
   it('refuses non-string keys', () => {
@@ -34,6 +30,6 @@ describe('settings access policy', () => {
     // otherwise reach the config reader.
     expect(canReadSetting(undefined)).toBe(false);
     expect(canReadSetting({ toString: () => 'theme' })).toBe(false);
-    expect(canReadSetting(['theme'])).toBe(false);
+    expect(canWriteSetting(['focused_intent'])).toBe(false);
   });
 });

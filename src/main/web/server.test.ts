@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as http from 'http';
+import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
-import type { AddressInfo } from 'net';
-import { advanceWorkspaceGeneration, getWorkspaceEpoch } from '../workspace-context';
+import { createHash } from 'crypto';
+import { WebSocket } from 'ws';
 
 const TOKEN = 'test-token-0123456789';
 
@@ -13,7 +14,7 @@ const config = {
   webRemotePort: 0,
   webRemoteToken: TOKEN,
   webRemoteBindSelections: [{ kind: 'address', address: '127.0.0.1' }],
-  webRemoteTlsMode: 'auto' as const,
+  webRemoteTlsMode: 'auto' as 'auto' | 'custom',
   webRemoteTlsCertPath: '',
   webRemoteTlsKeyPath: '',
   webRemoteAllowedHosts: [] as string[],
@@ -41,10 +42,6 @@ vi.mock('./gateway', async () => {
     invokeWebRemoteCommand: vi.fn(async (channel: string) => ({ echoed: channel })),
   };
 });
-
-vi.mock('./event-hub', () => ({
-  subscribeWebRemoteEvents: () => () => {},
-}));
 
 const space: { id: string; folder: string } | null = { id: 'sp1', folder: 'space-one' };
 
@@ -75,14 +72,24 @@ import {
   getWebRemoteState,
   listWebRemoteListeners,
   rateLimitPolicy,
+  sessionStore,
   startWebRemoteServer,
   stopWebRemoteServer,
+  syncWebRemoteServer,
 } from './server';
+import { invokeWebRemoteCommand } from './gateway';
+import { mirrorRendererEvent } from './event-hub';
+import { resolveTls } from './tls';
 
 /** Tests bind on port 0, so read the ephemeral port back off the live server. */
 function boundPort(): number {
   const listener = listWebRemoteListeners()[0];
-  return (listener.server.address() as AddressInfo).port;
+  return (listener.server.address() as net.AddressInfo).port;
+}
+
+/** What a page loaded for the current workspace sends along with every command. */
+function workspaceId(): string {
+  return createHash('sha256').update(config.workspace).digest('hex').slice(0, 16);
 }
 
 let port = 0;
@@ -101,7 +108,7 @@ interface TestResponse {
  */
 function request(
   path: string,
-  init: { method?: string; headers?: Record<string, string>; host?: string; body?: string } = {},
+  init: { method?: string; headers?: Record<string, string>; host?: string; body?: string | Buffer } = {},
 ): Promise<TestResponse> {
   return new Promise((resolve, reject) => {
     const req = http.request(
@@ -139,6 +146,49 @@ function request(
   });
 }
 
+const JSON_HEADERS = { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' };
+
+function invoke(channel: string, args: unknown[] = [], headers: Record<string, string> = {}): Promise<TestResponse> {
+  return request('/api/invoke', {
+    method: 'POST',
+    headers: { ...JSON_HEADERS, ...headers },
+    body: JSON.stringify({ channel, args, workspace: workspaceId() }),
+  });
+}
+
+/** Pair a browser and return its cookie. */
+async function pair(headers: Record<string, string> = {}): Promise<string> {
+  const res = await request('/api/session', { method: 'POST', headers: { Authorization: `Bearer ${TOKEN}`, ...headers } });
+  return (res.setCookie ?? '').split(';')[0];
+}
+
+function openStream(headers: Record<string, string>): Promise<{ socket: WebSocket; messages: any[] }> {
+  return new Promise((resolve, reject) => {
+    const messages: any[] = [];
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/api/events`, { headers });
+    socket.on('message', (data) => {
+      messages.push(JSON.parse(String(data)));
+      resolve({ socket, messages });
+    });
+    socket.on('error', reject);
+  });
+}
+
+function closed(socket: { once(event: 'close', listener: () => void): unknown }): Promise<void> {
+  return new Promise((resolve) => { socket.once('close', resolve); });
+}
+
+/** Send bytes a browser never would, and collect whatever comes back until the connection ends. */
+function rawExchange(text: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let answer = '';
+    const socket = net.connect(port, '127.0.0.1', () => socket.write(text));
+    socket.on('data', (chunk) => { answer += String(chunk); });
+    socket.on('close', () => resolve(answer));
+    socket.on('error', reject);
+  });
+}
+
 /**
  * A real workspace on disk, so the attachment route resolves paths for real.
  * `spaces/space-one` holds the space's own files; `outside` stands in for
@@ -161,7 +211,12 @@ beforeEach(async () => {
   config.workspace = workspaceRoot;
 
   config.webRemotePort = 0;
+  config.webRemoteEnabled = true;
+  config.webRemoteTlsMode = 'auto';
+  config.webRemoteDevices = [];
+  config.webRemoteLockouts = [];
   config.webRemoteBindSelections = [{ kind: 'address', address: '127.0.0.1' }];
+  vi.mocked(invokeWebRemoteCommand).mockClear();
   await startWebRemoteServer();
   port = boundPort();
 });
@@ -219,15 +274,25 @@ describe('web remote server', () => {
   });
 
   describe('/api/invoke', () => {
-    it('rejects a browser draft scoped to the previous workspace, even with a valid device session', async () => {
-      const workspaceEpoch = getWorkspaceEpoch();
-      advanceWorkspaceGeneration();
-      const res = await request(`/api/invoke?token=${TOKEN}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ channel: 'canvas:write', args: ['shared-id', 'old draft'], workspaceEpoch }),
+    it('refuses a draft from another workspace, and accepts it again once that workspace is back', async () => {
+      const page = await request(`/api/health?token=${TOKEN}`);
+      const body = JSON.stringify({
+        channel: 'canvas:write', args: ['shared-id', 'old draft'], workspace: page.headers['x-whim-workspace'],
       });
-      expect(res.status).toBe(409);
-      expect(res.json()).toMatchObject({ error: { code: 'workspace_changed' } });
+      const save = () => request('/api/invoke', { method: 'POST', headers: JSON_HEADERS, body });
+
+      config.workspace = outsideRoot;
+      const refused = await save();
+      expect(refused.status).toBe(409);
+      expect(refused.json()).toMatchObject({ error: { code: 'workspace_changed' } });
+      expect(invokeWebRemoteCommand).not.toHaveBeenCalled();
+
+      // Restarting whim on the same workspace is no reason to reload either.
+      config.workspace = workspaceRoot;
+      await stopWebRemoteServer();
+      await startWebRemoteServer();
+      port = boundPort();
+      expect((await save()).status).toBe(200);
     });
     it('rejects a non-object body', async () => {
       const res = await request('/api/invoke', {
@@ -248,13 +313,32 @@ describe('web remote server', () => {
     });
 
     it('dispatches an allowed channel to the gateway', async () => {
-      const res = await request('/api/invoke', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ channel: 'spaces:list', args: [], workspaceEpoch: getWorkspaceEpoch() }),
-      });
+      const res = await invoke('spaces:list');
       expect(res.status).toBe(200);
       expect(res.json()).toEqual({ ok: true, result: { echoed: 'spaces:list' } });
+    });
+
+    it('says which events an answer already includes, because the two travel separately', async () => {
+      const { socket, messages } = await openStream({ Cookie: await pair() });
+      vi.mocked(invokeWebRemoteCommand).mockImplementationOnce(async () => {
+        mirrorRendererEvent('canvas:content-updated', { spaceId: 'sp1', content: 'saved' });
+        return { success: true };
+      });
+      const res = await invoke('canvas:write');
+      await vi.waitFor(() => expect(messages.at(-1)).toMatchObject({ event: { payload: { content: 'saved' } } }));
+      expect(res.headers['x-whim-sequence']).toBe(String(messages.at(-1).event.seq));
+      socket.terminate();
+    });
+
+    it('never offers a browser to turn a sandbox off', async () => {
+      const { socket, messages } = await openStream({ Cookie: await pair() });
+      const block = { agentId: 'a', requestId: 'r', allowedDecisions: ['allow-once', 'disable'] };
+      mirrorRendererEvent('agent:sandbox-blocked', block);
+      vi.mocked(invokeWebRemoteCommand).mockResolvedValueOnce({ sandboxBlocks: [block] });
+      const res = await invoke('agent:pending-interactions');
+      expect(res.json()).toMatchObject({ result: { sandboxBlocks: [{ allowedDecisions: ['allow-once'] }] } });
+      await vi.waitFor(() => expect(messages.at(-1).event.payload.allowedDecisions).toEqual(['allow-once']));
+      socket.terminate();
     });
 
     it('404s an unknown API path', async () => {
@@ -268,31 +352,13 @@ describe('web remote server', () => {
      * but a different port on this machine is the same site — and whim is
      * exactly the sort of thing that runs next to other local services.
      */
-    it('rejects a cross-origin invoke', async () => {
-      const res = await request('/api/invoke', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${TOKEN}`,
-          'Content-Type': 'application/json',
-          Origin: 'http://evil.example',
-        },
-        body: JSON.stringify({ channel: 'spaces:list', args: [], workspaceEpoch: getWorkspaceEpoch() }),
-      });
-      expect(res.status).toBe(403);
-      expect(res.json()).toMatchObject({ error: { code: 'origin_not_allowed' } });
-    });
-
-    it('allows an invoke from an origin the host policy accepts', async () => {
-      const res = await request('/api/invoke', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${TOKEN}`,
-          'Content-Type': 'application/json',
-          Origin: `http://127.0.0.1:${port}`,
-        },
-        body: JSON.stringify({ channel: 'spaces:list', args: [], workspaceEpoch: getWorkspaceEpoch() }),
-      });
-      expect(res.status).toBe(200);
+    it('rejects a cross-origin invoke, including from another port on this computer', async () => {
+      for (const origin of ['http://evil.example', 'http://127.0.0.1:3000']) {
+        const res = await invoke('spaces:list', [], { Origin: origin });
+        expect(res.status).toBe(403);
+        expect(res.json()).toMatchObject({ error: { code: 'origin_not_allowed' } });
+      }
+      expect((await invoke('spaces:list', [], { Origin: `http://127.0.0.1:${port}` })).status).toBe(200);
     });
 
     /**
@@ -303,9 +369,51 @@ describe('web remote server', () => {
       const res = await request('/api/invoke', {
         method: 'POST',
         headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'text/plain' },
-        body: JSON.stringify({ channel: 'spaces:list', args: [], workspaceEpoch: getWorkspaceEpoch() }),
+        body: JSON.stringify({ channel: 'spaces:list', args: [], workspace: workspaceId() }),
       });
       expect(res.status).toBe(415);
+    });
+
+    // A browser that is still sending when the connection closes shows a
+    // network error instead of the reason.
+    it('explains that a request is too large, after reading all of it', async () => {
+      const res = await request('/api/invoke', {
+        method: 'POST', headers: JSON_HEADERS, body: Buffer.alloc(25 * 1024 * 1024 + 1, 'a'),
+      });
+      expect(res.status).toBe(413);
+      expect(res.json()).toMatchObject({ error: { message: 'Too large. The limit is 25 MB.' } });
+    });
+  });
+
+  describe('/api/upload', () => {
+    function upload(channel: string, args: unknown[], body: Buffer, type = 'application/octet-stream') {
+      const query = new URLSearchParams({ channel, args: JSON.stringify(args), workspace: workspaceId() });
+      return request(`/api/upload?${query}`, {
+        method: 'POST', headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': type }, body,
+      });
+    }
+
+    it('passes a pasted file on as bytes', async () => {
+      const file = Buffer.alloc(2 * 1024 * 1024, 7);
+      expect((await upload('canvas:paste-file', ['sp1', 'été.png'], file)).status).toBe(200);
+      const [channel, args] = vi.mocked(invokeWebRemoteCommand).mock.calls[0];
+      expect([channel, args.slice(0, 2)]).toEqual(['canvas:paste-file', ['sp1', 'été.png']]);
+      expect(file.equals(args[2] as Buffer)).toBe(true);
+    });
+
+    it('passes a long recording on as samples', async () => {
+      // Five minutes of speech at 16 kHz.
+      const samples = new Float32Array(5 * 60 * 16_000).fill(0.25);
+      expect((await upload('voice:transcribe', [], Buffer.from(samples.buffer))).status).toBe(200);
+      const [audio] = vi.mocked(invokeWebRemoteCommand).mock.calls[0][1] as [Float32Array];
+      expect(audio).toBeInstanceOf(Float32Array);
+      expect([audio.length, audio[0], audio.at(-1)]).toEqual([samples.length, 0.25, 0.25]);
+    });
+
+    it('takes files only for commands that expect one, and only when asked for as bytes', async () => {
+      expect((await upload('space:delete', [], Buffer.from('sp1'))).status).toBe(400);
+      expect((await upload('canvas:paste-file', ['sp1', 'a.png'], Buffer.from('x'), 'text/plain')).status).toBe(415);
+      expect(invokeWebRemoteCommand).not.toHaveBeenCalled();
     });
   });
 
@@ -354,6 +462,12 @@ describe('web remote server', () => {
     it('rejects a path traversal attempt', async () => {
       const res = await request('/..%2f..%2f..%2fetc%2fpasswd');
       expect(res.status).toBe(403);
+    });
+
+    it('answers a malformed address instead of failing', async () => {
+      expect((await request('/%E0%A4%A')).status).toBe(404);
+      expect((await request('/desktop%00')).status).toBe(404);
+      expect((await request('//[')).status).toBe(400);
     });
 
     it('rejects a non-GET method', async () => {
@@ -449,6 +563,8 @@ describe('web remote server', () => {
 
       expect(again.status).toBe(200);
       expect(again.setCookie).toContain('HttpOnly');
+      // It is the same browser, so the list of paired browsers doesn't grow.
+      expect(sessionStore.list()).toHaveLength(1);
     });
 
     /**
@@ -485,6 +601,134 @@ describe('web remote server', () => {
 
       expect(cloned.status).toBe(403);
       expect(cloned.setCookie).toBeUndefined();
+    });
+  });
+
+  describe('unwanted input', () => {
+    it('keeps working when the browser also sends another app\'s malformed cookie', async () => {
+      const cookie = await pair();
+      const res = await request('/api/health', { headers: { Cookie: `other=100%; ${cookie}` } });
+      expect(res.status).toBe(200);
+    });
+
+    // Each of these used to reject inside the upgrade handler, which left a
+    // socket without an error handler. The reset that follows then ended whim.
+    it('survives malformed WebSocket requests and connections that are cut off', async () => {
+      const upgrade = (path: string, headers: string) =>
+        `GET ${path} HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n`
+        + `Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n${headers}\r\n\r\n`;
+      expect(await rawExchange(upgrade('/api/events', 'Host: ['))).toContain('403');
+      expect(await rawExchange(upgrade('//[', `Host: 127.0.0.1:${port}`))).toContain('404');
+      expect(await rawExchange(upgrade('/api/events', `Host: 127.0.0.1:${port}\r\nCookie: other=100%`))).toContain('401');
+
+      const socket = net.connect(port, '127.0.0.1');
+      socket.on('error', () => { /* expected */ });
+      socket.write(upgrade('/api/events', 'Host: ['));
+      socket.resetAndDestroy();
+      await closed(socket);
+      expect((await request(`/api/health?token=${TOKEN}`)).status).toBe(200);
+    });
+
+    it('locks out an address that keeps guessing, but not its paired browser, and remembers it', async () => {
+      const cookie = await pair();
+      for (let i = 0; i < 5; i += 1) await request('/api/health', { headers: { Authorization: 'Bearer guess' } });
+      const withToken = () => request('/api/health', { headers: { Authorization: `Bearer ${TOKEN}` } });
+      expect((await withToken()).status).toBe(429);
+      expect((await request('/api/health', { headers: { Cookie: cookie } })).status).toBe(200);
+
+      await stopWebRemoteServer();
+      await startWebRemoteServer();
+      port = boundPort();
+      expect((await withToken()).status).toBe(429);
+      expect(config.webRemoteLockouts).toHaveLength(1);
+
+      // The authenticator lives as long as the process; let the next test in.
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 6 * 60_000 });
+      try {
+        expect((await withToken()).status).toBe(200);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  describe('event stream', () => {
+    it('ends when its browser is signed out, and leaves others connected', async () => {
+      const lost = await openStream({ Cookie: await pair() });
+      const kept = await openStream({ Cookie: await pair() });
+      const [lostDevice] = sessionStore.list();
+
+      sessionStore.revoke(lostDevice.id);
+      await closed(lost.socket);
+      mirrorRendererEvent('space:deleted', { spaceId: 'sp1' });
+      await vi.waitFor(() => expect(kept.messages.at(-1)).toMatchObject({ event: { channel: 'space:deleted' } }));
+      expect(lost.messages.some((message) => message.type === 'event')).toBe(false);
+      kept.socket.terminate();
+    });
+
+    it('refuses a page on another port of this computer, which sends the same cookie', async () => {
+      const Cookie = await pair();
+      await expect(openStream({ Cookie, Origin: 'http://127.0.0.1:3000' })).rejects.toThrow('403');
+      const own = await openStream({ Cookie, Origin: `http://127.0.0.1:${port}` });
+      expect(own.messages[0]).toMatchObject({ type: 'hello', resyncRequired: true });
+      own.socket.terminate();
+    });
+
+    it('is listed in recent activity', async () => {
+      const { socket } = await openStream({ Cookie: await pair() });
+      expect(auditLog.recent(1)[0]).toMatchObject({ path: '/api/events', status: 101, outcome: 'ok' });
+      socket.terminate();
+    });
+  });
+
+  describe('stopping', () => {
+    // Quitting, updating and saving settings all wait for this.
+    it('does not wait for open connections of any kind', async () => {
+      const { socket: stream } = await openStream({ Cookie: await pair() });
+      const idle = net.connect(port, '127.0.0.1');
+      const halfSent = net.connect(port, '127.0.0.1', () => halfSent.write('POST /api/invoke HTTP/1.1\r\nHost: x\r\n'));
+      for (const socket of [idle, halfSent]) socket.on('error', () => { /* expected */ });
+      let answer!: (value: unknown) => void;
+      vi.mocked(invokeWebRemoteCommand).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+      const running = invoke('space:list').catch(() => 'cut off');
+      await vi.waitFor(() => expect(invokeWebRemoteCommand).toHaveBeenCalled());
+
+      const started = Date.now();
+      await Promise.all([stopWebRemoteServer(), closed(stream), closed(idle), closed(halfSent)]);
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(await running).toBe('cut off');
+      answer(null);
+    });
+
+    it('does not wait for an unfinished HTTPS handshake', async () => {
+      await stopWebRemoteServer();
+      const { material } = await resolveTls({
+        mode: 'auto', certPath: '', keyPath: '', addresses: [], extraHosts: [], loopbackOnly: false,
+        cachePath: path.join(outsideRoot, 'tls.json'),
+      });
+      config.webRemoteTlsMode = 'custom';
+      config.webRemoteTlsCertPath = path.join(outsideRoot, 'cert.pem');
+      config.webRemoteTlsKeyPath = path.join(outsideRoot, 'key.pem');
+      fs.writeFileSync(config.webRemoteTlsCertPath, material!.cert);
+      fs.writeFileSync(config.webRemoteTlsKeyPath, material!.key);
+      await startWebRemoteServer();
+      port = boundPort();
+      expect((await getWebRemoteState()).tls.active).toBe(true);
+
+      const socket = net.connect(port, '127.0.0.1');
+      socket.on('error', () => { /* expected */ });
+      await new Promise((resolve) => { socket.once('connect', resolve); });
+      const started = Date.now();
+      await Promise.all([stopWebRemoteServer(), closed(socket)]);
+      expect(Date.now() - started).toBeLessThan(1_000);
+    });
+
+    it('stays off when it is switched off while still starting', async () => {
+      await stopWebRemoteServer();
+      const starting = syncWebRemoteServer();
+      config.webRemoteEnabled = false;
+      await Promise.all([starting, syncWebRemoteServer()]);
+      expect(listWebRemoteListeners()).toEqual([]);
     });
   });
 
@@ -544,7 +788,34 @@ describe('web remote server', () => {
       const state = await getWebRemoteState();
       expect(state.tls.mode).toBe('auto');
       expect(state.tls.active).toBe(false);
-      expect(state.urls.every((url) => url.startsWith('http://'))).toBe(true);
+      expect(state.urls).toEqual([expect.stringMatching(/^http:\/\/127\.0\.0\.1:/)]);
+    });
+
+    it('offers no QR code for an address only this computer can open', async () => {
+      expect((await getWebRemoteState()).qrDataUrl).toBeNull();
+    });
+
+    it('keeps trying when the port is taken, and says so', async () => {
+      const other = net.createServer().listen(0, '127.0.0.1');
+      await new Promise((resolve) => { other.once('listening', resolve); });
+      await stopWebRemoteServer();
+      config.webRemotePort = (other.address() as net.AddressInfo).port;
+
+      const state = await syncWebRemoteServer();
+      expect(state).toMatchObject({ running: false, error: expect.stringContaining('is used by another app') });
+
+      await new Promise((resolve) => { other.close(resolve); });
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 });
+      try {
+        await syncWebRemoteServer();
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(await getWebRemoteState()).toMatchObject({ running: true, error: null });
+
+      // Turning it off leaves no old error behind.
+      config.webRemoteEnabled = false;
+      expect(await syncWebRemoteServer()).toMatchObject({ running: false, error: null, urls: [] });
     });
 
     it('reports running only when every selection is listening', async () => {
@@ -594,17 +865,19 @@ describe('web remote server', () => {
   });
   describe('audit log', () => {
     it('records the invoked channel, not the raw URL', async () => {
-      await request('/api/invoke', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ channel: 'space:list', args: [], workspaceEpoch: getWorkspaceEpoch() }),
-      });
+      await invoke('space:list');
       const latest = auditLog.recent(1)[0];
       expect(latest).toMatchObject({ channel: 'space:list', status: 200, outcome: 'ok', identity: 'token' });
     });
 
     it('never records a query string, which is where a token would be', async () => {
       await request(`/api/health?token=${TOKEN}`);
+      expect(auditLog.recent(1)[0].path).toBe('/api/health');
+    });
+
+    it('leaves out the files the app loads, which would bury everything else', async () => {
+      await request('/api/health', { headers: { Authorization: `Bearer ${TOKEN}` } });
+      await request('/index.html');
       expect(auditLog.recent(1)[0].path).toBe('/api/health');
     });
 
@@ -616,11 +889,7 @@ describe('web remote server', () => {
 
   describe('rate limiting', () => {
     it('rejects a caller that floods /api/invoke and tells it when to retry', async () => {
-      const send = async () => (await request('/api/invoke', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ channel: 'space:list', args: [], workspaceEpoch: getWorkspaceEpoch() }),
-      }));
+      const send = () => invoke('space:list');
 
       // Derived from the policy rather than hardcoded: the burst allowance is
       // tuned to what a real page load costs, so a literal here would have to
@@ -698,12 +967,61 @@ describe('web remote server', () => {
       expect(res.status).toBe(404);
     });
 
-    it('serves the file with a private cache policy', async () => {
-      const res = await request('/api/attachment?spaceId=sp1&path=assets/a.png', auth);
-      expect(res.status).toBe(200);
-      expect(res.headers['content-type']).toBe('image/png');
-      expect(res.headers['cache-control']).toBe('private, max-age=3600');
-      expect(res.body).toBe('pixels');
+    it('serves an image, and notices when an agent replaces it', async () => {
+      const first = await request('/api/attachment?spaceId=sp1&path=assets/a.png', auth);
+      expect(first.status).toBe(200);
+      expect(first.headers['content-type']).toBe('image/png');
+      expect(first.headers['content-disposition']).toBeUndefined();
+      expect(first.body).toBe('pixels');
+
+      const again = () => request('/api/attachment?spaceId=sp1&path=assets/a.png', {
+        headers: { ...auth.headers, 'If-None-Match': String(first.headers.etag) },
+      });
+      expect(first.headers['cache-control']).toBe('private, no-cache');
+      expect((await again()).status).toBe(304);
+      fs.writeFileSync(path.join(spaceDir(), 'assets', 'a.png'), 'other pixels');
+      expect((await again()).body).toBe('other pixels');
+    });
+
+    // Agents write into this folder. Opened as a page on our address, their
+    // file could use the browser's session to approve its own requests.
+    it('never lets a file run as part of whim', async () => {
+      fs.writeFileSync(path.join(spaceDir(), 'réport.html'), '<script>fetch("/api/invoke")</script>');
+      const page = await request(`/api/attachment?spaceId=sp1&path=${encodeURIComponent('réport.html')}`, auth);
+      expect(page.status).toBe(200);
+      expect(page.headers['content-disposition']).toBe("attachment; filename*=UTF-8''r%C3%A9port.html");
+
+      fs.writeFileSync(path.join(spaceDir(), 'drawing.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+      const drawing = await request('/api/attachment?spaceId=sp1&path=drawing.svg', auth);
+      expect(drawing.headers['content-disposition']).toBeUndefined();
+      for (const res of [page, drawing]) {
+        expect(res.headers['content-security-policy']).toBe("sandbox; default-src 'none'");
+        expect(res.headers['x-content-type-options']).toBe('nosniff');
+      }
+    });
+
+    // Safari asks for the first two bytes and gives up on a full answer.
+    it('sends part of a recording when asked', async () => {
+      fs.writeFileSync(path.join(spaceDir(), 'voice.webm'), '0123456789');
+      const part = (range: string) => request('/api/attachment?spaceId=sp1&path=voice.webm', { headers: { ...auth.headers, Range: range } });
+      expect(await part('bytes=0-1')).toMatchObject({ status: 206, body: '01', headers: { 'content-range': 'bytes 0-1/10' } });
+      expect(await part('bytes=7-')).toMatchObject({ status: 206, body: '789' });
+      expect(await part('bytes=-3')).toMatchObject({ status: 206, body: '789' });
+      expect(await part('bytes=20-')).toMatchObject({ status: 416 });
+    });
+
+    it('closes the file when the browser stops the download', async () => {
+      const file = path.join(spaceDir(), 'large.mp4');
+      fs.writeFileSync(file, Buffer.alloc(8 * 1024 * 1024));
+      const opened = vi.spyOn(fs.ReadStream.prototype, '_destroy');
+      await new Promise<void>((resolve) => {
+        const req = http.get({ host: '127.0.0.1', port, path: '/api/attachment?spaceId=sp1&path=large.mp4', ...auth }, (res) => {
+          res.once('data', () => { req.destroy(); resolve(); });
+        });
+        req.on('error', () => { /* expected */ });
+      });
+      await vi.waitFor(() => expect(opened).toHaveBeenCalled());
+      opened.mockRestore();
     });
 
     it('serves an image referenced from a page in that space', async () => {

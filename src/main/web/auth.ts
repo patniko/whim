@@ -7,8 +7,7 @@ export interface AuthResult {
   ok: boolean;
   status: number;
   message: string;
-  /** How the caller proved identity, when it succeeded. */
-  via?: 'token' | 'session';
+  /** Set when a paired browser's session was used, rather than the token. */
   device?: WebRemoteDevice;
 }
 
@@ -18,12 +17,7 @@ interface FailureState {
   lockedUntil: number;
 }
 
-/**
- * Lockouts were previously in-memory only, so restarting the app — something
- * an attacker can trigger simply by waiting for an update, or that happens
- * naturally overnight — reset the counter to zero. Persisting the locked
- * entries makes the limit mean something.
- */
+/** Saved in the config, so restarting whim doesn't hand out a fresh set of guesses. */
 export interface WebRemoteLockoutRecord {
   key: string;
   lockedUntil: number;
@@ -87,7 +81,7 @@ export class WebRemoteAuthenticator {
     for (const record of records ?? []) {
       // Expired entries are dropped rather than resurrected.
       if (record.lockedUntil > now) {
-        this.failures.set(record.key, { count: MAX_FAILURES, firstFailureAt: now, lockedUntil: record.lockedUntil });
+        this.failures.set(record.key, { count: MAX_FAILURES, firstFailureAt: 0, lockedUntil: record.lockedUntil });
       }
     }
   }
@@ -102,62 +96,48 @@ export class WebRemoteAuthenticator {
   }
 
   /**
-   * Accepts either a per-device session cookie or the bootstrap token.
+   * Accepts either a per-device session cookie or the access token.
    *
-   * The cookie is checked first: it is the day-to-day credential, is scoped to
-   * one device, and is individually revocable. The token remains valid so that
-   * API clients and the initial pairing flow keep working.
+   * A valid session always gets in. Lockouts are about guessing the token, and
+   * behind a reverse proxy a stranger's guesses come from the owner's address.
    */
   authenticateRequest(input: AuthenticateInput): AuthResult {
-    const key = input.remoteAddress || 'unknown';
-    const now = Date.now();
-    const current = this.failures.get(key);
-
-    if (current && current.lockedUntil > now) {
-      return { ok: false, status: 429, message: 'Too many failed attempts. Try again later.' };
-    }
-
     const device = this.sessions?.verify(extractSessionCookie(input.headers), input.remoteAddress);
-    if (device) {
-      this.failures.delete(key);
-      return { ok: true, status: 200, message: 'ok', via: 'session', device };
-    }
-
+    if (device) return { ok: true, status: 200, message: 'ok', device };
     return this.authenticate(extractHttpToken(input.headers, input.url), input.remoteAddress);
   }
 
   authenticate(candidate: string | null | undefined, remoteAddress: string | undefined): AuthResult {
-    const key = remoteAddress || 'unknown';
-    const now = Date.now();
-    const current = this.failures.get(key);
-
-    if (current && current.lockedUntil > now) {
-      return { ok: false, status: 429, message: 'Too many failed attempts. Try again later.' };
-    }
-
     const expected = this.getExpectedToken();
     if (!expected) {
-      return { ok: false, status: 503, message: 'Web remote token is not configured.' };
+      return { ok: false, status: 503, message: 'Remote web access is not set up yet.' };
+    }
+    // Offering no token isn't a guess. Every open tab does it when its session ends.
+    if (!candidate) {
+      return { ok: false, status: 401, message: 'Enter the access token to continue.' };
     }
 
-    if (candidate && constantTimeTokenEqual(candidate, expected)) {
+    const key = remoteAddress || 'unknown';
+    const now = Date.now();
+    if ((this.failures.get(key)?.lockedUntil ?? 0) > now) {
+      return { ok: false, status: 429, message: 'Too many wrong access tokens. Wait 5 minutes, then try again.' };
+    }
+
+    if (constantTimeTokenEqual(candidate, expected)) {
       this.failures.delete(key);
-      return { ok: true, status: 200, message: 'ok', via: 'token' };
+      return { ok: true, status: 200, message: 'ok' };
     }
 
     this.recordFailure(key, now);
-    return { ok: false, status: 401, message: 'Invalid or missing token.' };
-  }
-
-  reset(): void {
-    this.failures.clear();
-    this.persist?.([]);
+    return { ok: false, status: 401, message: 'That access token is wrong. Copy it again from Settings.' };
   }
 
   private recordFailure(key: string, now: number): void {
+    for (const [address, state] of this.failures) {
+      if (state.lockedUntil <= now && now - state.firstFailureAt > FAILURE_WINDOW_MS) this.failures.delete(address);
+    }
     const existing = this.failures.get(key);
-    const withinWindow = existing && now - existing.firstFailureAt <= FAILURE_WINDOW_MS;
-    const next: FailureState = withinWindow
+    const next: FailureState = existing
       ? { ...existing, count: existing.count + 1 }
       : { count: 1, firstFailureAt: now, lockedUntil: 0 };
 

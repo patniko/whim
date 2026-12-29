@@ -9,11 +9,13 @@
  * self-signed certificate rather than leaving the user on plaintext.
  */
 import * as fs from 'fs';
+import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
-import { createHash, createPrivateKey, X509Certificate, type KeyObject } from 'crypto';
+import { createPrivateKey, X509Certificate, type KeyObject } from 'crypto';
 import { generate as generateCertificate } from 'selfsigned';
 import type { WebRemoteTlsMode, WebRemoteTlsState } from '../../shared/ipc-contract';
+import { writeFileAtomic } from '../atomic-file';
 
 export interface TlsMaterial {
   cert: string;
@@ -33,23 +35,14 @@ const CERT_VALIDITY_DAYS = 825;
 /** Regenerate once the cert is inside this window of expiry. */
 const RENEW_BEFORE_MS = 30 * 24 * 60 * 60 * 1000;
 
-function fingerprintOf(certPem: string): string {
-  const body = certPem
-    .replace(/-----BEGIN CERTIFICATE-----/, '')
-    .replace(/-----END CERTIFICATE-----/, '')
-    .replace(/\s+/g, '');
-  const der = Buffer.from(body, 'base64');
-  const digest = createHash('sha256').update(der).digest('hex').toUpperCase();
-  return (digest.match(/.{2}/g) || []).join(':');
-}
-
-function isIpAddress(value: string): boolean {
-  if (/^\d+\.\d+\.\d+\.\d+$/.test(value)) return true;
-  return value.includes(':');
+/** What Settings shows, read from the certificate itself. A PEM file may hold a whole chain. */
+function describeCertificate(cert: string): { fingerprint: string; expiresAt: string } {
+  const parsed = new X509Certificate(cert);
+  return { fingerprint: parsed.fingerprint256, expiresAt: new Date(parsed.validTo).toISOString() };
 }
 
 /**
- * Names the certificate must cover: every address we might bind, plus the
+ * Names the certificate must cover: every address a browser may use, plus the
  * machine's hostnames and any extra hostnames the user configured for a
  * reverse proxy.
  */
@@ -66,12 +59,12 @@ export function certificateNames(addresses: string[], extraHosts: string[] = [])
     ...addresses,
     ...extraHosts,
   ]);
-  return [...names].filter((name) => name && name !== '0.0.0.0' && name !== '::');
+  return [...names].filter(Boolean);
 }
 
 async function generateSelfSigned(names: string[]): Promise<TlsMaterial> {
   const altNames = names.map((name) => (
-    isIpAddress(name) ? { type: 7 as const, ip: name } : { type: 2 as const, value: name }
+    net.isIP(name) ? { type: 7 as const, ip: name } : { type: 2 as const, value: name }
   ));
 
   const pems = await generateCertificate(
@@ -89,53 +82,35 @@ async function generateSelfSigned(names: string[]): Promise<TlsMaterial> {
     },
   );
 
-  return {
-    cert: pems.cert,
-    key: pems.private,
-    fingerprint: fingerprintOf(pems.cert),
-    expiresAt: new Date(Date.now() + CERT_VALIDITY_DAYS * 86_400_000).toISOString(),
-    names,
-  };
+  return { cert: pems.cert, key: pems.private, names, ...describeCertificate(pems.cert) };
 }
 
-interface CachedCert {
-  cert: string;
-  key: string;
-  expiresAt: string;
-  names: string[];
-}
-
-function readCache(cachePath: string): CachedCert | null {
+function readCache(cachePath: string): TlsMaterial | null {
   try {
     if (!fs.existsSync(cachePath)) return null;
-    const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf-8')) as CachedCert;
-    if (!parsed.cert || !parsed.key || !Array.isArray(parsed.names)) return null;
-    return parsed;
+    const { cert, key, names } = JSON.parse(fs.readFileSync(cachePath, 'utf-8')) as TlsMaterial;
+    if (!key || !Array.isArray(names)) return null;
+    return { cert, key, names, ...describeCertificate(cert) };
   } catch {
     return null;
   }
 }
 
-function writeCache(cachePath: string, material: TlsMaterial): void {
+function writeCache(cachePath: string, { cert, key, names }: TlsMaterial): void {
   try {
     fs.mkdirSync(path.dirname(cachePath), { recursive: true });
-    const payload: CachedCert = {
-      cert: material.cert,
-      key: material.key,
-      expiresAt: material.expiresAt,
-      names: material.names,
-    };
-    fs.writeFileSync(cachePath, JSON.stringify(payload), { mode: 0o600 });
+    writeFileAtomic(cachePath, JSON.stringify({ cert, key, names }));
   } catch (err) {
     console.warn('[web-remote] Failed to cache TLS certificate:', err);
   }
 }
 
-function cacheIsUsable(cached: CachedCert, names: string[]): boolean {
-  const expiry = Date.parse(cached.expiresAt);
-  if (!Number.isFinite(expiry) || expiry - Date.now() < RENEW_BEFORE_MS) return false;
+function cacheIsUsable(cached: TlsMaterial, names: string[]): boolean {
+  if (Date.parse(cached.expiresAt) - Date.now() < RENEW_BEFORE_MS) return false;
   const covered = new Set(cached.names);
-  return names.every((name) => covered.has(name));
+  // Most computers get a new IPv6 address every day. Browsers ask the user to
+  // trust each new certificate, so that alone isn't worth replacing it.
+  return names.every((name) => covered.has(name) || net.isIPv6(name));
 }
 
 /** Read the user's own certificate. Throws with a message meant for the settings form. */
@@ -163,15 +138,14 @@ export function readCustomCertificate(certPath: string, keyPath: string): TlsMat
     throw new Error(`${keyPath} is not a private key in PEM format, or it needs a passphrase.`);
   }
   if (!parsed.checkPrivateKey(privateKey)) throw new Error('This private key does not belong to the certificate.');
-  // A chain file starts with this server's own certificate, the only one browsers show.
-  return { cert, key, fingerprint: parsed.fingerprint256, expiresAt: parsed.validToDate.toISOString(), names: [] };
+  return { cert, key, names: [], ...describeCertificate(cert) };
 }
 
 export interface ResolveTlsOptions {
   mode: WebRemoteTlsMode;
   certPath: string;
   keyPath: string;
-  /** Addresses that will be bound, used as certificate SANs in 'auto' mode. */
+  /** Addresses browsers will use, named in the certificate in 'auto' mode. */
   addresses: string[];
   extraHosts: string[];
   cachePath: string;
@@ -213,13 +187,7 @@ export async function resolveTls(options: ResolveTlsOptions): Promise<TlsResolut
     let material: TlsMaterial;
 
     if (cached && cacheIsUsable(cached, names)) {
-      material = {
-        cert: cached.cert,
-        key: cached.key,
-        fingerprint: fingerprintOf(cached.cert),
-        expiresAt: cached.expiresAt,
-        names: cached.names,
-      };
+      material = cached;
     } else {
       // Union with the cached names so a certificate doesn't lose coverage of
       // an interface that merely happens to be down at generation time.
@@ -239,10 +207,12 @@ export async function resolveTls(options: ResolveTlsOptions): Promise<TlsResolut
       },
     };
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    console.warn('[web-remote] Certificate could not be created:', err);
     return {
       material: null,
-      state: { mode: 'auto', active: false, fingerprint: null, expiresAt: null, error: message },
+      state: {
+        mode: 'auto', active: false, fingerprint: null, expiresAt: null, error: 'whim could not create a certificate for HTTPS.',
+      },
     };
   }
 }

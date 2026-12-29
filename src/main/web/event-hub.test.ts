@@ -122,6 +122,17 @@ describe('web remote event hub', () => {
       expect(replayEventsSince(99)).toEqual({ kind: 'resync-required' });
     });
 
+    // Counting from zero, a busy new run could pass the number a browser kept
+    // from the last one, and it would be told it had missed nothing.
+    it('starts above every number a previous run handed out', async () => {
+      const before = Date.now();
+      vi.resetModules();
+      const restarted: typeof import('./event-hub') = await import('./event-hub');
+      expect(restarted.currentEventSequence()).toBeGreaterThanOrEqual(before);
+      restarted.mirrorRendererEvent('workspace:committed');
+      expect(restarted.replayEventsSince(before - 1)).toEqual({ kind: 'resync-required' });
+    });
+
     it('demands a resync rather than silently replaying a partial gap', () => {
       // Overflow the 500-entry buffer so the earliest events are evicted.
       for (let i = 0; i < 600; i += 1) mirrorRendererEvent('workspace:committed');

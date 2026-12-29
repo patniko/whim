@@ -82,16 +82,12 @@ export const WEB_ACCESS: Record<IpcCommandChannel, WebAccess> = {
   'voice:transcribe': 'allow',
 
   // ── Settings — reachable, but filtered by key ──
-  // Settings carry sandbox defaults, CLI selection and remote access itself,
-  // so these are *not* open channels: settings-access.ts allowlists which keys
+  // Settings carry sandbox defaults, the updater and remote access itself, so
+  // these are *not* open channels: settings-access.ts allowlists which keys
   // may be read and which may be written, and the gateway refuses the rest.
-  // The channel has to be reachable because the renderer cannot boot without
-  // reading `workspace_root`.
   'settings:get': 'allow',
+  'settings:set': 'allow',
   'fonts:list': 'desktop-only',
-  // Writes stay denied: the desktop setter respawns the CLI and reconfigures
-  // the updater, which is more than a browser should reach.
-  'settings:set': 'deny',
   'web-remote:get-state': 'deny',
   'web-remote:set-enabled': 'deny',
   'web-remote:set-config': 'deny',
@@ -160,8 +156,7 @@ export const WEB_ACCESS: Record<IpcCommandChannel, WebAccess> = {
   'canvas:has-content': 'allow',
   'canvas:write': 'allow',
   'canvas:close': 'allow',
-  // Signature assumes a local file path; needs an upload endpoint first.
-  'canvas:paste-file': 'deny',
+  'canvas:paste-file': 'allow',
   'canvas:resolve-attachment': 'allow',
   'canvas:fetch-link-meta': 'allow',
   'canvas:history': 'allow',
@@ -258,7 +253,11 @@ export function webAccessFor(channel: string): WebAccess | null {
   return (WEB_ACCESS as Record<string, WebAccess | undefined>)[channel] ?? null;
 }
 
-/** Channels that are safe to expose remotely, in declaration order. */
-export function webAllowedChannels(): IpcCommandChannel[] {
-  return (Object.keys(WEB_ACCESS) as IpcCommandChannel[]).filter((channel) => WEB_ACCESS[channel] === 'allow');
-}
+/**
+ * Commands whose last argument is a file or a recording. Browsers send those as
+ * bytes to `/api/upload`; as JSON numbers they would be four times the size.
+ */
+export const UPLOAD_CHANNELS: readonly string[] = ['canvas:paste-file', 'voice:transcribe'];
+
+/** The most a browser can send at once, matching the attachment limit in main/workspace.ts. */
+export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
