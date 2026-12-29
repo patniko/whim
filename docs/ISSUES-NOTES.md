@@ -27,7 +27,7 @@ Each entry:
 - Actual: Scroll position keeps getting pulled back down during streaming, making it hard to read.
 - Repro steps: Open agent chat side pane, send a message that takes a while to process, try scrolling up while it's streaming.
 - Notes:
-- Status: unprocessed
+- Status: fixed
 
 ## [2026-09-13] Remove "earlier" / "later" / "latest" message navigation buttons
 - Area: agent chat window (main side pane)
@@ -36,7 +36,7 @@ Each entry:
 - Actual: Buttons are present and considered clutter.
 - Repro steps: Open agent chat side pane.
 - Notes:
-- Status: unprocessed
+- Status: fixed
 
 ## [2026-09-13] Default "remote"/cloud sync should be off unless explicitly enabled
 - Area: client settings / session sync
@@ -54,4 +54,4 @@ Each entry:
 - Actual: Pinning the side panel also makes an open, unpinned canvas stay on top.
 - Repro steps: Open a canvas and leave its pin disabled; pin the main side panel; focus another application and observe that the canvas remains above it.
 - Notes: Regression of the canvas/pane z-order work in commit `81ff6d0` (2026-05-19). Its `shouldCanvasBeOnTop()` policy explicitly returns true when the main side panel is pinned, but that behavior is no longer desired.
-- Status: fixed locally
+- Status: fixed

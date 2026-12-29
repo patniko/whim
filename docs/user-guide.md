@@ -99,7 +99,14 @@ first.
 
 ### Version history
 
-VERSION_HISTORY
+Choose **Version history** in the **⋯** menu to see earlier versions by date, read one, or bring it back. whim keeps a
+version each time you finish editing. Your current text is kept before an old version returns, so you can change your mind.
+
+This uses Git. In a new, empty folder whim sets it up for you. If your folder already had files in it, the same menu offers
+to turn it on: a copy of everything in the folder is then saved, except attachments and files over 50 MB.
+
+If the folder is connected to a repository, for example on GitHub, the bottom of the pane shows whether it's up to date and
+lets you push and pull. That's also how you use one workspace on two computers.
 
 ### Share a canvas
 

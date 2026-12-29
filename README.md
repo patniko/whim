@@ -32,7 +32,7 @@ page of its own, and can put a GitHub Copilot agent to work on it.
 - **Use it from a browser.** Optional access from your phone or another computer, protected by pairing and HTTPS.
 - **Keep work and personal apart** with profiles, each with its own folder and color.
 
-Everything you write stays in a folder you choose, as Markdown files with Git history.
+Everything you write stays in a folder you choose, as Markdown files, with a version history in Git.
 
 ## Install
 
