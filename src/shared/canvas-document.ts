@@ -39,10 +39,18 @@ const COMMENTS_START_RE = /^:::(?:whim|documint)-comments[ \t]*$/;
 const COMMENTS_END_RE = /^:::[ \t]*$/;
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
+/** Agents can write these by hand, so check the parts the app relies on. */
+function isThread(value: unknown): value is CommentThread {
+  const thread = value as Partial<CommentThread> | null;
+  return typeof thread?.id === 'string' && typeof thread.quote === 'string'
+    && Array.isArray(thread.comments) && thread.comments.every((comment) => typeof comment?.body === 'string');
+}
+
 function parseThreads(json: string): CommentThread[] | null {
   try {
     const value: unknown = JSON.parse(json);
-    return Array.isArray(value) ? value as CommentThread[] : null;
+    if (!Array.isArray(value) || !value.every(isThread)) return null;
+    return value.map((thread) => ({ ...thread, anchor: thread.anchor ?? {} }));
   } catch {
     return null;
   }
@@ -89,7 +97,8 @@ export function splitComments(content: string): { body: string; threads: Comment
 /** Put the comments block back after the Markdown. */
 export function joinComments(body: string, threads: readonly CommentThread[]): string {
   if (threads.length === 0) return body;
-  return `${body.trimEnd()}\n\n${COMMENTS_START}\n${JSON.stringify(threads, null, 2)}\n:::\n`;
+  const block = `\n\n${COMMENTS_START}\n${JSON.stringify(threads, null, 2)}\n:::\n`;
+  return body.trimEnd() + (body.includes('\r\n') ? block.replace(/\n/g, '\r\n') : block);
 }
 
 export function splitCanvasDocument(content: string): CanvasDocument {
@@ -99,6 +108,49 @@ export function splitCanvasDocument(content: string): CanvasDocument {
 
 export function joinCanvasDocument({ properties, body, threads }: CanvasDocument): string {
   return properties + joinComments(body, threads);
+}
+
+/** The key a line of the properties block starts, or null for a comment or part of a value. */
+function propertyKey(line: string): string | null {
+  const match = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)'|(?!-(?:\s|$))([^\s#"'][^:]*?))[ \t]*:(?=\s|$)/.exec(line);
+  return match && (match[1] ?? match[2]?.replace(/''/g, "'") ?? match[3]);
+}
+
+const sameValue = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/**
+ * Change a properties block to hold `next`, rewriting only the lines of the
+ * properties that differ. Returns null when the block can't be read.
+ */
+export function editProperties(properties: string, next: Record<string, unknown>): string | null {
+  const current = tryParseFrontmatter(properties)?.frontmatter;
+  if (!current) return null;
+  const text = splitFrontmatter(properties)?.yaml ?? '';
+  if (!text.trim()) return serializeFrontmatter(next, '');
+
+  const eol = properties.includes('\r\n') ? '\r\n' : '\n';
+  const lines = text.split(/\r?\n/);
+  const keys = [...new Set([...Object.keys(current), ...Object.keys(next)])];
+  for (const key of keys.filter((key) => !sameValue(current[key], next[key]))) {
+    const written = serializeFrontmatter({ [key]: next[key] }, '').split('\n').slice(1, -2);
+    const start = lines.findIndex((line) => propertyKey(line) === key);
+    if (start < 0) {
+      lines.push(...written);
+      continue;
+    }
+    let end = start + 1;
+    while (end < lines.length && propertyKey(lines[end]) === null) end++;
+    // Blank lines and comments above the next property belong to that one. An
+    // indented `#` is part of a longer value.
+    while (/^(?:#|\s*$)/.test(lines[end - 1])) end--;
+    lines.splice(start, end - start, ...written);
+  }
+  if (!lines.some((line) => line.trim())) return '';
+
+  const edited = properties.replace(text, () => lines.join(eol));
+  // YAML can write a property in ways the lines above don't cover, so check.
+  const result = tryParseFrontmatter(edited)?.frontmatter;
+  return result && keys.every((key) => sameValue(result[key], next[key])) ? edited : serializeFrontmatter(next, '');
 }
 
 /** Three-way merge of plain text; the caller picks one that suits its thread. */
@@ -118,7 +170,7 @@ async function mergeProperties(base: string, ours: string, theirs: string, merge
   const merged = Object.fromEntries(
     [...new Set([...Object.keys(t), ...Object.keys(o)])].map((key) => [key, pick(b[key], o[key], t[key])]),
   );
-  return serializeFrontmatter(merged, '');
+  return editProperties(theirs, merged) ?? serializeFrontmatter(merged, '');
 }
 
 function mergeCommentList(base: Comment[], ours: Comment[], theirs: Comment[]): Comment[] {

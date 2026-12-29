@@ -51,7 +51,8 @@ export function deriveMarkdownTitle(
   maxLength = MAX_SPACE_TITLE_LENGTH,
 ): string {
   const title = extractMarkdownTitleInfo(markdown)?.title || normalizeTitle(fallback) || DEFAULT_MARKDOWN_TITLE;
-  return truncateMarkdownTitle(title, maxLength);
+  // The editor writes `2 \* 3` for a title that reads `2 * 3`.
+  return truncateMarkdownTitle(title.replace(/\\([!-/:-@[-`{-~])/g, '$1'), maxLength);
 }
 
 export function formatMarkdownH1(title: string): string {

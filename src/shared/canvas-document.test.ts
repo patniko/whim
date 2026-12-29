@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  joinCanvasDocument, joinComments, mergeCanvasDocuments, splitCanvasDocument, splitComments, type CommentThread,
+  editProperties, joinCanvasDocument, joinComments, mergeCanvasDocuments, splitCanvasDocument, splitComments, type CommentThread,
 } from './canvas-document';
 import { merge3 } from './text-merge';
 
@@ -28,10 +28,49 @@ describe('splitting a canvas document', () => {
     expect(real.threads.map(({ id }) => id)).toEqual(['real']);
   });
 
+  it('leaves comments in a shape it does not know in the text', () => {
+    for (const json of ['[null]', '[{"id":"a"}]', '[{"id":"a","quote":"x","comments":[null]}]']) {
+      const content = `Body\n\n:::whim-comments\n${json}\n:::\n`;
+      expect(splitComments(content)).toEqual({ body: content, threads: [] });
+    }
+  });
+
   it('keeps text added after the comments block', () => {
     const { body, threads } = splitComments(`${joinComments('Body', [thread('a')])}\nAdded by an agent.`);
     expect(body).toBe('Body\n\n\nAdded by an agent.');
     expect(threads).toHaveLength(1);
+  });
+});
+
+describe('editing properties', () => {
+  const block = [
+    '---', '# Owned by the web team', "name: 'Old: name'", 'version: 1.10', 'date: 2026-01-05', 'empty:', '',
+    'instructions: |', '  # Steps', '  Do it.', '  # Done', '# Tags for search', 'tags:', '- a', '- b', '---', '',
+  ].join('\n');
+  const values = {
+    name: 'Old: name', version: 1.1, date: '2026-01-05', empty: null, instructions: '# Steps\nDo it.\n# Done\n', tags: ['a', 'b'],
+  };
+
+  it('rewrites only the properties that changed', () => {
+    expect(editProperties(block, { ...values, name: 'New', instructions: 'Wait.' }))
+      .toBe(block.replace("'Old: name'", 'New').replace('|\n  # Steps\n  Do it.\n  # Done', 'Wait.'));
+    expect(editProperties(block, { ...values, tags: undefined })).toBe(block.replace('tags:\n- a\n- b\n', ''));
+    expect(editProperties(block, { ...values, owner: 'me' })).toBe(block.replace('- b\n', '- b\nowner: me\n'));
+    expect(editProperties(block, values)).toBe(block);
+  });
+
+  it('keeps Windows line endings', () => {
+    expect(editProperties('---\r\na: 1\r\nb: 2\r\n---\r\n', { a: 'x\ny', b: 2 })).toBe('---\r\na: |-\r\n  x\r\n  y\r\nb: 2\r\n---\r\n');
+  });
+
+  it('adds a first property, removes the last, and rewrites a layout it cannot edit in place', () => {
+    expect(editProperties('', { skills: ['a'] })).toBe('---\nskills:\n  - a\n---\n');
+    expect(editProperties('---\na: 1\n---\n', {})).toBe('');
+    expect(editProperties('---\n{ a: 1, b: 2 }\n---\n', { a: 1, b: 3 })).toBe('---\na: 1\nb: 3\n---\n');
+  });
+
+  it('leaves properties it cannot read alone', () => {
+    expect(editProperties('---\ntitle: [unfinished\n---\n', { title: 'x' })).toBeNull();
   });
 });
 
@@ -78,6 +117,13 @@ describe('merging canvas documents', () => {
       '---\nowner: a\nstatus: draft\n---\nBody', '---\nowner: a\nstatus: final\n---\nBody', '---\nowner: b\nstatus: review\n---\nBody',
     );
     expect(properties).toBe('---\nowner: b\nstatus: final\n---\n');
+  });
+
+  it('keeps comments and formatting when both sides changed a property', async () => {
+    const { properties } = await merge(
+      '---\n# note\nversion: 1.10\na: 1\nb: 1\n---\n', '---\nversion: 1.10\na: 2\nb: 1\n---\n', '---\n# note\nversion: 1.10\na: 1\nb: 2\n---\n',
+    );
+    expect(properties).toBe('---\n# note\nversion: 1.10\na: 2\nb: 2\n---\n');
   });
 
   it('keeps the properties text as written when only the body changed', async () => {
