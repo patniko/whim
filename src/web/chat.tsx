@@ -132,7 +132,7 @@ function useConversationScroll(chat: OpenChat) {
 const Row = memo(function Row({ row, documentId }: { row: Bubble; documentId?: string }) {
   switch (row.kind) {
     case 'user': return <div className="bubble mine">{row.text}</div>;
-    case 'assistant': return <div className="bubble"><RichText text={row.text} documentId={documentId} /></div>;
+    case 'assistant': return <div className="bubble"><RichText text={row.text} documentId={documentId} answer /></div>;
     case 'reasoning': return <div className="reasoning">{row.text}</div>;
     case 'tool': return (
       <div className={`tool ${row.status}`}>
@@ -194,7 +194,7 @@ function CloudAgent({ worker }: { worker: AgentListAllItem }) {
   const url = job?.pullRequest?.url ?? job?.url ?? '';
   return (
     <div className="scroll">
-      <RichText text={worker.summary} />
+      <RichText text={worker.summary} answer />
       <p className="hint">This worker runs on GitHub. Follow up on it there.</p>
       {url.startsWith('https://') && (
         <a href={url} target="_blank" rel="noopener noreferrer">{job?.pullRequest ? 'Open pull request' : 'Open on GitHub'}</a>

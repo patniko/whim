@@ -21,8 +21,12 @@ function attachmentUrl(documentId: string, address: string): string {
   return `/api/attachment?${new URLSearchParams({ spaceId: documentId, path })}`;
 }
 
-/** Formatted Markdown. `documentId` says which canvas its links and pictures are relative to. */
-export function RichText({ text, documentId }: { text: string; documentId?: string }) {
+/**
+ * Formatted Markdown. `documentId` says which canvas its links and pictures are
+ * relative to. In an agent's `answer`, pictures from the web are only offered:
+ * loading one could give away what the agent knows.
+ */
+export function RichText({ text, documentId, answer }: { text: string; documentId?: string; answer?: boolean }) {
   const { client, notify, openCanvas } = useWhim();
 
   const components = useMemo<Components>(() => {
@@ -58,11 +62,14 @@ export function RichText({ text, documentId }: { text: string; documentId?: stri
         if (relative && VIDEO_RE.test(href)) return <>{children} <video controls playsInline preload="metadata" src={url} /></>;
         return <a href={url} target="_blank" rel="noopener noreferrer">{children}</a>;
       },
-      img: ({ src, alt = '' }) => (
-        <img src={documentId && typeof src === 'string' && isRelative(src) ? attachmentUrl(documentId, src) : src} alt={alt} loading="lazy" />
-      ),
+      img: ({ src, alt = '' }) => {
+        if (typeof src !== 'string' || !src) return <>{alt}</>;
+        const relative = isRelative(src);
+        if (answer && !relative) return WEB_RE.test(src) ? <a href={src} target="_blank" rel="noopener noreferrer">{alt || src}</a> : <>{alt}</>;
+        return <img src={documentId && relative ? attachmentUrl(documentId, src) : src} alt={alt} loading="lazy" />;
+      },
     };
-  }, [client, documentId, notify, openCanvas]);
+  }, [answer, client, documentId, notify, openCanvas]);
 
   return (
     <div className="markdown">

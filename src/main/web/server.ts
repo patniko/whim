@@ -17,6 +17,7 @@ import type {
   WebRemoteTlsState,
 } from '../../shared/ipc-contract';
 import { MAX_UPLOAD_BYTES, UPLOAD_CHANNELS } from '../../shared/web-access';
+import { PAGE_POLICY } from '../page-policy';
 import {
   ensureWebRemoteToken,
   getConfig,
@@ -876,21 +877,7 @@ function securityHeaders(): Record<string, string> {
   };
 }
 
-const CONTENT_SECURITY_POLICY = [
-  "default-src 'self'",
-  // The bundled app uses inline styles; scripts stay same-origin only.
-  "script-src 'self'",
-  "style-src 'self' 'unsafe-inline'",
-  // Canvases can show pictures from the web, as they do on the desktop.
-  "img-src 'self' https: data: blob:",
-  "media-src 'self' blob:",
-  "font-src 'self' data:",
-  "connect-src 'self' ws: wss:",
-  "frame-ancestors 'none'",
-  "base-uri 'none'",
-  "form-action 'none'",
-  "object-src 'none'",
-].join('; ');
+const CONTENT_SECURITY_POLICY = [...PAGE_POLICY, "connect-src 'self' ws: wss:"].join('; ');
 
 /** Only the desktop can turn a sandbox off, so browsers aren't offered that answer to a prompt. */
 function toBrowserJson(value: unknown): string {

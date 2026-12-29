@@ -134,28 +134,38 @@ const disk: Required<Omit<SessionFsProvider, 'sqlite' | 'readFileRange'>> = {
  * File system for a session that must leave no trace. The runtime sends every
  * file operation here, its own records and the agent's file tools alike: records
  * stay in memory, and the user's files are the real ones on disk.
+ *
+ * `check` is asked before a file of the user is touched, and throws to refuse.
  */
-export function createEphemeralSessionFs(): SessionFsProvider {
+export function createEphemeralSessionFs(
+  check?: (target: string, access: 'read' | 'write') => Promise<void>,
+): SessionFsProvider {
   const memory = new MemoryFiles();
-  const store = (target: string) => {
+  const isRecord = (target: string) => {
     const resolved = path.resolve(target);
-    return resolved === EPHEMERAL_STATE_PATH || resolved.startsWith(EPHEMERAL_STATE_PATH + path.sep) ? memory : disk;
+    return resolved === EPHEMERAL_STATE_PATH || resolved.startsWith(EPHEMERAL_STATE_PATH + path.sep);
+  };
+  const store = async (target: string, access: 'read' | 'write') => {
+    if (isRecord(target)) return memory;
+    await check?.(target, access);
+    return disk;
   };
   return {
-    readFile: file => store(file).readFile(file),
-    readFileBytes: file => store(file).readFileBytes(file),
-    writeFile: (file, content, mode) => store(file).writeFile(file, content, mode),
-    writeFileBytes: (file, content, mode) => store(file).writeFileBytes(file, content, mode),
-    appendFile: (file, content, mode) => store(file).appendFile(file, content, mode),
-    exists: target => store(target).exists(target),
-    stat: target => store(target).stat(target),
-    mkdir: (directory, recursive, mode) => store(directory).mkdir(directory, recursive, mode),
-    readdir: directory => store(directory).readdir(directory),
-    readdirWithTypes: directory => store(directory).readdirWithTypes(directory),
-    rm: (target, recursive, force) => store(target).rm(target, recursive, force),
+    readFile: async file => (await store(file, 'read')).readFile(file),
+    readFileBytes: async file => (await store(file, 'read')).readFileBytes(file),
+    writeFile: async (file, content, mode) => (await store(file, 'write')).writeFile(file, content, mode),
+    writeFileBytes: async (file, content, mode) => (await store(file, 'write')).writeFileBytes(file, content, mode),
+    appendFile: async (file, content, mode) => (await store(file, 'write')).appendFile(file, content, mode),
+    exists: async target => (await store(target, 'read')).exists(target),
+    stat: async target => (await store(target, 'read')).stat(target),
+    mkdir: async (directory, recursive, mode) => (await store(directory, 'write')).mkdir(directory, recursive, mode),
+    readdir: async directory => (await store(directory, 'read')).readdir(directory),
+    readdirWithTypes: async directory => (await store(directory, 'read')).readdirWithTypes(directory),
+    rm: async (target, recursive, force) => (await store(target, 'write')).rm(target, recursive, force),
     rename: async (source, destination) => {
-      if (store(source) !== store(destination)) throw failure('EXDEV', `cannot move '${source}' to '${destination}'`);
-      await store(source).rename(source, destination);
+      const files = await store(source, 'write');
+      if (files !== await store(destination, 'write')) throw failure('EXDEV', `cannot move '${source}' to '${destination}'`);
+      await files.rename(source, destination);
     },
   };
 }

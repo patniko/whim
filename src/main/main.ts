@@ -10,7 +10,7 @@ import { setUpPermissions } from './app-permissions';
 import { serveAppRequest } from './app-protocol';
 import { ARTIFACT_SCHEME_PRIVILEGES, registerArtifactProtocol } from './canvas/artifact-protocol';
 import { resolveSpaceLocation } from './canvas/space-location';
-import { getConfigValue, getResolvedHotkeys, loadConfig, takeSettingsWarning } from './config';
+import { getResolvedHotkeys, loadConfig, takeSettingsWarning } from './config';
 import { registerIpcHandlers } from './ipc';
 import { askUser } from './ipc/dialog-utils';
 import { announceToggleShortcutTaken } from './ipc/settings-handlers';
@@ -141,12 +141,9 @@ app.whenReady().then(async () => {
   registerUpdateHandlers();
   void attempt('Starting the updater', initAutoUpdater);
 
-  // whim's pages, and workspace attachments at copilot-whim://app/workspace/<space folder>/<path>.
   // The microphone needs a real origin, which file:// is not.
   protocol.handle('copilot-whim', request => serveAppRequest(
-    request, path.join(__dirname, '..', 'renderer'), getConfigValue('workspace'),
-    url => net.fetch(url),
-  ));
+    request, path.join(__dirname, '..', 'renderer'), url => net.fetch(url)));
   // Serve canvas artifacts from an isolated session on their own origin.
   registerArtifactProtocol(resolveSpaceLocation);
   setUpPermissions(session.defaultSession);

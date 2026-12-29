@@ -1,4 +1,6 @@
-import { defineTool } from '@microsoft/copilot-sdk';
+import { lookup } from 'dns/promises';
+import { BlockList, isIPv6 } from 'net';
+import { defineTool, type Tool } from '@microsoft/copilot-sdk';
 import { Readability } from '@mozilla/readability';
 import { parseHTML } from 'linkedom';
 
@@ -10,9 +12,34 @@ interface WebFetchArgs {
 
 const DEFAULT_MAX_LENGTH = 20_000;
 const FETCH_TIMEOUT_MS = 15_000;
+const MAX_REDIRECTS = 10;
 const MAX_RESPONSE_BYTES = 5 * 1024 * 1024; // 5 MB
 
-export const webFetchTool = defineTool<WebFetchArgs>('web_fetch', {
+/** Addresses of this computer, its network, and others that aren't on the public internet. */
+const LOCAL = new BlockList();
+for (const [network, prefix] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+  ['172.16.0.0', 12], ['192.168.0.0', 16], ['224.0.0.0', 3],
+] as const) LOCAL.addSubnet(network, prefix, 'ipv4');
+for (const [network, prefix] of [['::', 127], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]] as const) {
+  LOCAL.addSubnet(network, prefix, 'ipv6');
+}
+
+async function isLocal({ hostname }: URL): Promise<boolean> {
+  const addresses = await lookup(hostname.replace(/^\[|\]$/g, ''), { all: true });
+  return addresses.some(({ address }) => LOCAL.check(address, isIPv6(address) ? 'ipv6' : 'ipv4'));
+}
+
+/**
+ * Pages on the web are fetched without asking. `mayFetchLocally` decides about
+ * the user's own computer and network, where a page an agent was led to could
+ * find something that nobody else can reach.
+ */
+export function createWebFetchTool(mayFetchLocally: (url: string) => Promise<boolean>): Tool<WebFetchArgs> {
+  return defineTool<WebFetchArgs>('web_fetch', { ...WEB_FETCH, handler: args => webFetchHandler(args, mayFetchLocally) });
+}
+
+const WEB_FETCH = {
   description:
     'Fetch a URL and return its content as text. For HTML pages, extracts the main readable content. ' +
     'Use this to retrieve information from the web.',
@@ -36,10 +63,9 @@ export const webFetchTool = defineTool<WebFetchArgs>('web_fetch', {
   },
   overridesBuiltInTool: true,
   skipPermission: true,
-  handler: webFetchHandler,
-});
+};
 
-export async function webFetchHandler(args: WebFetchArgs): Promise<string> {
+export async function webFetchHandler(args: WebFetchArgs, mayFetchLocally: (url: string) => Promise<boolean>): Promise<string> {
   const { url, raw = false } = args;
   const maxLength = Math.min(args.maxLength ?? DEFAULT_MAX_LENGTH, 100_000);
 
@@ -59,16 +85,31 @@ export async function webFetchHandler(args: WebFetchArgs): Promise<string> {
   }
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
-    const response = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; whim)',
-        Accept: 'text/html, application/xhtml+xml, text/plain, */*',
-      },
-      redirect: 'follow',
-    });
+    let response: Response;
+    for (let redirects = 0; ; redirects++) {
+      if (await isLocal(parsed) && !await mayFetchLocally(parsed.href)) {
+        return `Error: ${parsed.href} is on the user's own computer or network, and they did not allow it.`;
+      }
+      // Time spent waiting for the user doesn't count.
+      clearTimeout(timeout);
+      timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+      response = await fetch(parsed, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; whim)',
+          Accept: 'text/html, application/xhtml+xml, text/plain, */*',
+        },
+        redirect: 'manual',
+      });
+      const location = response.status >= 300 && response.status < 400 && response.headers.get('location');
+      if (!location) break;
+      if (redirects === MAX_REDIRECTS) return 'Error: Too many redirects.';
+      await response.body?.cancel();
+      parsed = new URL(location, parsed);
+      if (!['http:', 'https:'].includes(parsed.protocol)) return 'Error: Only http and https URLs are supported.';
+    }
 
     if (!response.ok) {
       return `Error: HTTP ${response.status} ${response.statusText}`;

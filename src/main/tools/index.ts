@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import type { Tool } from '@microsoft/copilot-sdk';
 import type { AgentRecord } from '../agents/agent-registry';
 import type { InteractionBroker } from '../agents/interaction-broker';
@@ -8,7 +9,7 @@ import { createListSpacesTool } from './list-spaces';
 import { createListWorkersTool } from './list-workers';
 import { createSendWorkerMessageTool } from './send-worker-message';
 import { createSetYoloAgentTool } from './set-yolo-agent';
-import { webFetchTool } from './web-fetch';
+import { createWebFetchTool } from './web-fetch';
 import type { WhimToolContext } from './whim-tool-types';
 
 /**
@@ -22,7 +23,9 @@ export function getCustomTools(
   workspace?: Omit<WhimToolContext, 'agentId' | 'broker'>,
 ): Tool<any>[] {
   const tools: Tool<any>[] = [createAskUserTool(record, broker)];
-  if (!record.sandbox || record.sandbox.policy.allowWebFetch) tools.push(webFetchTool);
+  if (!record.sandbox || record.sandbox.policy.allowWebFetch) {
+    tools.push(createWebFetchTool(url => mayFetchLocally(url, record, broker)));
+  }
   if (workspace && !record.sandbox) {
     const context: WhimToolContext = { ...workspace, agentId: record.agentId, broker };
     tools.push(
@@ -35,4 +38,15 @@ export function getCustomTools(
     );
   }
   return tools;
+}
+
+/** Whether an agent may open a page on the user's own computer or network. */
+async function mayFetchLocally(url: string, record: AgentRecord, broker: InteractionBroker): Promise<boolean> {
+  if (record.sandbox?.state === 'on' && !record.sandbox.policy.allowLocalNetwork) return false;
+  const { refused } = record;
+  const decision = await broker.requestPermission(
+    record, { kind: 'url', url, intention: 'Open a page on your own computer or network' }, { requestId: randomUUID() });
+  // Unlike other refusals, this one doesn't end the agent's turn.
+  record.refused = refused;
+  return (decision.kind === 'attributed' ? decision.result : decision).kind === 'approve-once';
 }

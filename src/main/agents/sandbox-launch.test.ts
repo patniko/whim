@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { PermissionRequest } from '@microsoft/copilot-sdk';
@@ -6,7 +7,8 @@ import { DEFAULT_SANDBOX_POLICY, type AgentPersona, type SandboxPolicy } from '.
 
 vi.mock('electron', () => ({ app: { getPath: () => path.join(os.tmpdir(), 'whim-sandbox-launch-test') } }));
 
-import { allowsWriting, buildRuntimeSandboxConfig, createSandbox, sandboxBlock, sandboxInstructions } from './sandbox-launch';
+import { createEphemeralSessionFs } from './ephemeral-session-fs';
+import { allowsWriting, buildRuntimeSandboxConfig, createSandbox, requireNoWayOut, sandboxBlock, sandboxInstructions } from './sandbox-launch';
 
 const policy: SandboxPolicy = {
   scopeToSpaceFolder: true,
@@ -74,4 +76,32 @@ describe('allowsWriting', () => {
     expect(writes({ scopeToSpaceFolder: true, extraDeniedPaths: [path.resolve('/ws')] })).toBe(false);
     expect(writes({ extraReadwritePaths: ['~/notes'] }, path.join(os.homedir(), 'notes', 'canvas.md'))).toBe(true);
   });
+});
+
+// The runtime can't see that a path is a link when a session has its own file system.
+it.skipIf(process.platform === 'win32')('keeps an ephemeral agent from leaving its sandbox through a link', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'whim-links-')));
+  const [space, outside] = [path.join(root, 'space'), path.join(root, 'outside')];
+  for (const folder of [outside, path.join(space, '.git', 'hooks'), path.join(space, 'notes')]) fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(outside, 'a.txt'), 'private');
+  const link = (name: string, to: string) => { fs.symlinkSync(to, path.join(space, name)); return path.join(space, name); };
+  const sandbox = createSandbox(persona(), 'local')!;
+  const files = createEphemeralSessionFs((target, access) => requireNoWayOut(sandbox, space, target, access));
+  const refused = expect.objectContaining({ code: 'EACCES' });
+  try {
+    const out = path.join(link('out', outside), 'a.txt');
+    await expect(files.readFile(out)).rejects.toEqual(refused);
+    await expect(files.writeFile(link('later', path.join(outside, 'new.txt')), 'x')).rejects.toEqual(refused);
+    await expect(files.writeFile(path.join(link('hooks', path.join(space, '.git', 'hooks')), 'post-commit'), 'x')).rejects.toEqual(refused);
+    expect(fs.readdirSync(outside)).toEqual(['a.txt']);
+
+    await files.writeFile(path.join(link('alias', path.join(space, 'notes')), 'b.txt'), 'x');
+    expect(fs.readFileSync(path.join(space, 'notes', 'b.txt'), 'utf-8')).toBe('x');
+    // The runtime has asked the user about this one, by its real name.
+    expect(await files.readFile(path.join(outside, 'a.txt'))).toBe('private');
+    sandbox.state = 'off';
+    expect(await files.readFile(out)).toBe('private');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

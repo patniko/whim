@@ -14,7 +14,7 @@ import { describeWorkerControl } from '../tools/worker-control';
 import type { AgentRecord, AgentRegistry } from './agent-registry';
 import { createEphemeralSessionFs } from './ephemeral-session-fs';
 import type { InteractionBroker } from './interaction-broker';
-import { buildRuntimeSandboxConfig, requireSandboxSupport, sandboxInstructions } from './sandbox-launch';
+import { buildRuntimeSandboxConfig, requireNoWayOut, requireSandboxSupport, sandboxInstructions } from './sandbox-launch';
 
 export const COPILOT_NOT_RUNNING = 'Copilot is not running. Restart whim and try again.';
 export const LAUNCH_CANCELLED = 'This worker was stopped before it started.';
@@ -139,7 +139,8 @@ function buildSessionConfig(
     ...canvas,
     ...(record.ephemeral && record.runLocation !== 'cloud' ? {
       state: {
-        createSessionFsProvider: () => createEphemeralSessionFs(),
+        createSessionFsProvider: () => createEphemeralSessionFs(
+          sandbox && ((target, access) => requireNoWayOut(sandbox, workingDir, target, access))),
         enableCrossSessionStore: false,
         embeddingCacheStorage: 'in-memory',
         memory: { enabled: false },

