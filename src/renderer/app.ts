@@ -62,6 +62,7 @@ import {
   mountCanvasWorkerPanel, unmountCanvasWorkerPanel, isCanvasChatPaneOpen, closeCanvasChatPane,
 } from './canvas/lazy-mount';
 import { normalizeMentionLaunchText } from './canvas/editor/mentions';
+import { markdownLink } from './canvas/text-editor';
 import type { MentionEvent } from './canvas/MarkdownCanvas';
 import type { CanvasAgentInteraction, CanvasPresence, CanvasUser, CanvasDecoration, CanvasThreadAgentStatus } from './canvas/types';
 import { loadChatFeature, mountChat, unmountChat } from './chat/lazy-mount';
@@ -2180,7 +2181,7 @@ onCanvasAction('canvas-new-page', ['space', 'page'], createPage);
 /** Move the selection to a page of its own and leave a link in its place. */
 function extractToPage(spaceId: string, markdown: string, replaceSelection: (markdown: string) => void): void {
   attempt("whim couldn't move that to a page. Try again.", async () => {
-    const title = markdown.replace(/[^\p{L}\p{N}\s'-]+/gu, ' ').trim().split(/\s+/).slice(0, 5).join(' ') || 'Page';
+    const title = deriveMarkdownTitle(markdown, 'Page').split(' ').slice(0, 5).join(' ');
     // Page names become file names, which take Latin letters and digits only.
     const name = /[a-z0-9]/i.test(title) ? title : 'Page';
     let made = await whimAPI.createPage(spaceId, name);
@@ -2192,7 +2193,7 @@ function extractToPage(spaceId: string, markdown: string, replaceSelection: (mar
     const saved = await fillDocument(id, ensureMarkdownH1Title(markdown, title).content);
     // The text leaves this document only once it is safe in the other one.
     if (!saved.success) throw new Error('fill_failed');
-    replaceSelection(`[${title}](${made.page}.md)`);
+    replaceSelection(markdownLink(title, `${made.page}.md`));
     openPage(spaceId, made.page, title);
   });
 }
