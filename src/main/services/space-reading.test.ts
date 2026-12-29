@@ -69,6 +69,20 @@ it('reads a space later, counting from when it was written, also after a restart
   expect(isWaitingForCopilot(id)).toBe(false);
 });
 
+it('applies what it found unless the user set a date in the meantime', async () => {
+  const [attached, dated] = [await write('# Call Acme'), await write('# Call Contoso')];
+  vi.mocked(parseSpaceWithAI).mockImplementationOnce(async () => {
+    await updateSpace(attached.id, { attachments: [{ filename: 'plan.pdf' }] as never });
+    return due;
+  }).mockImplementationOnce(async () => {
+    await updateSpace(dated.id, { due_at: 'Friday' });
+    return due;
+  });
+  await readSpace(attached);
+  await readSpace(dated);
+  expect([await getSpace(attached.id), await getSpace(dated.id)]).toMatchObject([{ due_at: 'tomorrow at 9' }, { due_at: 'Friday' }]);
+});
+
 it('keeps a date the user has set since, and forgets a deleted space', async () => {
   vi.mocked(parseSpaceWithAI).mockRejectedValue(offline);
   const [dated, deleted] = [await write('# Call Acme'), await write('# Call Contoso')];
@@ -104,15 +118,20 @@ it('keeps trying, less and less often, and reads all of them once one gets throu
   const asked = () => vi.mocked(parseSpaceWithAI).mock.calls.length;
   const after = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); await new Promise(resolve => setImmediate(resolve)); };
 
-  await after(59_000);
-  await vi.waitFor(() => expect(asked()).toBe(2));
+  await after(29_000);
+  expect(asked()).toBe(2);
   await after(2_000);
   await vi.waitFor(() => expect(asked()).toBe(3));
+  await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(0));
+  await after(58_000);
+  expect(asked()).toBe(3);
+  await after(3_000);
+  await vi.waitFor(() => expect(asked()).toBe(4));
 
   // Without a network there is nobody to ask.
   app.online = false;
   await after(600_000);
-  expect(asked()).toBe(3);
+  expect(asked()).toBe(4);
 
   app.online = true;
   vi.mocked(parseSpaceWithAI).mockResolvedValue(due);

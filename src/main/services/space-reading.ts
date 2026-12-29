@@ -11,6 +11,7 @@ import { net } from 'electron';
 import type { Space } from '../../shared/types';
 import { parseSpaceWithAI } from '../ai';
 import { writeFileAtomic } from '../atomic-file';
+import { getConfigValue } from '../config';
 import { notifyAllWindows } from '../notify';
 import { observeProducer } from '../producer-tasks';
 import { getSpace, isInitialized, updateSpaceCAS } from '../storage';
@@ -23,12 +24,13 @@ const FIRST_RETRY_MS = 30_000;
 const LONGEST_RETRY_MS = 30 * 60_000;
 
 interface WaitingList {
-  workspace: string;
+  /** Null until a workspace has opened. */
+  workspace: string | null;
   /** Space ids, each with when its text was written. */
   spaces: Map<string, string>;
 }
 
-let waiting: WaitingList = { workspace: '', spaces: new Map() };
+let waiting: WaitingList = { workspace: null, spaces: new Map() };
 let timer: ReturnType<typeof setTimeout> | undefined;
 let retryAfterMs = FIRST_RETRY_MS;
 let retrying = false;
@@ -48,6 +50,7 @@ function load(workspace: string): WaitingList['spaces'] {
 }
 
 function save({ workspace, spaces }: WaitingList): void {
+  if (!workspace) return;
   const file = listPath(workspace);
   try {
     if (spaces.size === 0) return fs.rmSync(file, { force: true });
@@ -94,10 +97,8 @@ function retry(): void {
 
 function retryLater(): void {
   clearTimeout(timer);
-  if (waiting.spaces.size === 0) return;
-  const online = net.isOnline();
-  timer = setTimeout(retry, online ? retryAfterMs : FIRST_RETRY_MS);
-  if (online) retryAfterMs = Math.min(retryAfterMs * 2, LONGEST_RETRY_MS);
+  // Looking for a network costs nothing, so that doesn't slow down.
+  if (waiting.spaces.size > 0) timer = setTimeout(retry, net.isOnline() ? retryAfterMs : FIRST_RETRY_MS);
 }
 
 async function readAll(): Promise<void> {
@@ -109,7 +110,9 @@ async function readAll(): Promise<void> {
     for (const [id, writtenAt] of list.spaces) {
       const space = await getSpace(id);
       if (space && (space.status === 'done' || !space.due_at)) {
-        if (!await read(space, writtenAt, list)) break;
+        if (await read(space, writtenAt, list)) continue;
+        retryAfterMs = Math.min(retryAfterMs * 2, LONGEST_RETRY_MS);
+        break;
       } else {
         // Deleted, or the user has set a date.
         list.spaces.delete(id);
@@ -150,7 +153,11 @@ async function ask(space: Space, writtenAt: string): Promise<string | null> {
     return null;
   }
   const { description, client, due_at, due_at_utc } = await parseSpaceWithAI(space.body || space.description, new Date(writtenAt));
-  // Doesn't apply when the space was changed in the meantime, such as by setting a date.
-  if (await updateSpaceCAS(space.id, space.updated_at, { client, due_at, due_at_utc })) scheduleAutoCommit(waiting.workspace);
+  const current = await getSpace(space.id);
+  // Finished or deleted by now, or the user has set a date.
+  if (!current || current.status === 'done' || current.due_at) return null;
+  await updateSpaceCAS(space.id, current.updated_at, { client, due_at, due_at_utc });
+  const workspace = getConfigValue('workspace');
+  if (workspace) scheduleAutoCommit(workspace);
   return description;
 }
