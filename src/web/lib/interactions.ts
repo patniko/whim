@@ -1,93 +1,81 @@
-import type { IpcEvents } from '../../shared/ipc-contract';
+import type { AgentPendingInteractions, IpcEvents } from '../../shared/ipc-contract';
 
-/**
- * An agent can block on three different questions, not just permission
- * approvals: a free-form/multiple-choice question, an MCP elicitation, and a
- * sandbox block.  Only approvals are carried on `agent:list-all`; the other
- * three exist purely as events, so the remote UI has to track them itself or
- * an agent that asks mid-run is unanswerable from a browser.
- */
-export type PendingInteraction =
-  | { kind: 'user-input'; agentId: string; requestId: string; question: string; choices: string[]; allowFreeform: boolean }
-  | { kind: 'elicitation'; agentId: string; requestId: string; message: string; mode: 'form' | 'url'; source: string | null }
-  | { kind: 'sandbox'; agentId: string; requestId: string; target: string; toolName: string | null; intention: string | null; decisions: Array<'allow-once' | 'allow-for-session' | 'disable'> };
+/** Something a worker is waiting for the user to answer, in the shape of the event that announced it. */
+export type Prompt =
+  | ({ type: 'approval' } & IpcEvents['agent:approval-needed'])
+  | ({ type: 'question' } & IpcEvents['agent:user-input-requested'])
+  | ({ type: 'input' } & IpcEvents['agent:elicitation-requested'])
+  | ({ type: 'sandbox' } & IpcEvents['agent:sandbox-blocked']);
 
-/** agentId → the questions that agent is currently blocked on. */
-export type InteractionMap = Record<string, PendingInteraction[]>;
+const RAISED: Record<string, Prompt['type']> = {
+  'agent:approval-needed': 'approval',
+  'agent:user-input-requested': 'question',
+  'agent:elicitation-requested': 'input',
+  'agent:sandbox-blocked': 'sandbox',
+};
 
-function add(map: InteractionMap, item: PendingInteraction): InteractionMap {
-  const existing = map[item.agentId] ?? [];
-  if (existing.some((e) => e.requestId === item.requestId)) return map;
-  return { ...map, [item.agentId]: [...existing, item] };
+const RESOLVED = new Set([
+  'agent:approval-resolved', 'agent:user-input-resolved', 'agent:elicitation-resolved', 'agent:sandbox-resolved',
+]);
+
+/** The prompt an event announces, or null when it is about something else. */
+export function promptFromEvent(channel: string, payload: unknown): Prompt | null {
+  const type = RAISED[channel];
+  return type ? { ...(payload as object), type } as Prompt : null;
 }
 
-function remove(map: InteractionMap, agentId: string, requestId: string): InteractionMap {
-  const existing = map[agentId];
-  if (!existing) return map;
-  const next = existing.filter((e) => e.requestId !== requestId);
-  if (next.length === existing.length) return map;
-  const copy = { ...map };
-  if (next.length === 0) delete copy[agentId];
-  else copy[agentId] = next;
-  return copy;
+/** Everything workers were waiting for when whim was asked. */
+export function pendingPrompts(pending: AgentPendingInteractions): Prompt[] {
+  return [
+    ...pending.approvals.map((prompt) => ({ ...prompt, type: 'approval' as const })),
+    ...pending.userInputs.map((prompt) => ({ ...prompt, type: 'question' as const })),
+    ...pending.elicitations.map((prompt) => ({ ...prompt, type: 'input' as const })),
+    ...pending.sandboxBlocks.map((prompt) => ({ ...prompt, type: 'sandbox' as const })),
+  ];
 }
 
-/**
- * Fold one mirrored agent event into the pending-interaction map.  Returns the
- * same reference when nothing changed so React can skip re-rendering.
- */
-export function applyInteractionEvent(map: InteractionMap, channel: string, payload: unknown): InteractionMap {
-  switch (channel) {
-    case 'agent:user-input-requested': {
-      const p = payload as IpcEvents['agent:user-input-requested'];
-      return add(map, {
-        kind: 'user-input',
-        agentId: p.agentId,
-        requestId: p.requestId,
-        question: p.question,
-        choices: p.choices ?? [],
-        allowFreeform: p.allowFreeform !== false,
-      });
+/** Bring the list up to date with one event. Returns the same list when nothing changed. */
+export function applyPromptEvent(prompts: Prompt[], channel: string, payload: unknown): Prompt[] {
+  const raised = promptFromEvent(channel, payload);
+  if (!raised && !RESOLVED.has(channel)) return prompts;
+  const { requestId } = payload as { requestId: string };
+  const others = prompts.filter((prompt) => prompt.requestId !== requestId);
+  if (raised) return [...others, raised];
+  return others.length === prompts.length ? prompts : others;
+}
+
+const ACTIONS: Record<string, string> = {
+  shell: 'run a command',
+  write: 'change a file',
+  read: 'read a file',
+  url: 'open a web page',
+  'web-fetch': 'open a web page',
+  mcp: 'use a connected tool',
+};
+
+/** One line that says what is wanted. The prompt's own text says exactly what it is about. */
+export function promptTitle(prompt: Prompt): string {
+  switch (prompt.type) {
+    case 'question':
+      return 'A worker has a question';
+    case 'input': {
+      // The runtime names itself with underscores. Anything else is a tool the user added.
+      const source = prompt.elicitationSource;
+      return source && !source.startsWith('__') ? `${source} needs your input` : 'A worker needs your input';
     }
-    case 'agent:elicitation-requested': {
-      const p = payload as IpcEvents['agent:elicitation-requested'];
-      return add(map, {
-        kind: 'elicitation',
-        agentId: p.agentId,
-        requestId: p.requestId,
-        message: p.message,
-        mode: p.mode === 'url' ? 'url' : 'form',
-        source: p.elicitationSource ?? null,
-      });
-    }
-    case 'agent:sandbox-blocked': {
-      const p = payload as IpcEvents['agent:sandbox-blocked'];
-      return add(map, {
-        kind: 'sandbox',
-        agentId: p.agentId,
-        requestId: p.requestId,
-        target: p.target,
-        toolName: p.toolName ?? null,
-        intention: p.intention ?? null,
-        decisions: p.allowedDecisions ?? ['allow-once', 'allow-for-session'],
-      });
-    }
-    case 'agent:user-input-resolved':
-    case 'agent:elicitation-resolved':
-    case 'agent:sandbox-resolved': {
-      const p = payload as { agentId: string; requestId: string };
-      return remove(map, p.agentId, p.requestId);
-    }
-    default:
-      return map;
+    case 'approval':
+      return `Allow a worker to ${ACTIONS[prompt.permissionKind] ?? 'continue'}?`;
+    case 'sandbox':
+      return `The sandbox stopped a worker that tried to ${ACTIONS[prompt.kind]}`;
   }
 }
 
-/** Drop anything belonging to agents that no longer exist. */
-export function pruneInteractions(map: InteractionMap, liveAgentIds: Set<string>): InteractionMap {
-  const stale = Object.keys(map).filter((id) => !liveAgentIds.has(id));
-  if (stale.length === 0) return map;
-  const copy = { ...map };
-  for (const id of stale) delete copy[id];
-  return copy;
+/** Exactly what a prompt is about, such as the full command. */
+export function promptDetail(prompt: Prompt): string {
+  switch (prompt.type) {
+    case 'question': return prompt.question;
+    case 'input': return prompt.message;
+    case 'approval': return prompt.detail ?? prompt.path ?? prompt.intention ?? '';
+    case 'sandbox': return prompt.target;
+  }
 }

@@ -1,157 +1,230 @@
 import type { IpcCommandArgs, IpcCommandChannel, IpcCommandResult } from '../../shared/ipc-contract';
 import type { WebRemoteEvent } from '../../main/web/event-hub';
-import { rememberWorkspaceEpoch, workspaceRequestScope } from './workspace-epoch';
+import { MAX_UPLOAD_BYTES } from '../../shared/web-access';
 
-export interface InvokeEnvelope<T> {
-  ok: boolean;
-  result?: T;
-  error?: { code: string; message: string };
-}
-
-export class UnauthorizedError extends Error {
-  constructor() {
-    super('Session expired. Re-authenticate to continue.');
-    this.name = 'UnauthorizedError';
+/** Why whim didn't do something. `message` is written for the user unless the code is `request_failed`. */
+export class WebRemoteError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message);
+    this.name = 'WebRemoteError';
   }
 }
 
-/**
- * Exchange the one-time bootstrap token for an HttpOnly session cookie.
- *
- * Everything after this point authenticates with the cookie, so the token
- * never has to be stored in the page or carried in a URL.
- */
-export async function establishSession(token: string): Promise<void> {
-  const res = await fetch('/api/session', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Authorization': `Bearer ${token}` },
-  });
-  if (!res.ok) {
-    // The server explains itself in the envelope; a bare status code left the
-    // user guessing between "wrong token", "pairing refused" and "the host is
-    // unreachable", which are three different things to do next.
-    const body = await res.json().catch(() => null) as { error?: { message?: string } } | null;
-    const detail = body?.error?.message;
-    if (res.status === 401) throw new Error(detail || 'That token was not accepted.');
-    throw new Error(detail ? `${detail} (${res.status})` : `Sign-in failed (${res.status})`);
-  }
-  rememberWorkspaceEpoch(res);
+export interface ConnectionHandlers {
+  onEvent(event: WebRemoteEvent): void;
+  /** Whether events are arriving. */
+  onOnline(online: boolean): void;
+  /** Events were missed, so what is on screen may be out of date. Also called on the first connection. */
+  onResync(): void;
+  /** This browser was signed out, here or in Settings. */
+  onSignedOut(): void;
+  /** whim shows another workspace than the one this page was loaded for. */
+  onWorkspaceChanged(): void;
 }
 
-export async function hasSession(): Promise<boolean> {
-  const res = await fetch('/api/health', { credentials: 'same-origin' });
-  if (res.status === 401) return false;
-  if (!res.ok) throw new Error(`Whim is temporarily unavailable (HTTP ${res.status}).`);
-  rememberWorkspaceEpoch(res);
-  return true;
+interface Envelope {
+  ok?: boolean;
+  result?: unknown;
+  error?: { code?: string; message?: string };
 }
 
-export async function endSession(): Promise<void> {
-  await fetch('/api/session', { method: 'DELETE', credentials: 'same-origin' }).catch(() => {});
-}
+const WORKSPACE_HEADER = 'X-Whim-Workspace';
+const SEQUENCE_HEADER = 'X-Whim-Sequence';
+/** The server sends something every 30 seconds, so longer silence means the connection is dead. */
+const SILENCE_LIMIT_MS = 45_000;
+const FIRST_RETRY_MS = 1_000;
+const MAX_RETRY_MS = 15_000;
+/** Longer waits are reported instead: someone is looking at the screen. */
+const MAX_RATE_LIMIT_WAIT_MS = 5_000;
 
 export class WebRemoteClient {
-  async invoke<C extends IpcCommandChannel>(
-    channel: C,
-    ...args: IpcCommandArgs<C>
-  ): Promise<IpcCommandResult<C>> {
-    const res = await fetch('/api/invoke', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ channel, args, ...workspaceRequestScope() }),
-    });
-    if (res.status === 401) throw new UnauthorizedError();
-    const body = await res.json() as InvokeEnvelope<IpcCommandResult<C>>;
-    if (!res.ok || !body.ok) {
-      throw new Error(body.error?.message || `Request failed (${res.status})`);
-    }
-    return body.result as IpcCommandResult<C>;
+  /** The workspace this page was loaded for. Everything it sends is meant for that one only. */
+  private workspace: string | null = null;
+  /** Highest event number seen, so a reconnect can ask for just the gap. */
+  private lastSeq = 0;
+  private handlers: ConnectionHandlers | null = null;
+
+  /** Exchange the access token for a session cookie, so the token never has to be kept. */
+  async pair(token: string): Promise<void> {
+    const res = await this.request('/api/session', { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+    await readEnvelope(res);
+    this.workspace = res.headers.get(WORKSPACE_HEADER);
   }
 
-  /** Highest sequence number seen, so a reconnect can ask for just the gap. */
-  private lastSeq = 0;
+  /** Whether this browser is still signed in. Throws when whim can't be reached. */
+  async checkSession(): Promise<boolean> {
+    const res = await this.request('/api/health');
+    if (res.status === 401) return false;
+    await readEnvelope(res);
+    const workspace = res.headers.get(WORKSPACE_HEADER);
+    if (this.workspace === null) this.workspace = workspace;
+    else if (workspace !== this.workspace) this.handlers?.onWorkspaceChanged();
+    return true;
+  }
 
-  connect(
-    onEvent: (event: WebRemoteEvent) => void,
-    onStatus: (status: string) => void,
-    onUnauthorized?: () => void,
-    onResync?: () => void,
-  ): () => void {
-    let closed = false;
-    let ws: WebSocket | null = null;
-    let retryTimer: number | null = null;
-    let watchdog: number | null = null;
+  async signOut(): Promise<void> {
+    await this.request('/api/session', { method: 'DELETE' });
+  }
 
-    /**
-     * Browsers don't expose WebSocket ping/pong, so the client watches for
-     * silence instead: the server pings every 30s, and any traffic at all
-     * resets this. A socket that goes quiet for far longer is half-open.
-     */
-    const armWatchdog = () => {
-      if (watchdog) window.clearTimeout(watchdog);
-      watchdog = window.setTimeout(() => {
-        if (!closed) ws?.close();
-      }, 90_000);
+  async invoke<C extends IpcCommandChannel>(channel: C, ...args: IpcCommandArgs<C>): Promise<IpcCommandResult<C>> {
+    return (await this.invokeAt(channel, ...args)).result;
+  }
+
+  /** As `invoke`, with the number of the last event that the answer already includes. */
+  async invokeAt<C extends IpcCommandChannel>(
+    channel: C, ...args: IpcCommandArgs<C>
+  ): Promise<{ result: IpcCommandResult<C>; seq: number }> {
+    // JSON turns `undefined` into `null`, which a handler doesn't treat as "left out".
+    const sent: unknown[] = [...args];
+    while (sent.length > 0 && sent[sent.length - 1] === undefined) sent.pop();
+    const answer = await this.call('/api/invoke', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channel, args: sent, workspace: this.workspace }),
+    });
+    return answer as { result: IpcCommandResult<C>; seq: number };
+  }
+
+  /** Run a command whose last argument is a file or recording, sent as bytes. */
+  async upload(channel: string, args: unknown[], data: ArrayBuffer): Promise<unknown> {
+    if (data.byteLength > MAX_UPLOAD_BYTES) {
+      throw new WebRemoteError('body_too_large', `Too large. The limit is ${MAX_UPLOAD_BYTES / 1024 / 1024} MB.`);
+    }
+    const query = new URLSearchParams({ channel, args: JSON.stringify(args), workspace: this.workspace ?? '' });
+    const answer = await this.call(`/api/upload?${query}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: data,
+    });
+    return answer.result;
+  }
+
+  private async call(url: string, init: RequestInit): Promise<{ result: unknown; seq: number }> {
+    let res = await this.request(url, init);
+    if (res.status === 429) {
+      // whim refuses before running anything, so asking once more is safe.
+      const wait = Number(res.headers.get('Retry-After') || NaN) * 1000;
+      if (wait <= MAX_RATE_LIMIT_WAIT_MS) {
+        await new Promise((resolve) => setTimeout(resolve, wait));
+        res = await this.request(url, init);
+      }
+    }
+    if (res.status === 401) this.handlers?.onSignedOut();
+    try {
+      const { result } = await readEnvelope(res);
+      return { result, seq: Number(res.headers.get(SEQUENCE_HEADER)) };
+    } catch (error) {
+      if (error instanceof WebRemoteError && error.code === 'workspace_changed') this.handlers?.onWorkspaceChanged();
+      throw error;
+    }
+  }
+
+  private async request(url: string, init: RequestInit = {}): Promise<Response> {
+    try {
+      return await fetch(url, { credentials: 'same-origin', ...init });
+    } catch {
+      throw new WebRemoteError('offline', "whim can't be reached. Check that your computer is on and connected.");
+    }
+  }
+
+  /** Follow what happens in whim until the returned function is called, reconnecting whenever needed. */
+  connect(handlers: ConnectionHandlers): () => void {
+    this.handlers = handlers;
+    let socket: WebSocket | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let retryMs = FIRST_RETRY_MS;
+    let lastHeard = 0;
+    let stopped = false;
+
+    const schedule = (run: () => void, ms: number) => {
+      clearTimeout(timer);
+      timer = setTimeout(run, ms);
+    };
+
+    /** Forget the socket at once. A dead one can take minutes to report that it closed. */
+    const drop = () => {
+      if (!socket) return;
+      socket.onmessage = null;
+      socket.onclose = null;
+      socket.close();
+      socket = null;
+    };
+
+    const lost = () => {
+      drop();
+      handlers.onOnline(false);
+      schedule(() => { void retry(); }, retryMs);
+      retryMs = Math.min(retryMs * 2, MAX_RETRY_MS);
+    };
+
+    const retry = async () => {
+      // A refused connection doesn't say why, so ask first.
+      try {
+        const signedIn = await this.checkSession();
+        if (stopped || socket) return;
+        if (signedIn) open();
+        else handlers.onSignedOut();
+      } catch {
+        if (!stopped && !socket) lost();
+      }
     };
 
     const open = () => {
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      // No token in the URL: the browser sends the session cookie on upgrade.
-      const url = `${protocol}//${window.location.host}/api/events?lastSeq=${this.lastSeq}`;
-      ws = new WebSocket(url);
-      ws.onopen = () => { onStatus('live'); armWatchdog(); };
-      ws.onclose = (event) => {
-        if (watchdog) window.clearTimeout(watchdog);
-        // 1008/1011-style closes and a rejected upgrade both surface here; a
-        // dropped session must show a re-auth prompt rather than reconnecting
-        // forever with a credential the server no longer accepts.
-        if (!closed && event.code === 1006) {
-          void hasSession().then((ok) => {
-            if (!ok) {
-              closed = true;
-              onStatus('signed out');
-              onUnauthorized?.();
-            }
-          }).catch(error => {
-            console.warn('[web] Session check failed while reconnecting:', error);
-            onStatus('connection error');
-          });
-        }
-        onStatus('reconnecting');
-        if (!closed) retryTimer = window.setTimeout(open, 1500);
-      };
-      ws.onerror = () => onStatus('connection error');
-      ws.onmessage = (message) => {
-        armWatchdog();
-        const data = JSON.parse(message.data);
-
-        if (data?.type === 'hello') {
-          // The server couldn't replay the gap (first connect, or we fell
-          // outside the replay window), so pull fresh state rather than
-          // rendering whatever stale data is still on screen.
+      const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const current = new WebSocket(`${scheme}//${window.location.host}/api/events?lastSeq=${this.lastSeq}`);
+      socket = current;
+      current.onclose = lost;
+      current.onmessage = (message) => {
+        lastHeard = Date.now();
+        schedule(lost, SILENCE_LIMIT_MS);
+        const data = JSON.parse(String(message.data)) as
+          | { type: 'hello'; seq: number; resyncRequired: boolean }
+          | { type: 'event'; event: WebRemoteEvent }
+          | { type: 'ping' };
+        if (data.type === 'hello') {
+          retryMs = FIRST_RETRY_MS;
+          handlers.onOnline(true);
           if (data.resyncRequired) {
-            this.lastSeq = typeof data.seq === 'number' ? data.seq : this.lastSeq;
-            onResync?.();
+            this.lastSeq = data.seq;
+            handlers.onResync();
           }
-          return;
-        }
-
-        if (data?.type === 'event') {
-          const event = data.event as WebRemoteEvent;
-          if (typeof event.seq === 'number') this.lastSeq = Math.max(this.lastSeq, event.seq);
-          onEvent(event);
+        } else if (data.type === 'event') {
+          this.lastSeq = Math.max(this.lastSeq, data.event.seq);
+          handlers.onEvent(data.event);
         }
       };
+      schedule(lost, SILENCE_LIMIT_MS);
     };
+
+    // A phone stops everything while the page is in the background, and often
+    // the connection with it. Don't wait for a timer to notice.
+    const wake = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (socket?.readyState === WebSocket.OPEN && Date.now() - lastHeard < SILENCE_LIMIT_MS) return;
+      retryMs = FIRST_RETRY_MS;
+      drop();
+      schedule(() => { void retry(); }, 0);
+    };
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('online', wake);
 
     open();
     return () => {
-      closed = true;
-      if (retryTimer) window.clearTimeout(retryTimer);
-      if (watchdog) window.clearTimeout(watchdog);
-      ws?.close();
+      stopped = true;
+      this.handlers = null;
+      clearTimeout(timer);
+      drop();
+      document.removeEventListener('visibilitychange', wake);
+      window.removeEventListener('online', wake);
     };
   }
+}
+
+async function readEnvelope(res: Response): Promise<Envelope> {
+  const body = await res.json().catch(() => null) as Envelope | null;
+  if (res.ok && body?.ok) return body;
+  throw new WebRemoteError(
+    body?.error?.code ?? 'request_failed',
+    body?.error?.message ?? `whim is not available right now (${res.status}).`,
+  );
 }
