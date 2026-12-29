@@ -101,9 +101,9 @@ function SignInForm({ client, message, onDone }: { client: WebRemoteClient; mess
   return (
     <main className="welcome">
       <div className="brand">whim</div>
-      <p>On your computer, open whim and go to Settings → Remote. Scan the QR code there, or enter the token.</p>
+      <p>On your computer, open whim and go to Settings → Remote. Scan the QR code there, or enter the pairing token.</p>
       <form className="stack" onSubmit={submit}>
-        <input value={token} onChange={(event) => setToken(event.target.value)} aria-label="Token" placeholder="Token"
+        <input value={token} onChange={(event) => setToken(event.target.value)} aria-label="Pairing token" placeholder="Pairing token"
           autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
         {error && <p className="error" role="alert">{error}</p>}
         <button className="primary" disabled={busy || !token.trim()}>{busy ? 'Connecting…' : 'Connect'}</button>
@@ -292,7 +292,7 @@ function Topbar({ git, onSignedOut, onSynced }: {
   }
 
   async function signOut() {
-    if (!confirm('Sign out? To connect this browser again, you need the QR code or token from Settings.')) return;
+    if (!confirm('Sign out? To connect this browser again, you need the QR code or pairing token from Settings.')) return;
     if (await attempt('Could not sign out.', () => client.signOut())) {
       sessionStorage.clear();
       onSignedOut('');

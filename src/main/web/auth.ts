@@ -96,7 +96,7 @@ export class WebRemoteAuthenticator {
   }
 
   /**
-   * Accepts either a per-device session cookie or the access token.
+   * Accepts either a per-device session cookie or the pairing token.
    *
    * A valid session always gets in. Lockouts are about guessing the token, and
    * behind a reverse proxy a stranger's guesses come from the owner's address.
@@ -114,13 +114,13 @@ export class WebRemoteAuthenticator {
     }
     // Offering no token isn't a guess. Every open tab does it when its session ends.
     if (!candidate) {
-      return { ok: false, status: 401, message: 'Enter the access token to continue.' };
+      return { ok: false, status: 401, message: 'Enter the pairing token to continue.' };
     }
 
     const key = remoteAddress || 'unknown';
     const now = Date.now();
     if ((this.failures.get(key)?.lockedUntil ?? 0) > now) {
-      return { ok: false, status: 429, message: 'Too many wrong access tokens. Wait 5 minutes, then try again.' };
+      return { ok: false, status: 429, message: 'Too many wrong pairing tokens. Wait 5 minutes, then try again.' };
     }
 
     if (constantTimeTokenEqual(candidate, expected)) {
@@ -129,7 +129,7 @@ export class WebRemoteAuthenticator {
     }
 
     this.recordFailure(key, now);
-    return { ok: false, status: 401, message: 'That access token is wrong. Copy it again from Settings.' };
+    return { ok: false, status: 401, message: 'That pairing token is wrong. Copy it again from Settings.' };
   }
 
   private recordFailure(key: string, now: number): void {

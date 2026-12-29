@@ -132,8 +132,8 @@ function askForToken(problem: string): Promise<string> {
   const card = showCard(`
     <form>
       <h1>whim</h1>
-      <p>On your computer, open whim and go to Settings &rarr; Remote. Scan the QR code there, or enter the token.</p>
-      <input aria-label="Token" placeholder="Token" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required>
+      <p>On your computer, open whim and go to Settings &rarr; Remote. Scan the QR code there, or enter the pairing token.</p>
+      <input aria-label="Pairing token" placeholder="Pairing token" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required>
       <p class="web-boot-error" role="alert"></p>
       <button>Connect</button>
     </form>`);

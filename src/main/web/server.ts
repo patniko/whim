@@ -493,7 +493,7 @@ async function handleApi(
 }
 
 /**
- * Exchange the access token for a session cookie, so the token stops travelling
+ * Exchange the pairing token for a session cookie, so the token stops travelling
  * in the address and each browser can be signed out on its own.
  *
  * Only the token can do this. If a session could create another one, a stolen

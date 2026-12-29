@@ -44,7 +44,7 @@ export class WebRemoteClient {
   private lastSeq = 0;
   private handlers: ConnectionHandlers | null = null;
 
-  /** Exchange the access token for a session cookie, so the token never has to be kept. */
+  /** Exchange the pairing token for a session cookie, so the token never has to be kept. */
   async pair(token: string): Promise<void> {
     const res = await this.request('/api/session', { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
     await readEnvelope(res);
