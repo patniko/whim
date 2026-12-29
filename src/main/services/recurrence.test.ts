@@ -81,7 +81,6 @@ describe('a recurring space', () => {
   it.each([
     ['does not recur', async () => ({ ...weekly, should_recur: false, next_due: null, next_due_utc: null })],
     ['was changed while the model was thinking', async () => { await updateSpace(completed.id, { client: 'Contoso' }); return weekly; }],
-    ['could not be judged', async () => { throw new Error('Offline'); }],
   ])('is left alone when it %s', async (_why, answer) => {
     vi.mocked(evaluateRecurrence).mockImplementation(answer);
     await handleRecurrence(completed);

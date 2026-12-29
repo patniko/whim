@@ -155,6 +155,9 @@ const SpaceRow = React.memo(function SpaceRow({
           ) : null}
           {space.client ? <span><User size={12} aria-hidden /> {space.client}</span> : null}
           {editingDue ? null : <DueDateBadge space={space} edit={() => setEditingDue(true)} />}
+          {space.waitingForCopilot && !space.due_at ? (
+            <span title="Copilot couldn’t be reached to look for a due date. whim tries again by itself.">Waiting for Copilot</span>
+          ) : null}
           {space.recurrence ? <span title="Repeats"><Repeat size={12} role="img" aria-label="Repeats" /></span> : null}
           {running > 0 ? <span className="session-badge running"><Zap size={11} aria-hidden /> {running} working</span> : null}
           {waiting ? <span className="session-badge agent-attention"><Hourglass size={11} aria-hidden /> needs you</span> : null}

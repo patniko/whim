@@ -13,42 +13,39 @@ const UNDO_WINDOW_MS = 5000;
 const undoable = new Map<string, { completed: Space; rescheduled: Space; timer: ReturnType<typeof setTimeout> }>();
 
 /**
- * Decide whether a completed space comes back, and if so reschedule it.
+ * Decide whether a completed space comes back, and if so reschedule it. Rejects
+ * when Copilot can't be asked.
  *
  * It is rescheduled right away and undone on request, rather than after the
  * undo window, so quitting in those few seconds doesn't lose it.
  */
 export async function handleRecurrence(space: Space): Promise<void> {
-  try {
-    const result = await evaluateRecurrence({
-      raw_text: space.raw_text,
-      description: space.description,
-      due_at: space.due_at,
-      due_at_utc: space.due_at_utc,
-      completed_at: space.completed_at!,
-    });
+  const result = await evaluateRecurrence({
+    raw_text: space.raw_text || space.body,
+    description: space.description,
+    due_at: space.due_at,
+    due_at_utc: space.due_at_utc,
+    completed_at: space.completed_at!,
+  });
 
-    const completed = await getSpace(space.id);
-    // Changed, reopened or deleted while the model was thinking.
-    if (completed?.updated_at !== space.updated_at) return;
-    if (!result.should_recur) {
-      if (completed.recurrence) await updateSpaceCAS(space.id, completed.updated_at, { recurrence: null });
-      return;
-    }
-
-    const rescheduled = await reopenSpace(completed, {
-      due_at: result.next_due,
-      due_at_utc: result.next_due_utc,
-      recurrence: JSON.stringify(result),
-    }, 'recycled');
-    if (!rescheduled) return;
-    clearTimeout(undoable.get(space.id)?.timer);
-    const timer = setTimeout(workspaceCallback(() => settle(space.id)), UNDO_WINDOW_MS);
-    undoable.set(space.id, { completed, rescheduled, timer });
-    notifyAllWindows('space:recurrence', { spaceId: space.id, result });
-  } catch (err) {
-    console.error('[recurrence] Evaluation failed:', err);
+  const completed = await getSpace(space.id);
+  // Changed, reopened or deleted while the model was thinking.
+  if (completed?.updated_at !== space.updated_at) return;
+  if (!result.should_recur) {
+    if (completed.recurrence) await updateSpaceCAS(space.id, completed.updated_at, { recurrence: null });
+    return;
   }
+
+  const rescheduled = await reopenSpace(completed, {
+    due_at: result.next_due,
+    due_at_utc: result.next_due_utc,
+    recurrence: JSON.stringify(result),
+  }, 'recycled');
+  if (!rescheduled) return;
+  clearTimeout(undoable.get(space.id)?.timer);
+  const timer = setTimeout(workspaceCallback(() => settle(space.id)), UNDO_WINDOW_MS);
+  undoable.set(space.id, { completed, rescheduled, timer });
+  notifyAllWindows('space:recurrence', { spaceId: space.id, result });
 }
 
 /** End the undo window. Clients hide the offer and reload their lists. */

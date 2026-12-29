@@ -56,6 +56,14 @@ export function truncateMarkdownTitle(title: string, maxLength = MAX_SPACE_TITLE
   return `${title.slice(0, maxLength - 1)}…`;
 }
 
+/** A title for text that is too long to be one: the sentences that fit, or else the words. */
+function shortTitle(text: string): string {
+  const sentences = /^.{12,79}[.!?。！？](?=\s|$)/u.exec(text)?.[0];
+  if (sentences) return sentences.replace(/[.。]$/, '');
+  const words = text.slice(0, MAX_SPACE_TITLE_LENGTH).replace(/\s+\S*$/, '');
+  return truncateMarkdownTitle(`${words}…`);
+}
+
 export function extractMarkdownTitleInfo(markdown: string): MarkdownTitleInfo | null {
   const { body } = parseFrontmatter(markdown);
   const lines = body.split(/\r?\n/);
@@ -112,7 +120,10 @@ export function ensureMarkdownH1Title(
   const parsed = parseFrontmatter(markdown);
   const lines = parsed.body.split(/\r?\n/);
   const existing = extractMarkdownTitleInfo(markdown);
-  const title = existing?.title || normalizeTitle(fallback) || DEFAULT_MARKDOWN_TITLE;
+  // Dictated text is one long line. It stays below its title.
+  const line = existing?.kind === 'legacy-plain' ? plainText(existing.title) : '';
+  const isText = line.length > MAX_SPACE_TITLE_LENGTH;
+  const title = isText ? shortTitle(line) : existing?.title || normalizeTitle(fallback) || DEFAULT_MARKDOWN_TITLE;
 
   if (existing?.kind === 'h1') {
     return { content: markdown, title, changed: false };
@@ -122,7 +133,7 @@ export function ensureMarkdownH1Title(
   let body: string;
   let changed = true;
 
-  if (existing?.kind === 'legacy-plain') {
+  if (existing?.kind === 'legacy-plain' && !isText) {
     lines[existing.lineIndex] = h1;
     body = lines.join('\n');
   } else if (parsed.body.trim().length === 0) {

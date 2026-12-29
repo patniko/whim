@@ -6,6 +6,7 @@ import {
   modifierEventToAccelerator,
 } from './lib/hotkeys';
 import { describeError } from './lib/describe-error';
+import { plainFailure } from './chat/failure-text';
 import { icon } from './lib/icon';
 import { isValidTint } from './lib/tint';
 import { DEFAULT_HOTKEYS } from '../shared/hotkeys';
@@ -1469,8 +1470,7 @@ async function setDue(spaceId: string, text: string): Promise<string | null> {
     void refreshSpaceActivity(whimAPI);
     return null;
   } catch (error) {
-    console.error('[due] could not set a due date', error);
-    return 'whim couldn’t save that date. Try again.';
+    return plainFailure(error, 'whim couldn’t save that date. Try again.');
   }
 }
 
@@ -1709,8 +1709,8 @@ let canvasLinkedSkillIds: string[] = [];
 let previewing: CanvasCommit | null = null;
 /** Text that reached the file while its document was still opening. */
 let arrived: { id: string; content: string } | null = null;
-/** A new space that nothing has happened in yet. Closing it like that discards it. */
-let unusedSpaceId: string | null = null;
+/** A space that was just made to write in. Copilot reads it once it closes, or it is discarded if nothing happened in it. */
+let newSpace: { id: string; used: boolean } | null = null;
 
 const SAVE_PROBLEMS = {
   fallback: "whim couldn't save this. Your changes are still here; try again.",
@@ -1741,7 +1741,7 @@ const documents = createDocumentSession({
   show(doc, content) {
     const { id, target } = doc;
     if (arrived?.id === id) content = arrived.content;
-    if (target.kind === 'space' && target.isNew) unusedSpaceId = id;
+    if (target.kind === 'space' && target.isNew) newSpace = { id, used: false };
     mountDocument(doc, content);
     updateCanvasControls();
     showLinkedSkills(content);
@@ -1771,7 +1771,6 @@ const documents = createDocumentSession({
     canvasRoot.inert = true;
     try {
       const content = getCanvasContent();
-      if (unusedSpaceId === id && (content === null || !isBlank(content))) unusedSpaceId = null;
       const result = save && !previewing ? await unmountCanvas() : { success: true };
       if (!result.success && !await askToConfirm({
         title: "This canvas isn't saved",
@@ -1781,6 +1780,7 @@ const documents = createDocumentSession({
         danger: true,
       })) return false;
       await unmountCanvas(false);
+      if (newSpace?.id === id) await readNewSpace(content);
       return true;
     } finally {
       canvasRoot.inert = false;
@@ -1797,9 +1797,10 @@ const documents = createDocumentSession({
     canvasSaveStatus.textContent = '';
     canvasLinkedSkillIds = [];
     renderSkillChips();
-    if (unusedSpaceId !== id) return;
-    unusedSpaceId = null;
-    await whimAPI.delete(id).catch(error => console.error('[canvas] could not discard a blank space', error));
+    if (newSpace?.id !== id) return;
+    const { used } = newSpace;
+    newSpace = null;
+    if (!used) await whimAPI.delete(id).catch(error => console.error('[canvas] could not discard a blank space', error));
   },
 });
 
@@ -1811,6 +1812,16 @@ function loadCanvasSkills(): Promise<void> {
 function isBlank(content: string): boolean {
   const { body, threads } = splitComments(content);
   return threads.length === 0 && ['', `# ${DEFAULT_MARKDOWN_TITLE}`].includes(body.trim());
+}
+
+/** Whoever wrote in a new space is done, so Copilot can look for a due date in it. */
+async function readNewSpace(content: string | null): Promise<void> {
+  if (!newSpace || content !== null && isBlank(content)) return;
+  const { id } = newSpace;
+  newSpace = null;
+  if (content === null) return; // There is no telling what is in it.
+  await whimAPI.update(id, { body: splitComments(content).body.trim() })
+    .catch(error => console.error('[canvas] a new space could not be read', error));
 }
 
 /** Put the open document, or an earlier version of it, in the editor. */
@@ -1935,7 +1946,7 @@ whimAPI.onSpaceTitleUpdated(({ spaceId, title }) => {
 
 whimAPI.onSpaceDeleted(({ spaceId }) => {
   if (owningSpaceId(documents.current()?.target ?? null) !== spaceId) return;
-  unusedSpaceId = null;
+  newSpace = null;
   if (canvasDirty) {
     // The last thing typed isn't in any file now. Leave it where it can be copied.
     showStatus('This space was deleted. Copy your text to keep it.', true);
@@ -2068,7 +2079,7 @@ for (const id of ['canvas-launch', 'canvas-skill-launch']) {
     }
     attempt("whim couldn't start a worker. Try again.", async () => {
       await saveOrThrow();
-      unusedSpaceId = null;
+      if (newSpace) newSpace.used = true;
       unlessFailed(await whimAPI.launchDocumentAgent(target.id), "whim couldn't start a worker. Try again.");
       showStatus('A worker is on it.');
     });
@@ -2078,7 +2089,7 @@ for (const id of ['canvas-launch', 'canvas-skill-launch']) {
 onCanvasAction('canvas-mark-complete', ['space'], ({ id }) =>
   attempt("whim couldn't mark this as done. Try again.", async () => {
     await saveOrThrow();
-    unusedSpaceId = null;
+    newSpace = null;
     if (!await whimAPI.update(id, { status: 'done' })) throw new Error('not_found');
     await closeCanvas();
     showStatus('Done. You can find it under Activity.');
@@ -2153,7 +2164,7 @@ function createPage(): void {
     if (!name) return;
     const { success, page, error } = await whimAPI.createPage(spaceId, name);
     if (!success) throw new Error(error);
-    unusedSpaceId = null;
+    if (newSpace) newSpace.used = true;
     if (documents.current() === doc) appendCanvasLink(name, `${page}.md`);
     openPage(spaceId, page, name);
   });
@@ -3253,6 +3264,7 @@ async function flushLocalDrafts(): Promise<void> {
   await settingWrites.flush();
   settingsController?.assertClean();
   await saveOrThrow(finishCanvas);
+  await readNewSpace(getCanvasContent());
 }
 
 installSaveLifecycle(whimAPI, flushLocalDrafts, message => showStatus(message, true), locked => { document.body.inert = locked; });

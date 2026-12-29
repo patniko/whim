@@ -1,6 +1,7 @@
 import { BrowserWindow, dialog, shell } from 'electron';
 import type { CopilotSession, GetAuthStatusResponse } from '@microsoft/copilot-sdk';
 import { getCopilotClient, getCopilotInitError, initCopilot, resetAfterAuthChange } from './ai';
+import { readWaitingSpaces } from './services/space-reading';
 import { notifyAllWindows } from './notify';
 import type {
   CopilotAuthSource,
@@ -79,6 +80,7 @@ async function announceAuthChange(): Promise<CopilotAuthState> {
   await resetAfterAuthChange();
   const state = await getCopilotAuthState();
   notifyAllWindows('auth:changed', state);
+  if (state.signedIn) readWaitingSpaces();
   return state;
 }
 

@@ -74,6 +74,7 @@ function SpaceRow({ space, workers, onChanged }: { space: SpaceSummary; workers:
           <span className="meta">
             {space.client && <span>{space.client}</span>}
             {due && (due.overdue ? <span className="overdue">{due.label}</span> : <span>due {due.label}</span>)}
+            {space.waitingForCopilot && !due && <span>waiting for Copilot</span>}
             {space.recurrence && <Repeat size={13} role="img" aria-label="Repeats" />}
             {running > 0 && <span className="ok">{running} working</span>}
             {waiting > 0 && <span className="attention">needs you</span>}

@@ -102,6 +102,13 @@ path. `sdk-runtime-start.ts` therefore sets `COPILOT_CLI_PATH` for the moment it
 Sessions that keep no history use a second client that writes nothing to disk. **Open in Copilot CLI** shares a running
 session with the CLI that comes with whim, over a connection that only this computer and account can use (`ahp-host.ts`).
 
+### Reading spaces
+
+Copilot looks for a client and a due date in what the user writes, and decides whether a completed space repeats
+(`services/space-reading.ts`). Each question gets a small session of its own, without tools or the coding prompt, that is
+deleted afterwards (`askForJson` in `ai.ts`). When Copilot can't be reached, the space goes on a list in `.whim/local` and
+is asked about again: on a timer, when Copilot starts, after signing in, and when the computer wakes up.
+
 ## Skills and schedules
 
 Skills are folders with a `SKILL.md`. `skill-watcher.ts` keeps an index of them. Schedules are stored per computer, outside

@@ -1,7 +1,7 @@
 import { registerIpcHandler } from './registry';
 import * as fs from 'fs';
 import * as path from 'path';
-import { setAIModel, listAvailableModels, listModelsDetailed } from '../ai';
+import { listAvailableModels, listModelsDetailed } from '../ai';
 import { buildRuntimeSandboxConfig } from '../agents/sandbox-launch';
 import { getCopilotAuthState, signInToGitHub, cancelGitHubSignIn, signOutOfGitHub } from '../copilot-auth';
 import { getConfigValue, setConfigValue, storeConfig, setFocusedSpaceId, getResolvedHotkeys, DEFAULT_PERSONAS, rotateWebRemoteToken, type AgentPersona } from '../config';
@@ -95,7 +95,6 @@ export function registerSettingsHandlers(): void {
         break;
       case 'model':
         storeConfig({ model: value || null });
-        await setAIModel(value);
         break;
       case 'auto_hide_side_pane':
         storeConfig({ autoHideSidePane: value === 'true' });

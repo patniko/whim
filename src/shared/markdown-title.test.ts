@@ -60,6 +60,21 @@ describe('markdown title helpers', () => {
   });
 
   it.each([
+    ['its first sentence', 'I keep thinking about the roadmap. We need to align with the Contoso team, finish the migration plan and get the audit done.',
+      'I keep thinking about the roadmap'],
+    ['the words that fit', 'we should talk about the migration plan and the security audit and everything else before the end of the month',
+      'we should talk about the migration plan and the security audit and everything…'],
+  ])('keeps dictated text below %s', (_what, text, title) => {
+    expect(ensureMarkdownH1Title(text)).toMatchObject({ content: `# ${title}\n\n${text}`, title });
+    expect(deriveMarkdownTitle(`# ${title}\n\n${text}`)).toBe(title);
+  });
+
+  it('counts what a line says, not the addresses in it', () => {
+    const line = `Read [the report](https://example.com/${'long-'.repeat(20)}) by Friday`;
+    expect(ensureMarkdownH1Title(line).content).toBe(`# ${line}`);
+  });
+
+  it.each([
     ['- milk\n- eggs', 'milk'],
     ['- [ ] **milk**\n- [x] eggs', '**milk**'],
     ['1. Open\n2. Close', 'Open'],

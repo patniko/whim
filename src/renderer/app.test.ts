@@ -388,6 +388,8 @@ describe('opening and closing documents', () => {
     type('# Untitled\n\nAn idea');
     await click('#canvas-back');
     expect(files.get('new')).toBe('# Untitled\n\nAn idea');
+    // Copilot looks for a due date in it now.
+    expect(sentTo('space:update')).toEqual([['new', { body: '# Untitled\n\nAn idea' }]]);
   });
 
   it('offers only what makes sense for the kind of document', async () => {

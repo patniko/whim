@@ -5,6 +5,8 @@ import type { AgentListAllItem } from "./ipc-contract";
 /** List rows deliberately cannot be used as document contents. */
 export type SpaceSummary = Omit<Space, "body" | "raw_text" | "attachments"> & {
   agentCounts?: { running: number; waiting: number; failed: number; total: number };
+  /** Copilot couldn't be reached yet to look for a due date. */
+  waitingForCopilot?: boolean;
 };
 
 export function toSpaceSummary(space: SpaceSummary): SpaceSummary {
@@ -22,6 +24,7 @@ export function toSpaceSummary(space: SpaceSummary): SpaceSummary {
     created_at: space.created_at,
     updated_at: space.updated_at,
     ...(space.agentCounts ? { agentCounts: space.agentCounts } : {}),
+    ...(space.waitingForCopilot ? { waitingForCopilot: true } : {}),
   };
 }
 

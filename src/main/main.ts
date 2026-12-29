@@ -4,7 +4,7 @@ import './app-paths';
 import './single-instance';
 import { app, BrowserWindow, globalShortcut, net, powerMonitor, protocol, session } from 'electron';
 import * as path from 'path';
-import { initCopilot } from './ai';
+import { initCopilot, onCopilotStarted } from './ai';
 import { installAppMenu } from './app-menu';
 import { setUpPermissions } from './app-permissions';
 import { serveAppRequest } from './app-protocol';
@@ -18,6 +18,7 @@ import { recoverWorkspace } from './ipc/workspace-handlers';
 import { installLifecycleHandler, quit, reopenAfterQuit } from './lifecycle';
 import { applyNativeTheme } from './native-theme';
 import { closeWorkspaceForQuit } from './open-workspace';
+import { readWaitingSpaces } from './services/space-reading';
 import { createTray, destroyTray } from './tray';
 import { cleanupAutoUpdater, initAutoUpdater, registerUpdateHandlers } from './update-service';
 import { shutdownVoice } from './voice';
@@ -161,13 +162,17 @@ app.whenReady().then(async () => {
   void attempt('Registering the shortcut', () => {
     if (!registerToggleShortcut(getResolvedHotkeys().toggleWindow)) announceToggleShortcutTaken();
   });
+  onCopilotStarted(readWaitingSpaces);
   void attempt('Starting Copilot', initCopilot);
   void attempt('Opening the workspace', recoverWorkspace);
   if (!app.isPackaged) void attempt('Watching the renderer files', reloadOnRendererChanges);
 
   // Interfaces routinely change while the machine is asleep and the binder's
   // poll timer is suspended, so re-resolve immediately on resume.
-  powerMonitor.on('resume', () => { void attempt('Refreshing remote web access', refreshWebRemoteBindings); });
+  powerMonitor.on('resume', () => {
+    void attempt('Refreshing remote web access', refreshWebRemoteBindings);
+    readWaitingSpaces();
+  });
 }).catch(async error => {
   console.error('[main] Could not start:', error);
   await attempt('Explaining the failure', () => askUser(null, {

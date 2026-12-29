@@ -33,8 +33,8 @@ it open and on top. Drag the pane to the other side of the screen if you'd rathe
 
 ## Capture
 
-**Type** what needs to get done and press `Enter`. Copilot turns it into a clear title and picks out the client and the due
-date if you mention them. `Shift+Enter` starts a new line.
+**Type** what needs to get done and press `Enter`. The first line becomes its title, and Copilot picks out the client and
+the due date if you mention them. `Shift+Enter` starts a new line.
 
 **Speak** by pressing `Space` while the box is empty, and `Space` again to stop. Your words are turned into text on your
 computer and put in the box, so you can check them first. A recording can be up to 8 minutes long.
@@ -43,6 +43,9 @@ computer and put in the box, so you can check them first. A recording can be up 
 
 **Put an agent to work** by starting with its name: `@editor shorten the launch post`. This works on every tab, and with
 the names of your skills too.
+
+You can capture without a connection. A space that says "Waiting for Copilot" is safely stored, and gets its due date once
+Copilot can be reached. "Tomorrow" still means the day after you wrote it.
 
 ## Spaces
 

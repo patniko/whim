@@ -6,7 +6,7 @@ import { getConfigValue } from '../config';
 import { scheduleAutoCommit } from '../workspace';
 import { materializeSpaceCanvas } from '../storage';
 import { dismissRecurrence } from '../services/recurrence';
-import { processSpaceInBackground } from '../services/space-processing';
+import { isWaitingForCopilot, readSpace } from '../services/space-reading';
 import { applySpaceUpdate, deleteSpaceFull, unarchiveSpaceFull } from '../services/space-mutations';
 import { getActivityStats, listActivityPage } from '../storage';
 import type { ActivityTotals } from '../../shared/types';
@@ -35,14 +35,15 @@ export function registerSpaceHandlers(): void {
         .catch((err) => console.error('[space:create] Canvas materialization failed:', err));
     }
 
-    void processSpaceInBackground(space.id, space.body || space.description, space.updated_at)
-      .catch(error => console.error('[space:create] Enrichment failed:', error));
+    // A blank one is read once something was written in it.
+    if (input.body.trim()) void readSpace(space);
     return space;
   });
 
   registerIpcHandler('space:list-page', async (_event, request) => {
     if (!isInitialized()) return { items: [], total: 0, counts: { open: 0, closed: 0 }, nextCursor: null };
-    return listSpaceSummaries(request);
+    const page = await listSpaceSummaries(request);
+    return { ...page, items: page.items.map(space => (isWaitingForCopilot(space.id) ? { ...space, waitingForCopilot: true } : space)) };
   });
   registerIpcHandler('space:get', async (_event, id) => {
     if (!isInitialized()) return null;

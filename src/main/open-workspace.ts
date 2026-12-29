@@ -16,6 +16,7 @@ import { flushEditors } from './lifecycle';
 import { notifyAllWindows } from './notify';
 import { drainProducers, pauseWorkspaceCommands } from './producer-tasks';
 import { startScheduler, stopScheduler } from './services/scheduler';
+import { startReadingSpaces, stopReadingSpaces } from './services/space-reading';
 import { startSkillWatcher, stopSkillWatcher } from './skill-watcher';
 import {
   closeDatabase, getStorageGeneration, getStorageReadiness, initDatabase, initWorkspace, isInitialized,
@@ -225,6 +226,7 @@ function startServices(dir: string): void {
   });
   start('Storage maintenance', () => startStorageMaintenance(dir));
   start('Git sync', startGitSync);
+  start('Reading new spaces', () => startReadingSpaces(dir));
   start('Closing interrupted workers', reconcileStaleAgents);
   start('Following cloud agents', restoreActiveCloudPollers);
 }
@@ -238,6 +240,7 @@ async function stopWorkspace(): Promise<void> {
   stopSkillWatcher();
   stopGitSync();
   stopScheduler();
+  stopReadingSpaces();
   await attempt('Stopping workers', stopWorkspaceAgents, STOP_LIMIT_MS);
   // Ends every session that is still running.
   copilotStopping = attempt('Stopping Copilot', shutdownCopilot);

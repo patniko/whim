@@ -20,7 +20,7 @@ page of its own, and can put a GitHub Copilot agent to work on it.
 ## What it does
 
 - **Capture from anywhere.** `Cmd+Shift+Space` on macOS or `Ctrl+Shift+Space` on Windows opens whim. Type, or press
-  `Space` to dictate; speech is transcribed on your computer. Copilot fills in the title, client and due date.
+  `Space` to dictate; speech is transcribed on your computer. Copilot picks out the client and the due date.
 - **Write in a canvas.** Every space has a Markdown document with a visual editor, attachments, comments and version
   history.
 - **Put agents to work.** Select text, comment, and mention an agent such as `@editor`, or start one from the Workers tab.

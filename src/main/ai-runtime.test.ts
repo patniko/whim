@@ -9,6 +9,7 @@ vi.mock('electron', () => ({
     getPath: () => path.join(os.tmpdir(), 'whim-ai-runtime-test'),
     getAppPath: () => '/whim/app.asar',
   },
+  net: { isOnline: () => true },
 }));
 
 vi.mock('fs', async () => {
@@ -20,8 +21,9 @@ const spawned: { opts: Record<string, unknown>; started: number; stopped: number
 const startupBehavior = vi.hoisted(() => ({
   start: vi.fn(async () => {}),
   listModels: vi.fn(async (): Promise<unknown[]> => []),
-  reply: '',
+  answer: vi.fn(async (): Promise<string> => ''),
 }));
+const sessions = vi.hoisted(() => ({ created: [] as Record<string, any>[], deleted: [] as string[] }));
 
 // Identifiable connection stubs so tests can assert how the SDK was configured.
 vi.mock('@microsoft/copilot-sdk', () => ({
@@ -34,11 +36,12 @@ vi.mock('@microsoft/copilot-sdk', () => ({
     async start(): Promise<void> { this.record.started++; await startupBehavior.start(); }
     async stop(): Promise<Error[]> { this.record.stopped++; return []; }
     get rpc() { return { models: { list: async () => ({ models: await startupBehavior.listModels() }) } }; }
-    async createSession(): Promise<unknown> {
-      return { disconnect: async () => {}, sendAndWait: async () => ({ data: { content: startupBehavior.reply } }) };
+    async createSession(config: Record<string, any>): Promise<unknown> {
+      const sessionId = `session-${sessions.created.push(config)}`;
+      return { sessionId, disconnect: async () => {}, sendAndWait: async () => ({ data: { content: await startupBehavior.answer() } }) };
     }
+    async deleteSession(id: string): Promise<void> { sessions.deleted.push(id); }
   },
-  CopilotSession: class {},
   RuntimeConnection: {
     forInProcess: () => ({ kind: 'inprocess' }),
   },
@@ -70,6 +73,8 @@ const bundledRuntime = getBundledSdkRuntimePaths('/whim/app.asar');
 function resetRuntimeMocks(): void {
   startupBehavior.start.mockReset().mockResolvedValue();
   startupBehavior.listModels.mockReset().mockResolvedValue([]);
+  startupBehavior.answer.mockReset().mockResolvedValue('');
+  Object.assign(sessions, { created: [], deleted: [] });
   vi.mocked(fs.existsSync).mockReturnValue(true);
 }
 
@@ -201,9 +206,27 @@ describe('client lifecycle', () => {
     ['2026-04-18T06:59:00', '2026-04-18T06:59:00.000Z'],
     ['next Friday', null],
   ])('stores a due date answered as %s in UTC', async (due_at_utc, expected) => {
-    startupBehavior.reply = JSON.stringify({ title: 'Deck', due_at: 'Friday', due_at_utc });
+    startupBehavior.answer.mockResolvedValue(JSON.stringify({ title: 'Deck', due_at: 'Friday', due_at_utc }));
     await initCopilot();
     await expect(parseSpaceWithAI('deck by Friday')).resolves.toMatchObject({ due_at: 'Friday', due_at_utc: expected });
+  });
+
+  it('asks each question in a small session of its own, and leaves none behind', async () => {
+    await expect(parseSpaceWithAI('deck')).rejects.toThrow('not running');
+    await initCopilot();
+    await parseSpaceWithAI('deck');
+    startupBehavior.answer.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+    await expect(parseSpaceWithAI('deck')).rejects.toThrow('ECONNREFUSED');
+    expect(sessions.created).toHaveLength(2);
+    expect(sessions.created[0]).toMatchObject({ systemMessage: { mode: 'replace' }, tools: { availableTools: [] } });
+    expect(sessions.deleted).toEqual(['session-1', 'session-2']);
+
+    // Closing whim doesn't wait for an answer.
+    startupBehavior.answer.mockReturnValueOnce(new Promise(() => {}));
+    void parseSpaceWithAI('deck');
+    await vi.waitFor(() => expect(sessions.created).toHaveLength(3));
+    await shutdownCopilot();
+    expect(sessions.deleted).toHaveLength(3);
   });
 
   it("lists the current account's models rather than the first answer it got", async () => {

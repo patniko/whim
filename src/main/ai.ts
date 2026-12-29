@@ -1,7 +1,7 @@
 import * as path from 'path';
 import * as fs from 'fs';
-import { app } from 'electron';
-import { CopilotClient, CopilotSession, RuntimeConnection, type CopilotClientOptions } from '@microsoft/copilot-sdk';
+import { app, net } from 'electron';
+import { CopilotClient, RuntimeConnection, type CopilotClientOptions } from '@microsoft/copilot-sdk';
 import { EPHEMERAL_STATE_PATH } from './agents/ephemeral-session-fs';
 import { defaultModel } from './default-model';
 import { getBundledSdkRuntimePaths } from './copilot-runtime-path';
@@ -18,12 +18,9 @@ export interface ParsedSpace {
 
 let client: CopilotClient | null = null;
 let ephemeralClient: CopilotClient | null = null;
-let parseSession: CopilotSession | null = null;
-let recurrenceSession: CopilotSession | null = null;
-let recallSession: CopilotSession | null = null;
 
 const PARSE_SYSTEM_MESSAGE = `You are a space parser. Given user input that may range from a short phrase to a long voice transcript (covering initiatives, goals, overviews, etc.), extract structured fields.
-The user's current local time will be provided for resolving relative dates. Dates mean the user's local calendar; a date without a time means 23:59 local time on that day.
+The user's local time when they wrote it is provided. Resolve relative dates from that time, even if it isn't the current time. Dates mean the user's local calendar; a date without a time means 23:59 local time on that day.
 
 Return ONLY a JSON object with these fields (no markdown, no explanation):
 - "title": a concise, action-oriented title (max ~10 words) that captures the core space
@@ -33,15 +30,24 @@ Return ONLY a JSON object with these fields (no markdown, no explanation):
 
 Examples:
 Input: "make a powerpoint deck for Acme by Friday"
-(Current local time: 2026-04-16T10:00:00-07:00, Thursday)
+(Written at: 2026-04-16T10:00:00-07:00, Thursday)
 Output: {"title":"Create PowerPoint deck for Acme","client":"Acme","due_at":"Friday","due_at_utc":"2026-04-18T06:59:00Z"}
 
 Input: "I've been thinking about the roadmap for next quarter. We need to align with the Contoso team on their API changes, finalize the migration plan, and get the security audit done before end of month. The main priority is making sure we don't break existing integrations."
-(Current local time: 2026-04-16T10:00:00-07:00, Thursday)
+(Written at: 2026-04-16T10:00:00-07:00, Thursday)
 Output: {"title":"Plan Q3 roadmap and Contoso API alignment","client":"Contoso","due_at":"End of month","due_at_utc":"2026-05-01T06:59:00Z"}
 
 Input: "review the PR"
 Output: {"title":"Review the PR","client":null,"due_at":null,"due_at_utc":null}`;
+
+const DATE_SYSTEM_MESSAGE = `You turn what the user typed into a specific date and time.
+The user's current local time is provided. Dates mean the user's local calendar; a date without a time means 23:59 local time on that day.
+
+Return ONLY a JSON object (no markdown, no explanation):
+{
+  "due_at": "human-readable date and time",
+  "due_at_utc": "the same as ISO 8601 UTC, or null when the text doesn't name a date"
+}`;
 
 const RECURRENCE_SYSTEM_MESSAGE = `You evaluate whether a completed space should recur.
 Based on the space's language, decide if this is a recurring task or a one-off.
@@ -75,33 +81,40 @@ Return ONLY a JSON object (no markdown, no explanation):
 Only match spaces that are genuinely about the same task or topic. Don't match on superficial word overlap.
 A confidence below 0.5 means no meaningful match.`;
 
-async function createSession(systemMessage: string): Promise<CopilotSession | null> {
-  if (!client) return null;
+/** Questions that have no answer yet, each as a function that ends it and deletes its session. */
+const asking = new Set<() => Promise<void>>();
+
+/**
+ * Ask the model one question and read the JSON it answers with, or null when it
+ * answers something else. Rejects when Copilot can't be reached.
+ *
+ * Every question gets a session of its own, without tools or the prompt meant
+ * for coding. That makes it a few hundred tokens instead of many thousands, and
+ * deleting it afterwards keeps it out of the CLI's session list.
+ */
+async function askForJson(instructions: string, question: string, limitMs: number): Promise<Record<string, any> | null> {
+  await initInFlight;
+  const asked = client;
+  if (!asked) throw new Error(lastInitError || 'Copilot is not running.');
+  if (!net.isOnline()) throw new Error('This computer is offline.');
+  const session = asked.createSession({
+    systemMessage: { mode: 'replace', content: instructions },
+    tools: { availableTools: [] },
+    instructions: { skipCustomInstructions: true },
+    model: await defaultModel(),
+    permissions: { onRequest: async () => ({ kind: 'reject' as const }) },
+  });
+  const end = () => session.then(({ sessionId }) => asked.deleteSession(sessionId)).catch(() => {});
+  asking.add(end);
   try {
-    return await client.createSession({
-      systemMessage: { content: systemMessage },
-      model: await defaultModel(),
-      permissions: { onRequest: async () => ({ kind: 'reject' as const }) },
-    });
-  } catch (err) {
-    console.error('[copilot-sdk] Failed to create session:', err);
-    return null;
+    const answer = (await (await session).sendAndWait({ prompt: question }, limitMs))?.data.content ?? '';
+    const json = extractJson(answer);
+    if (!json) console.error('[copilot-sdk] The answer was not JSON:', answer);
+    return json;
+  } finally {
+    asking.delete(end);
+    await end();
   }
-}
-
-async function getParseSession(): Promise<CopilotSession | null> {
-  if (!parseSession) parseSession = await createSession(PARSE_SYSTEM_MESSAGE);
-  return parseSession;
-}
-
-async function getRecurrenceSession(): Promise<CopilotSession | null> {
-  if (!recurrenceSession) recurrenceSession = await createSession(RECURRENCE_SYSTEM_MESSAGE);
-  return recurrenceSession;
-}
-
-async function getRecallSession(): Promise<CopilotSession | null> {
-  if (!recallSession) recallSession = await createSession(RECALL_SYSTEM_MESSAGE);
-  return recallSession;
 }
 
 /**
@@ -164,9 +177,7 @@ async function doInitCopilot(): Promise<void> {
     await startClient(client, runtime);
     lastInitError = null;
     for (const listener of startListeners) listener();
-    // Eagerly init the parse session (most commonly used)
-    await getParseSession();
-    console.log('[copilot-sdk] Client started, parse session created');
+    console.log('[copilot-sdk] Client started');
   } catch (err) {
     console.error('[copilot-sdk] Failed to initialize primary client:', err);
     lastInitError = err instanceof Error ? err.message : String(err);
@@ -235,35 +246,16 @@ async function startEphemeralClient(): Promise<CopilotClient | null> {
 /**
  * Drop runtime state tied to the previous GitHub account after a sign-in or
  * sign-out. Each in-process client has its own auth manager, so the ephemeral
- * client restarts on next use to read the new credentials; the AHP host admits
- * only the account it started with; and the helper sessions are recreated on
- * demand. The primary client picked up the change itself.
+ * client restarts on next use to read the new credentials, and the AHP host
+ * admits only the account it started with. The primary client picked up the
+ * change itself.
  */
 export async function resetAfterAuthChange(): Promise<void> {
   await ephemeralInFlight;
   const ephemeral = ephemeralClient;
   ephemeralClient = null;
-  const helpers = [parseSession, recurrenceSession, recallSession];
-  parseSession = recurrenceSession = recallSession = null;
   await disposeAhpHost();
-  await Promise.all(helpers.map(session => session?.disconnect().catch(() => {})));
   if (ephemeral) await stopClient(ephemeral);
-}
-
-export async function setAIModel(model: string): Promise<void> {
-  if (!model) {
-    // Only a new session falls back to Copilot's own default.
-    parseSession = recurrenceSession = recallSession = null;
-    return;
-  }
-  // Update all active sessions
-  const sessions = [parseSession, recurrenceSession, recallSession];
-  for (const s of sessions) {
-    if (s) {
-      try { await s.setModel(model); } catch { /* ignore */ }
-    }
-  }
-  console.log(`[copilot-sdk] Model changed to: ${model}`);
 }
 
 export async function listAvailableModels(): Promise<{ id: string; name: string }[]> {
@@ -320,11 +312,11 @@ export async function shutdownCopilot(): Promise<void> {
   // The host would stop with its client anyway; disposing first clears our
   // reference and lets attached CLIs disconnect cleanly.
   await disposeAhpHost();
-  // stop() owns session cancellation/disconnection, including the FFI SQLite
-  // cleanup workaround. Do not detach sessions before it can abort them.
   const stopping = [client, ephemeralClient];
   client = ephemeralClient = null;
-  parseSession = recurrenceSession = recallSession = null;
+  await Promise.all([...asking].map(end => end()));
+  // stop() owns session cancellation/disconnection, including the FFI SQLite
+  // cleanup workaround. Do not detach sessions before it can abort them.
   await Promise.all(stopping.map(current => current ? stopClient(current) : Promise.resolve()));
   console.log('[copilot-sdk] Shut down');
 }
@@ -343,76 +335,32 @@ function toUtcTimestamp(value: unknown): string | null {
 }
 
 /** The user's own clock, so that "tomorrow" means their tomorrow and not the UTC one. */
-export function getLocalTimeContext(now = new Date()): string {
+export function getLocalTimeContext(now = new Date(), label = 'Current local time'): string {
   const pad = (value: number) => String(value).padStart(2, '0');
   const offset = -now.getTimezoneOffset();
   const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   const time = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
   const zone = `${offset < 0 ? '-' : '+'}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`;
-  return `Current local time: ${date}T${time}${zone}, ${now.toLocaleDateString('en-US', { weekday: 'long' })} `
-    + `(${Intl.DateTimeFormat().resolvedOptions().timeZone})\nCurrent UTC: ${now.toISOString()}`;
+  return `${label}: ${date}T${time}${zone}, ${now.toLocaleDateString('en-US', { weekday: 'long' })} `
+    + `(${Intl.DateTimeFormat().resolvedOptions().timeZone})\nIn UTC: ${now.toISOString()}`;
 }
 
-export async function parseSpaceWithAI(rawText: string): Promise<ParsedSpace> {
-  const session = await getParseSession();
-  if (!session) {
-    console.warn('[copilot-sdk] Parse session not ready, returning raw text');
-    return { description: rawText, client: null, due_at: null, due_at_utc: null };
-  }
-
-  try {
-    const response = await session.sendAndWait({
-      prompt: `${getLocalTimeContext()}\n\nParse this space:\nInput: "${rawText}"`,
-    }, 30000);
-
-    const content = response?.data?.content ?? '';
-    const parsed = extractJson(content);
-    if (!parsed) {
-      console.error('[copilot-sdk] Response was not JSON:', content);
-      return { description: rawText, client: null, due_at: null, due_at_utc: null };
-    }
-
-    return {
-      description: parsed.title || parsed.description || rawText,
-      client: parsed.client || null,
-      due_at: parsed.due_at || null,
-      due_at_utc: toUtcTimestamp(parsed.due_at_utc),
-    };
-  } catch (err) {
-    console.error('[copilot-sdk] Parse failed:', err);
-    return { description: rawText, client: null, due_at: null, due_at_utc: null };
-  }
+/** Look for a due date and a client in what the user wrote, at the time they wrote it. */
+export async function parseSpaceWithAI(rawText: string, writtenAt = new Date()): Promise<ParsedSpace> {
+  const parsed = await askForJson(PARSE_SYSTEM_MESSAGE,
+    `${getLocalTimeContext(writtenAt, 'Written at')}\n\nParse this space:\nInput: "${rawText}"`, 30_000);
+  return {
+    description: parsed?.title || parsed?.description || rawText,
+    client: parsed?.client || null,
+    due_at: parsed?.due_at || null,
+    due_at_utc: toUtcTimestamp(parsed?.due_at_utc),
+  };
 }
 
 /** Resolve a natural language date to due_at + due_at_utc */
 export async function resolveDateWithAI(dateText: string): Promise<{ due_at: string; due_at_utc: string | null }> {
-  const session = await getParseSession();
-  if (!session) {
-    return { due_at: dateText, due_at_utc: null };
-  }
-
-  try {
-    const response = await session.sendAndWait({
-      prompt: `${getLocalTimeContext()}
-
-Resolve this date/time to a specific date. Return ONLY JSON:
-{"due_at": "human readable date", "due_at_utc": "ISO 8601 UTC"}
-
-Input: "${dateText}"`,
-    }, 15000);
-
-    const content = response?.data?.content ?? '';
-    const parsed = extractJson(content);
-    if (!parsed) return { due_at: dateText, due_at_utc: null };
-
-    return {
-      due_at: parsed.due_at || dateText,
-      due_at_utc: toUtcTimestamp(parsed.due_at_utc),
-    };
-  } catch (err) {
-    console.error('[copilot-sdk] Date resolve failed:', err);
-    return { due_at: dateText, due_at_utc: null };
-  }
+  const parsed = await askForJson(DATE_SYSTEM_MESSAGE, `${getLocalTimeContext()}\n\nInput: "${dateText}"`, 15_000);
+  return { due_at: parsed?.due_at || dateText, due_at_utc: toUtcTimestamp(parsed?.due_at_utc) };
 }
 
 export async function evaluateRecurrence(space: {
@@ -422,13 +370,7 @@ export async function evaluateRecurrence(space: {
   due_at_utc: string | null;
   completed_at: string;
 }): Promise<RecurrenceResult> {
-  const session = await getRecurrenceSession();
-  const noRecur: RecurrenceResult = { should_recur: false, reasoning: 'Session not available', next_due: null, next_due_utc: null };
-  if (!session) return noRecur;
-
-  try {
-    const response = await session.sendAndWait({
-      prompt: `${getLocalTimeContext()}
+  const parsed = await askForJson(RECURRENCE_SYSTEM_MESSAGE, `${getLocalTimeContext()}
 
 The user completed this space:
   Original text: "${space.raw_text || space.description}"
@@ -436,74 +378,36 @@ The user completed this space:
   Due date: "${space.due_at || 'none'}" (${space.due_at_utc || 'no UTC date'})
   Completed at: "${space.completed_at}"
 
-Should this space recur? If yes, when is the next due date?`,
-    }, 30000);
+Should this space recur? If yes, when is the next due date?`, 30_000);
 
-    const content = response?.data?.content ?? '';
-    const parsed = extractJson(content);
-    if (!parsed) {
-      console.error('[copilot-sdk] Recurrence response was not JSON:', content);
-      return noRecur;
-    }
-
-    const result: RecurrenceResult = {
-      should_recur: !!parsed.should_recur,
-      reasoning: parsed.reasoning || '',
-      next_due: parsed.next_due || null,
-      next_due_utc: toUtcTimestamp(parsed.next_due_utc),
-    };
-
-    // Sanity: next due must be after completion
-    if (result.should_recur && result.next_due_utc) {
-      if (new Date(result.next_due_utc) <= new Date(space.completed_at)) {
-        console.warn('[copilot-sdk] Recurrence next_due_utc is not after completed_at, discarding');
-        result.next_due_utc = null;
-      }
-    }
-
-    // If should recur but no valid UTC date, keep the human-readable date but clear UTC
-    return result;
-  } catch (err) {
-    console.error('[copilot-sdk] Recurrence eval failed:', err);
-    return noRecur;
-  }
+  const next = toUtcTimestamp(parsed?.next_due_utc);
+  return {
+    should_recur: !!parsed?.should_recur,
+    reasoning: parsed?.reasoning || '',
+    next_due: parsed?.next_due || null,
+    // One from before it was completed can't be right. What the model called it in words still helps.
+    next_due_utc: next && new Date(next) > new Date(space.completed_at) ? next : null,
+  };
 }
 
 export async function findSimilarSpace(newDescription: string, candidates: Space[]): Promise<RecallMatch | null> {
   if (candidates.length === 0) return null;
-  const session = await getRecallSession();
-  if (!session) return null;
-
-  try {
-    const candidateList = candidates.map((c, i) =>
-      `${i}. "${c.description}" (status: ${c.status}${c.completed_at ? ', completed: ' + c.completed_at : ''})`
-    ).join('\n');
-
-    const response = await session.sendAndWait({
-      prompt: `New space: "${newDescription}"
+  const candidateList = candidates.map((c, i) =>
+    `${i}. "${c.description}" (status: ${c.status}${c.completed_at ? ', completed: ' + c.completed_at : ''})`
+  ).join('\n');
+  const parsed = await askForJson(RECALL_SYSTEM_MESSAGE, `New space: "${newDescription}"
 
 Past spaces:
 ${candidateList}
 
-Find the most semantically similar past space, if any.`,
-    }, 30000);
+Find the most semantically similar past space, if any.`, 30_000);
 
-    const content = response?.data?.content ?? '';
-    const parsed = extractJson(content);
-    if (!parsed || parsed.match_index === -1 || parsed.confidence < 0.5) return null;
-
-    const idx = parsed.match_index;
-    if (idx < 0 || idx >= candidates.length) return null;
-
-    const matched = candidates[idx];
-    return {
-      space_id: matched.id,
-      description: matched.description,
-      completed_at: matched.completed_at,
-      confidence: parsed.confidence,
-    };
-  } catch (err) {
-    console.error('[copilot-sdk] Recall search failed:', err);
-    return null;
-  }
+  const matched = candidates[parsed?.match_index];
+  if (!matched || !(parsed?.confidence >= 0.5)) return null;
+  return {
+    space_id: matched.id,
+    description: matched.description,
+    completed_at: matched.completed_at,
+    confidence: parsed!.confidence,
+  };
 }

@@ -113,7 +113,6 @@ vi.mock('./ai', () => ({
     date: '2024-01-01',
     utc: '2024-01-01T00:00:00Z',
   })),
-  setAIModel: vi.fn(async () => {}),
   listAvailableModels: vi.fn(async () => ['gpt-4', 'gpt-3.5']),
 }));
 
@@ -226,7 +225,6 @@ vi.mock('uuid', () => ({
 // ── Import after mocks ─────────────────────────────────────────────
 import { registerIpcHandlers } from './ipc';
 import { isInitialized, createSpace } from './storage';
-import { setAIModel } from './ai';
 import { materializeSpaceCanvas } from './workspace';
 import { getConfigValue, setConfigValue, storeConfig } from './config';
 import { listDiscoveredMcpServers } from './mcp';
@@ -322,10 +320,9 @@ describe('IPC handlers', () => {
       expect(electron.nativeTheme.themeSource).toBe('light');
     });
 
-    it('model: is stored and used by the running helpers', async () => {
-      await invoke('settings:set', 'model', 'gpt-4-turbo');
-      expect(storeConfig).toHaveBeenCalledWith({ model: 'gpt-4-turbo' });
-      expect(setAIModel).toHaveBeenCalledWith('gpt-4-turbo');
+    it.each([['gpt-4-turbo', 'gpt-4-turbo'], ['', null]])('model: stores %j as %j', async (value, model) => {
+      await invoke('settings:set', 'model', value);
+      expect(storeConfig).toHaveBeenCalledWith({ model });
     });
   });
 

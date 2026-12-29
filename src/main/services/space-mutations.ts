@@ -3,17 +3,16 @@
  *
  * Extracted so both the desktop IPC handlers (`space-handlers.ts`) and the web
  * remote gateway (`web/gateway.ts`) drive the exact same behavior — recurrence
- * evaluation on completion, folder archiving, AI refinement triggers, and folder
+ * evaluation on completion, folder archiving, reading by Copilot, and folder
  * deletion — without duplicating the rules in two places.
  */
 import { getSpace, updateSpace, deleteSpace, deleteSpaceFolder } from '../storage';
 import type { Space } from '../../shared/types';
 import { getConfigValue } from '../config';
 import { scheduleAutoCommit } from '../workspace';
-import { handleRecurrence, cancelPendingRecurrence } from './recurrence';
-import { processSpaceInBackground } from './space-processing';
+import { cancelPendingRecurrence } from './recurrence';
+import { readSpace } from './space-reading';
 import { completeSpace, reopenSpace, type SpaceUpdates } from './space-status';
-import { observeProducer } from '../producer-tasks';
 import { notifyAllWindows } from '../notify';
 
 /** Apply an update to a space, mirroring the desktop `space:update` handler. */
@@ -24,7 +23,7 @@ export async function applySpaceUpdate(id: string, updates: SpaceUpdates): Promi
   if (updates.status === 'done' && current.status !== 'done') {
     const { isAgentWorkingIn } = await import('../agent-service');
     const completed = await completeSpace(current, updates, isAgentWorkingIn(id));
-    if (completed && (completed.due_at_utc || completed.due_at)) void observeProducer(handleRecurrence(completed));
+    if (completed && (completed.due_at_utc || completed.due_at)) void readSpace(completed);
     return completed;
   }
   if (updates.status && updates.status !== 'done' && current.status === 'done') {
@@ -33,10 +32,7 @@ export async function applySpaceUpdate(id: string, updates: SpaceUpdates): Promi
 
   const updated = await updateSpace(id, updates);
   // A space that was started blank has only now said what it is about.
-  if (updated && updates.body?.trim() && !current.raw_text?.trim()) {
-    void processSpaceInBackground(id, updates.body, updated.updated_at)
-      .catch(error => console.error('[space:update] Enrichment failed:', error));
-  }
+  if (updated && updates.body?.trim() && !current.raw_text?.trim()) void readSpace(updated);
   return updated;
 }
 

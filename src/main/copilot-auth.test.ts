@@ -26,8 +26,10 @@ const { shell, dialog, ai, notifyAllWindows, login, accounts, client } = vi.hois
 vi.mock('electron', () => ({ shell, dialog, BrowserWindow: { getFocusedWindow: () => null } }));
 vi.mock('./ai', () => ai);
 vi.mock('./notify', () => ({ notifyAllWindows }));
+vi.mock('./services/space-reading', () => ({ readWaitingSpaces: vi.fn() }));
 
 import { cancelGitHubSignIn, getCopilotAuthState, signInToGitHub, signOutOfGitHub } from './copilot-auth';
+import { readWaitingSpaces } from './services/space-reading';
 
 const signedOut = { isAuthenticated: false, statusMessage: 'Not authenticated' };
 const octocat = { isAuthenticated: true, authType: 'user', login: 'octocat', host: 'https://github.com' };
@@ -64,6 +66,7 @@ describe('copilot-auth', () => {
     expect(result).toEqual({ ok: true, state });
     expect(ai.resetAfterAuthChange).toHaveBeenCalled();
     expect(notifyAllWindows).toHaveBeenCalledWith('auth:changed', state);
+    expect(readWaitingSpaces).toHaveBeenCalled();
     expect(login.cancel).not.toHaveBeenCalled();
     // The session that hosted the flow must not linger in the CLI's session list.
     expect(client.deleteSession).toHaveBeenCalledWith('auth-session');
