@@ -9,7 +9,7 @@ const releaseWorkflow = yaml.load(
 );
 
 function checkoutRef(jobName) {
-  const checkout = releaseWorkflow.jobs[jobName].steps.find((step) => step.uses === 'actions/checkout@v4');
+  const checkout = releaseWorkflow.jobs[jobName].steps.find((step) => step.uses?.startsWith('actions/checkout@'));
   return checkout?.with?.ref;
 }
 
