@@ -274,7 +274,7 @@ export async function indexSkills(workspace: string): Promise<void> {
 }
 
 export const {
-  openRuntimeHistory, appendRuntimeHistory, queryRuntimeHistory,
+  openRuntimeHistory, appendRuntimeHistory, queryRuntimeHistory, removeRuntimeHistory,
   createSpace, getSpace, listSpaces, updateSpace, updateSpaceCAS,
   listSpaceSummaries,
   listAgentSummaries,
@@ -285,7 +285,7 @@ export const {
   updateCanvasContent, getLatestSpaceForSkill, hasActiveAgentForSpace,
   createCanvasAgent, updateCanvasAgentStatus, listAllRunningAgents,
   createAgentSession, updateAgentSessionStatus, updateAgentSessionCcaResult,
-  updateAgentSessionYolo, getAgentSession, listAgentSessions, updateAgentSessionId,
+  updateAgentSessionYolo, updateAgentSessionModel, getAgentSession, listAgentSessions, updateAgentSessionId,
   deleteAgentSession, appendAgentChatEvent, listAgentChatEvents,
   upsertSkill, removeSkill, listSkills, getSkill, createSubagentRecord,
   updateSubagentRecord, listSubagentRecords, createSubagentToolCall,

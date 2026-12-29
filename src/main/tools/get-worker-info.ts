@@ -1,4 +1,6 @@
 import { defineTool } from '@microsoft/copilot-sdk';
+import type { AgentChatEvent } from '../../shared/types';
+import { truncate } from '../agents/agent-registry';
 import type { WhimToolContext } from './whim-tool-types';
 
 interface GetWorkerInfoArgs {
@@ -7,31 +9,14 @@ interface GetWorkerInfoArgs {
 
 const json = (value: unknown) => JSON.stringify(value, null, 2);
 
-function truncate(text: string, max = 200): string {
-  return text.length > max ? `${text.slice(0, max - 3)}...` : text;
-}
-
-function summarizeEvent(event: any): { type: string; summary: string } | null {
-  const data = event?.data ?? event ?? {};
-  const type = data.type ?? event?.type;
-
-  if (type === 'assistant.message') {
-    const content = data.content ?? data.message ?? '';
-    return {
-      type,
-      summary: truncate(content || 'Assistant responded'),
-    };
-  }
-
-  if (type === 'tool_call' || type === 'tool.start' || type === 'tool.execution_start') {
-    const toolName = data.toolName ?? data.name ?? 'unknown_tool';
-    return {
-      type: 'tool_call',
-      summary: `Called ${toolName}`,
-    };
-  }
-
-  return null;
+function describe({ type, payload }: AgentChatEvent): { type: string; summary: string } | null {
+  if (type !== 'assistant.message' && type !== 'tool.execution_start') return null;
+  const data = JSON.parse(payload);
+  // What its sub-agents do is not the worker's own activity.
+  if (data.agentId) return null;
+  return type === 'assistant.message'
+    ? { type, summary: truncate(data.content || 'Assistant responded', 200) }
+    : { type: 'tool_call', summary: `Called ${data.toolName}` };
 }
 
 export function createGetWorkerInfoTool(ctx: WhimToolContext) {
@@ -56,15 +41,11 @@ export function createGetWorkerInfoTool(ctx: WhimToolContext) {
           return json({ error: `Agent not found: ${args.agent_id}` });
         }
 
-        const history = await ctx.getAgentHistory(args.agent_id);
-        const pendingApprovals = Array.from(agent.pendingApprovals.entries()).map(([requestId, approval]) => ({
-          requestId,
-          permissionKind: approval.permissionKind,
-          intention: approval.intention,
-          path: approval.path,
-        }));
+        const pendingApprovals = ctx.broker.pendingApprovals(args.agent_id)
+          .map(({ requestId, permissionKind, intention, detail }) => ({ requestId, permissionKind, intention, detail }));
+        const transcript = await ctx.getTranscript(args.agent_id);
 
-        const result: Record<string, unknown> = {
+        return json({
           agentId: agent.agentId,
           spaceId: agent.spaceId,
           status: agent.status,
@@ -73,21 +54,8 @@ export function createGetWorkerInfoTool(ctx: WhimToolContext) {
           yoloMode: agent.yoloMode ?? false,
           remote: agent.remote ?? { enabled: false, remoteSteerable: false },
           pendingApprovals,
-          recentActivity: [],
-        };
-
-        if ('error' in history) {
-          result.historyError = history.error;
-          return json(result);
-        }
-
-        result.restarted = history.restarted ?? false;
-        result.recentActivity = history.events
-          .map((event) => summarizeEvent(event))
-          .filter((event): event is { type: string; summary: string } => !!event)
-          .slice(-5);
-
-        return json(result);
+          recentActivity: transcript.map(describe).filter(event => event !== null).slice(-5),
+        });
       } catch (err: any) {
         return json({ error: err?.message || 'Failed to get worker info' });
       }

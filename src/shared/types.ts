@@ -80,6 +80,8 @@ export interface AgentSession {
    * to `false`.
    */
   yolo_mode?: boolean;
+  /** Model the agent runs on, once chosen or reported by the runtime. */
+  model?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -100,6 +102,7 @@ export type PendingCanvasInteraction =
       permissionKind: string;
       intention?: string;
       path?: string;
+      detail?: string;
     }
   | {
       kind: 'user_input';
@@ -116,6 +119,7 @@ export type PendingCanvasInteraction =
       message: string;
       requestedSchema?: unknown;
       mode?: 'form' | 'url';
+      url?: string;
       elicitationSource?: string;
     }
   | {
@@ -152,17 +156,9 @@ export interface CanvasAgentStateSnapshot {
 }
 
 /**
- * Persisted chat event for an agent.  Captured from the SDK session's
- * catch-all event stream during the agent's lifetime so the host can
- * reconstruct a full conversation transcript even if the SDK session is
- * lost (e.g. cloud worker expired, app restarted, runtime resumed without
- * the on-disk event log).
- *
- * When `resumeAgentSession` cannot reattach to the original session, the
- * persisted events are used to build a system-message replay that gets
- * fed into a fresh local session so the user can continue the
- * conversation seamlessly.  See `replayChatIntoFreshSession` in
- * `src/main/agents/sdk-runner.ts`.
+ * An event of an agent's conversation, saved while whim follows its session.
+ * The chat is built from these. When the session itself is gone, a new one is
+ * told about them, so that the user can go on.
  */
 export interface AgentChatEvent {
   /** Monotonic per-agent sequence number; deterministic ordering. */

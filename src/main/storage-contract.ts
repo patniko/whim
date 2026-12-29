@@ -27,6 +27,7 @@ export type StorageCommands = Omit<typeof Database, 'getDatabase' | 'isInitializ
   openRuntimeHistory: RuntimeHistory['open'];
   appendRuntimeHistory: RuntimeHistory['append'];
   queryRuntimeHistory: RuntimeHistory['page'];
+  removeRuntimeHistory: RuntimeHistory['remove'];
 };
 export interface StorageNotification { notification: true; channel: string; args: unknown[]; }
 export type StorageMethod = keyof StorageCommands;

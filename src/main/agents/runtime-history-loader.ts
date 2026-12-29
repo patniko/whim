@@ -1,5 +1,6 @@
 import type { CopilotSession } from "@microsoft/copilot-sdk";
 import type { PageRequest } from "../../shared/paging";
+import { TRANSCRIPT_EVENT_TYPES, toTranscriptEvent } from "../transcript-events";
 import {
   openRuntimeHistory,
   appendRuntimeHistory,
@@ -42,16 +43,12 @@ async function backfill(
   ephemeral: boolean,
 ): Promise<void> {
   let cursor = await openRuntimeHistory(agentId, session.sessionId, ephemeral);
-  if (!session.rpc.eventLog?.read) {
-    throw new Error(
-      "This runtime does not support paged history. Update the runtime to view this conversation.",
-    );
-  }
   let more: boolean;
   do {
     const batch = await session.rpc.eventLog.read({
       cursor,
       max: 32,
+      types: [...TRANSCRIPT_EVENT_TYPES],
       includeEphemeral: false,
       waitMs: 0,
     });
@@ -60,12 +57,7 @@ async function backfill(
       throw new Error("Runtime history cursor did not advance");
     if (batch.events.length > 32)
       throw new Error("Runtime history exceeded the requested batch size");
-    const events = batch.events.map((event) => ({
-      id: event.id,
-      type: event.type,
-      timestamp: event.timestamp,
-      payload: JSON.stringify(event.data),
-    }));
+    const events = batch.events.map(toTranscriptEvent).filter((event) => event !== null);
     await appendRuntimeHistory(agentId, session.sessionId, events, batch.cursor);
     cursor = batch.cursor;
     more = batch.hasMore;

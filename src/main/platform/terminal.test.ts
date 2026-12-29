@@ -114,14 +114,13 @@ describe('launchInTerminal', () => {
         command: '/Applications/Whim Beta.app/copilot',
         args: ['--ahp', 'ws://127.0.0.1:1/?tkn=abc'],
         cwd: "/Users/o'neil/project",
-        signalPath: '/path/to/signal',
       });
 
       const [file, args] = mockExecFile.mock.calls[0] as [string, string[]];
       expect(file).toBe('osascript');
       expect(args[0]).toBe('-e');
       expect(args[1]).toContain('tell application "Terminal"');
-      expect(args[1]).toContain(`do script "cd '/Users/o'\\\\''neil/project' && '/Applications/Whim Beta.app/copilot' '--ahp' 'ws://127.0.0.1:1/?tkn=abc' ; touch '/path/to/signal'"`);
+      expect(args[1]).toContain(`do script "cd '/Users/o'\\\\''neil/project' && '/Applications/Whim Beta.app/copilot' '--ahp' 'ws://127.0.0.1:1/?tkn=abc'"`);
     });
 
     it('says how to allow it when macOS refused, and otherwise only that it failed', async () => {
@@ -144,7 +143,6 @@ describe('launchInTerminal', () => {
         command: 'C:\\Program Files\\Whim\\copilot.exe',
         args: ['--ahp', 'ws://127.0.0.1:1/?tkn=abc', '--resume=abc-123'],
         cwd: "C:\\Users\\Jürgen o'neil",
-        signalPath: 'C:\\Users\\o neil\\exit',
       });
 
       const [file, args] = mockExecFile.mock.calls[0] as [string, string[]];
@@ -153,7 +151,7 @@ describe('launchInTerminal', () => {
       // UTF-16 base64 keeps non-ASCII paths intact on the way to PowerShell.
       const script = Buffer.from(args[3], 'base64').toString('utf16le');
       expect(script).toContain(
-        `-ArgumentList '/s /k ""C:\\Program Files\\Whim\\copilot.exe" --ahp "ws://127.0.0.1:1/?tkn=abc" --resume=abc-123 & echo.>"C:\\Users\\o neil\\exit""'`,
+        `-ArgumentList '/s /k ""C:\\Program Files\\Whim\\copilot.exe" --ahp "ws://127.0.0.1:1/?tkn=abc" --resume=abc-123"'`,
       );
       expect(script).toContain("-WorkingDirectory 'C:\\Users\\Jürgen o''neil'");
     });
@@ -174,10 +172,10 @@ describe('launchInTerminal', () => {
 
     it('uses the first terminal that is installed', async () => {
       mockExecSync.mockImplementationOnce(() => { throw new Error('not found'); }); // gnome-terminal
-      await launchInTerminal({ ...baseOptions, signalPath: '/sig' });
+      await launchInTerminal(baseOptions);
       expect(mockSpawn).toHaveBeenCalledWith(
         'konsole',
-        ['-e', 'bash', '-c', "cd '/home/user/project' && '/usr/local/bin/copilot' '--resume=abc-123' ; touch '/sig'"],
+        ['-e', 'bash', '-c', "cd '/home/user/project' && '/usr/local/bin/copilot' '--resume=abc-123'"],
         { detached: true, stdio: 'ignore' },
       );
     });

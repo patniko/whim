@@ -3,7 +3,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
-import { CopilotSession, type PermissionHandler, type SessionEvent } from '@microsoft/copilot-sdk';
+import { CopilotSession, type SessionEvent } from '@microsoft/copilot-sdk';
 import { InteractionBroker } from './interaction-broker';
 import { AgentNotifier } from './agent-notifier';
 import { AgentPersistence } from './agent-persistence';
@@ -19,10 +19,7 @@ vi.mock('electron', () => ({
   BrowserWindow: { getAllWindows: () => [] },
   Notification: vi.fn(),
 }));
-vi.mock('../storage', () => ({
-  updateCanvasAgentStatus: vi.fn().mockResolvedValue(undefined),
-  updateAgentSessionStatus: vi.fn().mockResolvedValue(undefined),
-}));
+vi.mock('../storage', () => ({ updateAgentSessionStatus: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('../services/scheduled-result', () => ({ markScheduledInteractionBlocked: vi.fn() }));
 
 afterEach(() => {
@@ -30,7 +27,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('routes distinct SDK request/tool IDs through one projected tile and one permission response RPC', async () => {
+it('shows one request in the saved and the live conversation, and answers it once', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const db = new Database(':memory:');
   createPersistenceSchema(db);
@@ -49,15 +46,15 @@ it('routes distinct SDK request/tool IDs through one projected tile and one perm
   const rpc = vi.fn().mockResolvedValue({});
   const session = Reflect.construct(CopilotSession, ['session', { sendRequest: rpc }]) as CopilotSession & {
     _dispatchEvent(event: SessionEvent): void;
-    registerPermissionHandler(handler: PermissionHandler): void;
   };
   const record: AgentRecord = {
     agentId: 'agent', sessionId: session.sessionId, session, spaceId: '__workspace__',
     selectedText: '', anchor: { quote: '', prefix: '', suffix: '' }, status: 'running',
     pendingApprovalId: null, pendingPermissionKind: null, pendingApprovals: new Map(), summary: '',
   };
-  session.registerPermissionHandler(broker.createPermissionHandler(id => id === session.sessionId ? record : undefined));
+  session.registerPermissionHandler(request => broker.requestPermission(record, request));
   session.on(event => {
+    broker.observe(record, event);
     events.push(event);
     db.prepare('INSERT INTO agent_chat_events(agent_id,seq,event_id,type,timestamp,payload) VALUES (?,?,?,?,?,?)')
       .run(record.agentId, events.length, event.id, event.type, event.timestamp, JSON.stringify(event.data));
@@ -76,7 +73,7 @@ it('routes distinct SDK request/tool IDs through one projected tile and one perm
     const projected = queryChatHistoryPage(db, record.agentId).items;
     const merged = replayBufferedEvents(projected, live);
     expect(merged).toHaveLength(1);
-    expect(merged[0]).toMatchObject({ type: 'approval', requestId: 'broker-tool-call', responded: false });
+    expect(merged[0]).toMatchObject({ type: 'approval', requestId: 'rpc-request', responded: false });
     const render = () => act(() => root.render(<>
       {replayBufferedEvents(queryChatHistoryPage(db, record.agentId).items, live).map(message =>
         message.type === 'approval' && <ApprovalTile key={message.id} {...message}
@@ -88,6 +85,7 @@ it('routes distinct SDK request/tool IDs through one projected tile and one perm
     await vi.waitFor(() => expect(rpc).toHaveBeenCalledTimes(1));
     expect(rpc).toHaveBeenCalledWith('session.permissions.handlePendingPermissionRequest', {
       sessionId: session.sessionId, requestId: 'rpc-request', result: { kind: 'approve-once' },
+      decisionContext: expect.objectContaining({ outcome: 'prompted_user' }),
     });
     session._dispatchEvent({
       id: 'completed-event', type: 'permission.completed', timestamp: '2026-09-10', parentId: 'requested-event',

@@ -15,7 +15,7 @@ export interface SubagentTurn {
   turnIndex: number;
   /** Accumulated assistant response text for this turn */
   response: string;
-  /** Inbound message that triggered this turn (undefined for turn 0) */
+  /** The message the sub-agent received at this point, when this turn is one */
   inboundMessage?: { fromAgentId?: string; content: string };
   timestamp: number;
 }
@@ -25,6 +25,7 @@ export interface SubagentToolCall {
   toolName: string;
   args: Record<string, unknown>;
   completed: boolean;
+  /** Missing on a completed call that was cut off before it could finish. */
   success?: boolean;
   result?: string;
   error?: string;
@@ -63,24 +64,4 @@ export interface SubagentInfo {
   turns: SubagentTurn[];
   /** Active tool calls within this agent */
   toolCalls: SubagentToolCall[];
-}
-
-/** Summary sent over IPC for the SubagentBar (lightweight, no full turns/content) */
-export interface SubagentSummary {
-  agentId: string;
-  parentAgentId: string;
-  toolCallId: string;
-  name: string;
-  displayName: string;
-  description: string;
-  agentType: SubagentType;
-  status: SubagentStatus;
-  startedAt: number;
-  completedAt?: number;
-  durationMs?: number;
-  model?: string;
-  totalTokens?: number;
-  totalToolCalls?: number;
-  error?: string;
-  progress: SubagentProgress;
 }

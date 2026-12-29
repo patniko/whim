@@ -67,7 +67,6 @@ vi.mock('../workspace', () => ({
 vi.mock('../agent-service', () => ({
   stopWorkspaceAgents: async () => { world.log.push('stop workers'); },
   clearWorkspaceAgentState: () => {}, reconcileStaleAgents: async () => {},
-  startCliExitMonitor: () => {}, stopCliExitMonitor: () => {},
 }));
 vi.mock('../ai', () => ({
   shutdownCopilot: mocks.shutdownCopilot,

@@ -26,8 +26,8 @@ export function createSendWorkerMessageTool(ctx: WhimToolContext) {
       },
       required: ['agent_id', 'message'],
     },
-    skipPermission: true,
     handler: async (args: SendWorkerMessageArgs): Promise<string> => {
+      if (args.agent_id === ctx.agentId) return json({ error: 'You cannot send messages to yourself.' });
       try {
         const result = await ctx.sendChatMessage(args.agent_id, args.message);
         return json(result.error ? { error: result.error } : { ok: true });

@@ -116,10 +116,9 @@ export interface ElicitationMessage {
  * Workers-tab AgentsList panel so the user can see and resolve a block
  * (allow-once / allow-for-session / disable) without leaving the chat view.
  *
- * The fields match the broker's `SandboxBlockRequest` payload (see
- * `src/main/agents/interaction-broker.ts`). When the broker emits a
- * `'sandbox.resolved'` event with the matching `requestId`, the tile flips to
- * its resolved state showing the user's decision.
+ * The fields match the `agent:sandbox-blocked` event. When a
+ * `'sandbox.resolved'` event with the matching `requestId` arrives, the tile
+ * flips to its resolved state showing the user's decision.
  */
 export interface SandboxBlockMessage {
   id: string;
@@ -155,6 +154,8 @@ export type ChatEvent = ChatEventPayload & {
 };
 
 type ChatEventPayload =
+  /** A message to the agent, whichever client it was sent from. Its `messageId` is the one `chat:send-message` returned. */
+  | { type: 'user.message'; content: string; attachments?: ChatAttachment[] }
   | { type: 'assistant.message_delta'; delta: string }
   | { type: 'assistant.message'; content: string }
   | { type: 'assistant.reasoning_delta'; reasoningId: string; delta: string }
@@ -171,7 +172,7 @@ type ChatEventPayload =
   | { type: 'elicitation.requested'; requestId: string; agentId: string; message: string; requestedSchema?: ElicitationSchema; mode?: 'form' | 'url'; url?: string; elicitationSource?: string }
   | { type: 'elicitation.resolved'; requestId: string; action: 'accept' | 'decline' | 'cancel'; content?: Record<string, ElicitationFieldValue> }
   | { type: 'subagent.started'; toolCallId: string; name: string; displayName: string; description: string; agentId?: string }
-  | { type: 'subagent.completed'; toolCallId: string; name: string; agentId?: string; durationMs?: number; model?: string; totalTokens?: number; totalToolCalls?: number }
+  | { type: 'subagent.completed'; toolCallId: string; name: string; agentId?: string; cancelled?: boolean; durationMs?: number; model?: string; totalTokens?: number; totalToolCalls?: number }
   | { type: 'subagent.failed'; toolCallId: string; name: string; error: string; agentId?: string }
   | {
       type: 'sandbox.blocked';

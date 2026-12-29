@@ -10,8 +10,6 @@ export interface TerminalLaunchOptions {
   args?: string[];
   /** Working directory for the terminal */
   cwd: string;
-  /** Optional file path to touch when the command exits (exit signal) */
-  signalPath?: string;
 }
 
 /**
@@ -68,8 +66,7 @@ function windowsCommand(options: TerminalLaunchOptions): string {
 // ── macOS: AppleScript + Terminal.app ───────────────────
 
 async function launchMacOS(options: TerminalLaunchOptions): Promise<void> {
-  const exitSignal = options.signalPath ? ` ; touch ${shellEscape(options.signalPath)}` : '';
-  const shellCommand = `cd ${shellEscape(options.cwd)} && ${posixCommand(options)}${exitSignal}`;
+  const shellCommand = `cd ${shellEscape(options.cwd)} && ${posixCommand(options)}`;
   const script = `tell application "Terminal"
     do script ${appleScriptString(shellCommand)}
     activate
@@ -90,9 +87,8 @@ async function launchMacOS(options: TerminalLaunchOptions): Promise<void> {
 // ── Windows: PowerShell + cmd.exe ───────────────────────
 
 async function launchWindows(options: TerminalLaunchOptions): Promise<void> {
-  const exitSignal = options.signalPath ? ` & echo.>${cmdQuote(options.signalPath)}` : '';
   // `/s` strips only the outermost quotes, so every quoted argument survives.
-  const cmdArgs = `/s /k "${windowsCommand(options)}${exitSignal}"`;
+  const cmdArgs = `/s /k "${windowsCommand(options)}"`;
   // Stop makes a failed Start-Process exit non-zero, so its error is reported;
   // progress records would otherwise reach stderr as CLIXML noise.
   const script = `$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; Start-Process -FilePath 'cmd.exe' -ArgumentList '${powershellEscape(cmdArgs)}' -WorkingDirectory '${powershellEscape(options.cwd)}'`;
@@ -144,10 +140,7 @@ const LINUX_LAUNCHERS: LinuxLauncher[] = [
 ];
 
 async function launchLinux(options: TerminalLaunchOptions): Promise<void> {
-  const exitSignal = options.signalPath
-    ? ` ; touch ${shellEscape(options.signalPath)}`
-    : '';
-  const command = `cd ${shellEscape(options.cwd)} && ${posixCommand(options)}${exitSignal}`;
+  const command = `cd ${shellEscape(options.cwd)} && ${posixCommand(options)}`;
 
   for (const launcher of LINUX_LAUNCHERS) {
     try {

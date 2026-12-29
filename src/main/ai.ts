@@ -2,153 +2,12 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { app } from 'electron';
 import { CopilotClient, CopilotSession, RuntimeConnection, type CopilotClientOptions } from '@microsoft/copilot-sdk';
+import { EPHEMERAL_STATE_PATH } from './agents/ephemeral-session-fs';
 import { defaultModel } from './default-model';
 import { getBundledSdkRuntimePaths } from './copilot-runtime-path';
 import { startRuntimeClient } from './sdk-runtime-start';
 import { disposeAhpHost } from './ahp-host';
 import { RecurrenceResult, RecallMatch, Space } from '../shared/types';
-import type { SandboxPolicy } from '../shared/ipc-contract';
-
-/**
- * Per-agent sandbox config dirs that the SDK can pass to `createSession`/
- * `resumeSession`.  We pre-materialize both `on` and `off` so the
- * "Disable sandbox for session" bubble-up flow can `resumeSession` into the
- * off-dir cleanly without rewriting files mid-flight.
- */
-export interface SandboxConfigDirs {
-  onDir: string;
-  offDir: string;
-}
-
-/**
- * Build the unwrapped runtime sandbox config (`{ enabled, userPolicy }` shape)
- * that the SDK's `session.rpc.options.update({ permissions: { sandbox } })` expects.
- *
- * The runtime's `SandboxConfig` (copilot-agent-runtime/src/core/sandbox/sandboxConfig.ts)
- * is the inner block of the settings-file shape — i.e. the contents of
- * `sandbox: {...}` without the wrapper. This is what `userRequestedShell.ts`
- * checks via `options.sandboxConfig?.enabled` for sandbox-exec wrapping.
- *
- * The runtime reads `sandbox.userPolicy.{filesystem,network,experimental}` —
- * NOT `sandbox.filesystem`/`sandbox.network` directly. Writing the flat shape
- * means the runtime silently ignores the policy and falls back to defaults
- * (notably `allowOutbound: true`), making the per-agent overrides a no-op.
- */
-export function buildRuntimeSandboxConfig(
-  enabled: boolean,
-  intentWorkingDir: string,
-  policy: SandboxPolicy,
-): { enabled: boolean; userPolicy: Record<string, unknown> } {
-  const readwritePaths: string[] = [];
-  if (policy.scopeToSpaceFolder) readwritePaths.push(intentWorkingDir);
-  for (const p of policy.extraReadwritePaths) {
-    if (!readwritePaths.includes(p)) readwritePaths.push(p);
-  }
-
-  return {
-    enabled,
-    userPolicy: {
-      filesystem: {
-        readwritePaths,
-        readonlyPaths: [...policy.extraReadonlyPaths],
-        deniedPaths: [...policy.extraDeniedPaths],
-        clearPolicyOnExit: true,
-      },
-      network: {
-        allowOutbound: policy.allowOutbound,
-        allowLocalNetwork: policy.allowLocalNetwork,
-      },
-    },
-  };
-}
-
-/**
- * Build the file-format sandbox config object that `<configDir>/config.json`
- * uses. Wraps `buildRuntimeSandboxConfig` in `{ sandbox: {...} }`. The settings
- * file is still useful for "Open config preview" UX and for the runtime to
- * pick up at startup IF it does config-discovery (it currently does NOT for
- * per-session configDirs — enforcement is driven by options.update).
- */
-function materializeRuntimeConfig(
-  enabled: boolean,
-  intentWorkingDir: string,
-  policy: SandboxPolicy,
-): Record<string, unknown> {
-  return { sandbox: buildRuntimeSandboxConfig(enabled, intentWorkingDir, policy) };
-}
-
-function getSandboxRoot(): string {
-  const { app } = require('electron');
-  return path.join(app.getPath('userData'), 'sandbox-config');
-}
-
-/**
- * Materialize on/ and off/ sandbox config dirs for a single agent. Both dirs
- * receive `config.json` files that the runtime reads as its `COPILOT_HOME`.
- *
- * Caller passes `policy` already resolved via `resolveSandboxPolicy(persona)`.
- */
-export function buildSandboxConfigs(
-  agentId: string,
-  intentWorkingDir: string,
-  policy: SandboxPolicy,
-): SandboxConfigDirs | null {
-
-  const root = getSandboxRoot();
-  const agentRoot = path.join(root, agentId);
-  const onDir = path.join(agentRoot, 'on');
-  const offDir = path.join(agentRoot, 'off');
-
-  fs.mkdirSync(onDir, { recursive: true });
-  fs.mkdirSync(offDir, { recursive: true });
-
-  const onConfig = materializeRuntimeConfig(true, intentWorkingDir, policy);
-  const offConfig = materializeRuntimeConfig(false, intentWorkingDir, policy);
-
-  fs.writeFileSync(path.join(onDir, 'config.json'), JSON.stringify(onConfig, null, 2));
-  fs.writeFileSync(path.join(offDir, 'config.json'), JSON.stringify(offConfig, null, 2));
-
-  // Surfaces the exact paths and policy applied so users can verify which
-  // config the runtime is loading. Matches the "Open config preview" button
-  // in the persona editor — both pull from materializeRuntimeConfig().
-  console.log(
-    `[sandbox] Materialized configs for agent ${agentId}:\n` +
-    `  on:  ${path.join(onDir, 'config.json')}\n` +
-    `  off: ${path.join(offDir, 'config.json')}\n` +
-    `  policy: enforcementMode=${policy.enforcementMode} scopeToSpaceFolder=${policy.scopeToSpaceFolder} ` +
-    `allowMcpServers=${policy.allowMcpServers} allowWebFetch=${policy.allowWebFetch} ` +
-    `allowOutbound=${policy.allowOutbound} allowLocalNetwork=${policy.allowLocalNetwork}\n` +
-    `  on-config: ${JSON.stringify(onConfig)}`,
-  );
-
-  return { onDir, offDir };
-}
-
-/**
- * Materialize a "preview" config.json for a sandbox policy without writing
- * any per-agent state. The space folder is left as a placeholder so the
- * user can see where it'd be substituted at real agent launch time.
- *
- * Returns the JSON object — callers (e.g., the IPC handler that opens the
- * preview in the default text editor) decide where to write it.
- */
-export function previewSandboxConfig(policy: SandboxPolicy): Record<string, unknown> {
-  return materializeRuntimeConfig(true, '<space folder — replaced at agent launch>', policy);
-}
-
-/**
- * Remove the per-agent sandbox config directory (both on/ and off/). Safe to
- * call on a directory that doesn't exist.
- */
-export function cleanupSandboxConfigs(agentId: string): void {
-  if (!agentId) return;
-  const agentRoot = path.join(getSandboxRoot(), agentId);
-  try {
-    fs.rmSync(agentRoot, { recursive: true, force: true });
-  } catch (err) {
-    console.warn(`[ai] Failed to cleanup sandbox config for agent ${agentId}:`, err);
-  }
-}
 
 export interface ParsedSpace {
   description: string;
@@ -246,7 +105,7 @@ async function getRecallSession(): Promise<CopilotSession | null> {
 }
 
 /**
- * The bundled native runtime, always hosted in Whim's own process. Its files
+ * The bundled native runtime, always hosted in whim's own process. Its files
  * ship with the app, so there is no Copilot CLI to install or select.
  */
 interface BundledRuntime {
@@ -263,7 +122,7 @@ function bundledRuntime(): BundledRuntime {
 
 function runtimeClientOptions(runtime: BundledRuntime): CopilotClientOptions {
   if (!runtime.executable) {
-    throw new Error('Bundled SDK runtime is missing. Reinstall Whim to restore its native runtime files.');
+    throw new Error('The Copilot runtime that comes with whim is missing. Reinstall whim to restore it.');
   }
   // SDK 2.0 requires an explicit mode; 'coding-agent' keeps the CLI-equivalent
   // defaults that SDK 1.x applied implicitly.
@@ -279,6 +138,13 @@ let initInFlight: Promise<void> | null = null;
 
 /** Failure reason from the last init attempt; null once one succeeds. */
 let lastInitError: string | null = null;
+
+const startListeners: Array<() => void> = [];
+
+/** Run something each time Copilot has started, which can be before or after a workspace opens. */
+export function onCopilotStarted(listener: () => void): void {
+  startListeners.push(listener);
+}
 
 export function initCopilot(): Promise<void> {
   if (initInFlight) return initInFlight;
@@ -297,6 +163,7 @@ async function doInitCopilot(): Promise<void> {
     client = new CopilotClient(runtimeClientOptions(runtime));
     await startClient(client, runtime);
     lastInitError = null;
+    for (const listener of startListeners) listener();
     // Eagerly init the parse session (most commonly used)
     await getParseSession();
     console.log('[copilot-sdk] Client started, parse session created');
@@ -346,9 +213,10 @@ async function startEphemeralClient(): Promise<CopilotClient | null> {
     const ephemeralOpts: CopilotClientOptions = {
       ...runtimeClientOptions(runtime),
       sessionFs: {
-        initialCwd: '/',
-        sessionStatePath: '/.session-state',
-        conventions: 'posix',
+        initialCwd: path.resolve('/'),
+        sessionStatePath: EPHEMERAL_STATE_PATH,
+        conventions: process.platform === 'win32' ? 'windows' : 'posix',
+        capabilities: { binary: true },
       },
     };
     started = new CopilotClient(ephemeralOpts);
@@ -362,11 +230,6 @@ async function startEphemeralClient(): Promise<CopilotClient | null> {
     ephemeralClient = null;
     return null;
   }
-}
-
-/** Returns the ephemeral client only if it has already been started. */
-export function getEphemeralCopilotClient(): CopilotClient | null {
-  return ephemeralClient;
 }
 
 /**
@@ -425,7 +288,7 @@ export async function listModelsDetailed(): Promise<{ models: { id: string; name
     try { await initCopilot(); } catch { /* error surfaced via lastInitError */ }
   }
   if (!client) {
-    return { models: [], error: lastInitError || 'Copilot runtime is not running.' };
+    return { models: [], error: lastInitError || 'Copilot is not running. Restart whim to try again.' };
   }
   try {
     // Bypass `client.listModels()`: it caches the first answer for the life of

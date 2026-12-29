@@ -70,7 +70,6 @@ const ALLOWED_EVENT_CHANNELS = new Set([
   'agent:sandbox-resolved',
   'agent:presence-started',
   'agent:presence-ended',
-  'agent:reply-ready',
   'space:processed',
   'space:title-updated',
   'space:deleted',

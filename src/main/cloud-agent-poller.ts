@@ -1,5 +1,8 @@
+import * as fs from 'fs';
+import * as path from 'path';
 import { BrowserWindow } from 'electron';
 import { v4 as uuid } from 'uuid';
+import { splitComments } from '../shared/canvas-document';
 import {
   getCloudJobStatus,
   getGitHubToken,
@@ -220,6 +223,15 @@ export function stopAllCloudPollers(): void {
     restoreRetryTimer = null;
   }
   for (const id of [...activePollers.keys()]) stopCloudJobPoller(id);
+}
+
+/**
+ * A document as part of a prompt. The job works on GitHub from the repository,
+ * which may not have the document, or not its latest version.
+ */
+export function quoteDocument(workspace: string, filePath: string): string {
+  const { body } = splitComments(fs.readFileSync(filePath, 'utf-8'));
+  return `Document (${path.relative(workspace, filePath)}):\n\n---\n${body}\n---`;
 }
 
 export async function launchTrackedCloudAgent(

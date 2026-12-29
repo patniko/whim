@@ -5,9 +5,7 @@
 import * as fs from 'fs';
 import { BrowserWindow } from 'electron';
 import type { StorageStatus } from '../shared/ipc-contract';
-import {
-  clearWorkspaceAgentState, reconcileStaleAgents, startCliExitMonitor, stopCliExitMonitor, stopWorkspaceAgents,
-} from './agent-service';
+import { clearWorkspaceAgentState, reconcileStaleAgents, stopWorkspaceAgents } from './agent-service';
 import { initCopilot, shutdownCopilot } from './ai';
 import { closeAllArtifactWindows } from './canvas/artifact-window';
 import { stopAllWatchers } from './canvas-watcher';
@@ -227,7 +225,6 @@ function startServices(dir: string): void {
   });
   start('Storage maintenance', () => startStorageMaintenance(dir));
   start('Git sync', startGitSync);
-  start('Following terminal sessions', startCliExitMonitor);
   start('Closing interrupted workers', reconcileStaleAgents);
   start('Following cloud agents', restoreActiveCloudPollers);
 }
@@ -238,7 +235,6 @@ async function stopWorkspace(): Promise<void> {
   opened = null;
   stopStorageMaintenance();
   stopAllCloudPollers();
-  stopCliExitMonitor();
   stopSkillWatcher();
   stopGitSync();
   stopScheduler();

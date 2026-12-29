@@ -55,7 +55,7 @@ const EVENT_FIELDS: Record<string, readonly string[]> = {
   'canvas_agent.created': SNAPSHOT_COLUMNS.canvas_agents.split(', '),
   'canvas_agent.updated': ['id', 'status', 'pid', 'pid_provided', 'updated_at'],
   'agent_session.created': SNAPSHOT_COLUMNS.agent_sessions.split(', '),
-  'agent_session.updated': ['id', 'status', 'summary', 'session_id', 'updated_at'],
+  'agent_session.updated': ['id', 'status', 'summary', 'session_id', 'run_location', 'model', 'updated_at'],
   'agent_session.cca_result': ['id', 'cca_result_json', 'updated_at'],
   'agent_session.yolo': ['id', 'yolo_mode', 'updated_at'],
   'agent_session.deleted': ['id'],
@@ -579,15 +579,15 @@ function applyEvent(db: Database.Database, event: LogEvent, merge: boolean): voi
       const source = d.source === 'cloud' ? 'cca' : (d.source ?? 'sdk');
       const runLocation = d.run_location === 'cloud' ? 'cloud' : 'local';
       prepare(db,
-        `INSERT OR REPLACE INTO agent_sessions (id, session_id, space_id, prompt, status, summary, working_dir, source, persona_handle, quoted_text, comment_thread_id, run_location, cca_job_id, cca_repository, cca_effective_repository, cca_fallback_json, cca_result_json, yolo_mode, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT OR REPLACE INTO agent_sessions (id, session_id, space_id, prompt, status, summary, working_dir, source, persona_handle, quoted_text, comment_thread_id, run_location, cca_job_id, cca_repository, cca_effective_repository, cca_fallback_json, cca_result_json, yolo_mode, model, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         d.id, d.session_id, d.space_id ?? null, d.prompt, d.status ?? 'running',
         d.summary ?? '', d.working_dir ?? null, source, d.persona_handle ?? null,
         d.quoted_text ?? null, d.comment_thread_id ?? null,
         runLocation, d.cca_job_id ?? null, d.cca_repository ?? null,
         d.cca_effective_repository ?? null, d.cca_fallback_json ?? null,
-        d.cca_result_json ?? null, d.yolo_mode ? 1 : 0, d.created_at, d.updated_at,
+        d.cca_result_json ?? null, d.yolo_mode ? 1 : 0, d.model ?? null, d.created_at, d.updated_at,
       );
       break;
     }
@@ -610,7 +610,7 @@ function applyEvent(db: Database.Database, event: LogEvent, merge: boolean): voi
       const d = event.data;
       const sets = ['updated_at = ?'];
       const values: Array<string | null> = [d.updated_at ?? event.ts];
-      for (const key of ['status', 'summary', 'session_id']) {
+      for (const key of ['status', 'summary', 'session_id', 'run_location', 'model']) {
         if (d[key] != null) {
           sets.push(`${key} = ?`);
           values.push(d[key]);

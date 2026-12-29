@@ -1,4 +1,5 @@
 import type { Tool } from '@microsoft/copilot-sdk';
+import type { AgentRecord } from '../agents/agent-registry';
 import type { InteractionBroker } from '../agents/interaction-broker';
 import { createApproveAgentTool } from './approve-agent';
 import { createAskUserTool } from './ask-user';
@@ -10,63 +11,28 @@ import { createSetYoloAgentTool } from './set-yolo-agent';
 import { webFetchTool } from './web-fetch';
 import type { WhimToolContext } from './whim-tool-types';
 
-export interface CustomToolsContext {
-  agentId: string;
-  broker: InteractionBroker;
-  enableWhimTools?: boolean;
-  registry?: WhimToolContext['registry'];
-  getSpaces?: WhimToolContext['getSpaces'];
-  setYoloMode?: WhimToolContext['setYoloMode'];
-  sendChatMessage?: WhimToolContext['sendChatMessage'];
-  getAgentHistory?: WhimToolContext['getAgentHistory'];
-}
-
-function hasWhimToolContext(
-  context?: CustomToolsContext,
-): context is CustomToolsContext &
-  Required<Pick<CustomToolsContext, 'registry' | 'getSpaces' | 'setYoloMode' | 'sendChatMessage' | 'getAgentHistory'>> &
-  { enableWhimTools: true } {
-  return !!(
-    context?.enableWhimTools &&
-    context.registry &&
-    context.getSpaces &&
-    context.setYoloMode &&
-    context.sendChatMessage &&
-    context.getAgentHistory
-  );
-}
-
-/** Returns all custom tools to register with SDK sessions. */
-export function getCustomTools(context?: CustomToolsContext): Tool<any>[] {
-  const tools: Tool<any>[] = [webFetchTool];
-  if (!context) return tools;
-
-  tools.push(createAskUserTool(context.agentId, context.broker, context.registry));
-
-  if (hasWhimToolContext(context)) {
-    const whimContext: WhimToolContext = {
-      agentId: context.agentId,
-      registry: context.registry,
-      broker: {
-        resolvePermission: (agentId: string, requestId: string, approved: boolean) => {
-          context.broker.approveAgent(agentId, requestId, approved);
-        },
-      },
-      getSpaces: context.getSpaces,
-      setYoloMode: context.setYoloMode,
-      sendChatMessage: context.sendChatMessage,
-      getAgentHistory: context.getAgentHistory,
-    };
-
+/**
+ * The tools whim adds to an agent's session. `workspace` is given to agents
+ * that look after the whole workspace. A sandboxed agent never gets it: acting
+ * through workers that have no sandbox would be a way out of its own.
+ */
+export function getCustomTools(
+  record: AgentRecord,
+  broker: InteractionBroker,
+  workspace?: Omit<WhimToolContext, 'agentId' | 'broker'>,
+): Tool<any>[] {
+  const tools: Tool<any>[] = [createAskUserTool(record, broker)];
+  if (!record.sandbox || record.sandbox.policy.allowWebFetch) tools.push(webFetchTool);
+  if (workspace && !record.sandbox) {
+    const context: WhimToolContext = { ...workspace, agentId: record.agentId, broker };
     tools.push(
-      createListSpacesTool(whimContext),
-      createListWorkersTool(whimContext),
-      createGetWorkerInfoTool(whimContext),
-      createApproveAgentTool(whimContext),
-      createSetYoloAgentTool(whimContext),
-      createSendWorkerMessageTool(whimContext),
+      createListSpacesTool(context),
+      createListWorkersTool(context),
+      createGetWorkerInfoTool(context),
+      createApproveAgentTool(context),
+      createSetYoloAgentTool(context),
+      createSendWorkerMessageTool(context),
     );
   }
-
   return tools;
 }

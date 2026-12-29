@@ -46,7 +46,6 @@ export interface IpcTransport {
 // ---------------------------------------------------------------------------
 
 export interface SubagentAPI {
-  listPersisted(parentAgentId: string): Promise<any[]>;
   read(parentAgentId: string, agentId: string): Promise<IpcCommandResult<'subagent:read'>>;
   write(parentAgentId: string, agentId: string, message: string): Promise<IpcCommandResult<'subagent:write'>>;
   cancel(parentAgentId: string, agentId: string): Promise<IpcCommandResult<'subagent:cancel'>>;
@@ -173,7 +172,7 @@ export interface WhimAPI {
   approveAgent(agentId: string, requestId: string, approved: boolean): Promise<IpcCommandResult<'agent:approve'>>;
   respondToUserInput(agentId: string, requestId: string, answer: string, wasFreeform: boolean): Promise<IpcCommandResult<'agent:respond-user-input'>>;
   respondToElicitation(agentId: string, requestId: string, action: 'accept' | 'decline' | 'cancel', content?: Record<string, unknown>): Promise<IpcCommandResult<'agent:respond-elicitation'>>;
-  resolveSandboxBlock(agentId: string, requestId: string, decision: 'allow-once' | 'allow-for-session' | 'disable'): Promise<IpcCommandResult<'agent:resolve-sandbox'>>;
+  resolveSandboxBlock(...args: IpcCommandArgs<'agent:resolve-sandbox'>): Promise<IpcCommandResult<'agent:resolve-sandbox'>>;
   disableSandbox(agentId: string): Promise<{ ok?: boolean; error?: string }>;
   abortAgent(agentId: string): Promise<IpcCommandResult<'agent:abort'>>;
   openAgentCli(agentId: string): Promise<IpcCommandResult<'agent:open-cli'>>;
@@ -510,8 +509,6 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
 
     // ── Sub-agents ───────────────────────────────────────────
     subagentAPI: {
-      listPersisted: (parentAgentId) =>
-        ipcRenderer.invoke('subagent:list-persisted', parentAgentId),
       read: (parentAgentId, agentId) =>
         ipcRenderer.invoke('subagent:read', parentAgentId, agentId),
       write: (parentAgentId, agentId, message) =>

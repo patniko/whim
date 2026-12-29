@@ -254,7 +254,7 @@ describe('subagent payload off-loading (DB ↔ event log ↔ side files)', () =>
     expect(fs.readFileSync(path.join(contentDir, calls[0].result_path!), 'utf8')).toBe(big);
   });
 
-  it('loadPersistedSubagents stitches inline + side-file content back together', async () => {
+  it('reads a saved sub-agent back from the database and its side files', async () => {
     const big = 'h'.repeat(INLINE_THRESHOLD + 100);
     const turn = { turnIndex: 0, response: 'k'.repeat(INLINE_THRESHOLD + 100), timestamp: 5 };
     createSubagentRecord({
@@ -265,10 +265,10 @@ describe('subagent payload off-loading (DB ↔ event log ↔ side files)', () =>
       display_name: 'Explore',
       description: '',
       agent_type: 'explore',
-      status: 'completed',
+      status: 'running',
       started_at: 1,
-      completed_at: 2,
-      duration_ms: 1,
+      completed_at: null,
+      duration_ms: null,
       model: null,
       total_tokens: null,
       total_tool_calls: null,
@@ -278,11 +278,17 @@ describe('subagent payload off-loading (DB ↔ event log ↔ side files)', () =>
       progress_json: '{}',
     });
 
+    const call = { subagent_id: 'a5', parent_agent_id: 'p2', tool_name: 'shell', arguments_json: '{}', result: null, success: 1, error: null, started_at: 1 };
+    createSubagentToolCall({ ...call, tool_call_id: 'done', completed_at: 2 });
+    createSubagentToolCall({ ...call, tool_call_id: 'cut-off', completed_at: null });
+
     const tracker = new SubagentTracker();
-    const loaded = (await tracker.loadPersistedSubagents('p2'));
-    expect(loaded).toHaveLength(1);
-    expect(loaded[0].streamingContent).toBe(big);
-    expect(loaded[0].turns).toEqual([turn]);
+    const saved = await tracker.readSubagent('p2', 'a5');
+    // It was at work when whim closed, and can't be any more.
+    expect(saved).toMatchObject({ streamingContent: big, turns: [turn], status: 'cancelled' });
+    expect(saved?.toolCalls.map(({ toolCallId, completed, success }) => [toolCallId, completed, success]))
+      .toEqual([['done', true, true], ['cut-off', true, undefined]]);
+    expect(await tracker.readSubagent('p2', 'other')).toBeNull();
   });
 
   it('event log payload omits the heavy content when off-loaded', () => {

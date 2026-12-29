@@ -199,6 +199,7 @@ export type AgentSummaryRow = Pick<
   | "quoted_text"
   | "run_location"
   | "yolo_mode"
+  | "model"
   | "created_at"
 > & { space_title?: string | null };
 
@@ -279,7 +280,7 @@ export function queryAgentPage(
   const items = db
     .prepare(`SELECT id, session_id, space_id, substr(prompt,1,160) AS prompt, status,
     substr(summary,1,300) AS summary, source, persona_handle, substr(quoted_text,1,160) AS quoted_text,
-    run_location, yolo_mode, created_at,
+    run_location, yolo_mode, model, created_at,
     (SELECT description FROM spaces WHERE spaces.id = CASE WHEN substr(space_id, 1, 8) = '__page__'
       THEN substr(space_id, 9, instr(space_id, '/') - 9) ELSE space_id END) AS space_title
     FROM agent_sessions WHERE ${predicate} AND ${boundary.sql}

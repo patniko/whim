@@ -20,25 +20,18 @@ vi.mock('../session', () => session);
 vi.mock('../ahp-host', () => ahp);
 vi.mock('../ai', () => ai);
 vi.mock('./sdk-runner', () => sdkRunner);
-vi.mock('../config', () => ({ getConfig: () => ({ workspace: '/work' }) }));
-vi.mock('../storage', () => ({ getStorageGeneration: () => 0, withStorageGeneration: (_g: number, run: () => unknown) => run }));
-vi.mock('../producer-tasks', () => ({ observeProducer: vi.fn() }));
+vi.mock('../config', () => ({ getConfigValue: (key: string) => key === 'workspace' ? '/work' : undefined }));
+vi.mock('./session-config', () => ({ currentFolder: (folder: string) => folder, COPILOT_NOT_RUNNING: 'Copilot is not running.' }));
 
 import { initCliRunner, openAgentCli } from './cli-runner';
 
 const records = new Map<string, Record<string, unknown>>();
 const persisted = new Map<string, Record<string, unknown>>();
 const workingDir = os.tmpdir();
-const notifier = { notifyRenderer: vi.fn() };
-const persistence = {
-  getSession: async (id: string) => persisted.get(id) ?? null,
-  updateStatus: vi.fn(async () => {}),
-};
 
 initCliRunner({
   registry: { get: (id: string) => records.get(id) } as never,
-  notifier: notifier as never,
-  persistence: persistence as never,
+  persistence: { getSession: async (id: string) => persisted.get(id) ?? null } as never,
 });
 
 function saved(id: string, fields: Record<string, unknown> = {}): void {
@@ -54,7 +47,7 @@ describe('openAgentCli', () => {
     // Mirrors sdk-runner: a live record is returned as is.
     sdkRunner.reviveAgent.mockImplementation(async (id: string) => {
       const record = records.get(id);
-      return record ? { record, rebuilt: false, restarted: false } : null;
+      return record ? { record, restarted: false } : { error: 'This worker\'s session has expired.' };
     });
   });
 
@@ -67,23 +60,15 @@ describe('openAgentCli', () => {
     expect(ahp.publishSessionForCli).toHaveBeenCalledWith(client, '/work', 'live-1');
     expect(session.launchCliInTerminal).toHaveBeenCalledWith(['--ahp', 'ws://h/?tkn=t', '--resume=live-1'], workingDir);
     expect(client.rpc.sessions.releaseLock).not.toHaveBeenCalled();
-    expect(records.get('a1')!.status).toBe('running');
-    expect(persistence.updateStatus).not.toHaveBeenCalled();
   });
 
-  it('brings back a stopped session as live and idle before attaching, using whichever session it resumed into', async () => {
+  it('brings back a stopped session before attaching, using whichever session it resumed into', async () => {
     records.set('a2', { sessionId: 'stopped-2', runLocation: 'local', aborted: true });
     saved('a2');
-    const rebuilt = { sessionId: 'restarted-2', status: 'failed', summary: 'Stopped' };
-    sdkRunner.reviveAgent.mockResolvedValue({ record: rebuilt, rebuilt: true, restarted: true });
+    sdkRunner.reviveAgent.mockResolvedValue({ record: { sessionId: 'restarted-2' }, restarted: true });
 
     await expect(openAgentCli('a2')).resolves.toEqual({});
 
-    expect(sdkRunner.reviveAgent).toHaveBeenCalledWith('a2');
-    // Otherwise Whim would refuse follow-ups to a session the CLI is driving.
-    expect(rebuilt.status).toBe('completed');
-    expect(persistence.updateStatus).toHaveBeenCalledWith(rebuilt);
-    expect(notifier.notifyRenderer).toHaveBeenCalledWith('agent:status-changed', { agentId: 'a2', status: 'completed', summary: 'Stopped' });
     expect(ahp.publishSessionForCli).toHaveBeenCalledWith(client, '/work', 'restarted-2');
   });
 
@@ -119,19 +104,15 @@ describe('openAgentCli', () => {
     expect(ahp.publishSessionForCli).not.toHaveBeenCalled();
   });
 
-  it('explains why an ephemeral session cannot be opened', async () => {
-    records.set('a5', { sessionId: 'mem-5', runLocation: 'local', ephemeral: true });
+  it('explains why a session cannot be opened', async () => {
+    records.set('ephemeral', { sessionId: 'mem-5', runLocation: 'local', ephemeral: true });
+    saved('github', { source: 'cca' });
+    saved('expired');
 
-    const result = await openAgentCli('a5');
-
-    expect(result.error).toContain('Ephemeral');
+    expect((await openAgentCli('ephemeral')).error).toContain('keeps no history');
+    expect((await openAgentCli('github')).error).toContain('runs on GitHub');
+    expect((await openAgentCli('expired')).error).toContain('session has expired');
     expect(session.launchCliInTerminal).not.toHaveBeenCalled();
-  });
-
-  it('reports a session that could not be reopened', async () => {
-    saved('a6');
-
-    await expect(openAgentCli('a6')).resolves.toEqual({ error: 'Could not reopen this session.' });
-    expect(session.launchCliInTerminal).not.toHaveBeenCalled();
+    expect(session.launchSessionInTerminal).not.toHaveBeenCalled();
   });
 });

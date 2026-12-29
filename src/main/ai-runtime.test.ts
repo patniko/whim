@@ -57,7 +57,6 @@ import {
   initCopilot,
   shutdownCopilot,
   ensureEphemeralCopilotClient,
-  getEphemeralCopilotClient,
   getCopilotClient,
   listModelsDetailed,
   parseSpaceWithAI,
@@ -86,7 +85,6 @@ describe('client lifecycle', () => {
     await initCopilot();
     expect(spawned).toHaveLength(1);
     expect(getCopilotClient()).not.toBeNull();
-    expect(getEphemeralCopilotClient()).toBeNull();
     expect(spawned[0].opts).toEqual({ mode: 'coding-agent', runtime: { kind: 'inprocess' } });
   });
 
@@ -115,7 +113,7 @@ describe('client lifecycle', () => {
       expect(record.opts.env).toBeUndefined();
       expect(record.opts.workingDirectory).toBeUndefined();
     }
-    expect(spawned[1].opts.sessionFs).toMatchObject({ conventions: 'posix' });
+    expect(spawned[1].opts.sessionFs).toBeDefined();
     expect(process.env).toEqual(originalEnv);
   });
 
@@ -173,7 +171,6 @@ describe('client lifecycle', () => {
     try {
       await vi.waitFor(() => expect(startupBehavior.start).toHaveBeenCalledTimes(2));
       expect(spawned).toHaveLength(2);
-      expect(getEphemeralCopilotClient()).toBeNull();
     } finally {
       release();
     }
@@ -189,7 +186,6 @@ describe('client lifecycle', () => {
     await resetAfterAuthChange();
     expect(getCopilotClient()).toBe(primary);
     expect(spawned[1].stopped).toBe(1);
-    expect(getEphemeralCopilotClient()).toBeNull();
     expect(disposeAhpHost).toHaveBeenCalled();
     await ensureEphemeralCopilotClient();
     expect(spawned).toHaveLength(3);

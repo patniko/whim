@@ -32,7 +32,6 @@ vi.mock('../notify', () => ({ notifyAllWindows: vi.fn() }));
 vi.mock('../skill-invocation', () => ({ invokeSkill: vi.fn() }));
 vi.mock('../agents/sdk-runner', () => ({
   initSdkRunner: vi.fn(),
-  setupAgentEventListeners: vi.fn(),
   finishScheduledAgent: vi.fn(),
   resumeAgentSession: vi.fn(),
 }));

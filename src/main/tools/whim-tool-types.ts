@@ -1,26 +1,13 @@
-interface WhimAgentRecord {
-  agentId: string;
-  sessionId: string;
-  spaceId: string;
-  status: 'running' | 'waiting-approval' | 'completed' | 'failed';
-  summary: string;
-  selectedText: string;
-  yoloMode?: boolean;
-  remote?: { enabled: boolean; remoteSteerable: boolean; url?: string };
-  pendingApprovals: Map<string, { permissionKind: string | null; intention?: string; path?: string }>;
-  pendingApprovalId: string | null;
-  pendingPermissionKind: string | null;
-}
+import type { AgentChatEvent } from '../../shared/types';
+import type { AgentRegistry } from '../agents/agent-registry';
+import type { InteractionBroker } from '../agents/interaction-broker';
 
+/** What the tools that look at spaces and other workers need. */
 export interface WhimToolContext {
+  /** The agent using the tools. It may act on other workers, never on itself. */
   agentId: string;
-  registry: {
-    get(id: string): WhimAgentRecord | undefined;
-    values(): IterableIterator<WhimAgentRecord>;
-  };
-  broker: {
-    resolvePermission(agentId: string, requestId: string, approved: boolean): void;
-  };
+  registry: Pick<AgentRegistry, 'get' | 'values'>;
+  broker: Pick<InteractionBroker, 'pendingApprovals' | 'approveForAgent'>;
   getSpaces: () => Promise<Array<{
     id: string;
     description: string;
@@ -30,5 +17,6 @@ export interface WhimToolContext {
   }>>;
   setYoloMode: (agentId: string, enabled: boolean) => Promise<{ ok: true } | { error: string }>;
   sendChatMessage: (agentId: string, prompt: string) => Promise<{ error?: string }>;
-  getAgentHistory: (agentId: string) => Promise<{ events: any[]; restarted?: boolean } | { error: string }>;
+  /** The saved transcript of a worker, oldest first. */
+  getTranscript: (agentId: string) => Promise<AgentChatEvent[]>;
 }

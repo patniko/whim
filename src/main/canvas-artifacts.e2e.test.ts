@@ -202,18 +202,15 @@ describe('scheduled skill to opened artifact', () => {
     );
     const record = {
       agentId: 'agent-1', sessionId: 'session-1', spaceId: 'space-1', selectedText: '',
-      anchor: { quote: '', prefix: '', suffix: '' }, status: 'running', pendingApprovalId: null,
-      pendingPermissionKind: null, pendingApprovals: new Map(), summary: '',
+      anchor: { quote: '', prefix: '', suffix: '' }, status: 'running', summary: '',
       autoApproveCanvasTools: true,
-    } as unknown as AgentRecord;
-    const handler = broker.createPermissionHandler(sid => (sid === 'session-1' ? record : undefined));
+    } as AgentRecord;
 
-    const decision = await handler(
-      { kind: 'custom-tool', toolName: 'open_canvas', toolCallId: 'req-1' } as any,
-      { sessionId: 'session-1' },
+    const decision = await broker.requestPermission(
+      record, { kind: 'custom-tool', toolName: 'open_canvas', toolDescription: 'Open a canvas', toolCallId: 'req-1' },
     );
 
-    expect(decision).toEqual({ kind: 'approve-once' });
+    expect(decision).toMatchObject({ result: { kind: 'approve-once' } });
     expect(record.status).toBe('running');
   });
 });

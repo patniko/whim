@@ -21,9 +21,9 @@ beforeEach(() => vi.clearAllMocks());
 it('resumes a session with the bundled CLI, without uploading it to GitHub', async () => {
   existsSync.mockReturnValue(true);
   const { launchSessionInTerminal } = await loadSession();
-  await launchSessionInTerminal('s1', '/work', '/signal');
+  await launchSessionInTerminal('s1', '/work');
   expect(launchInTerminal).toHaveBeenCalledWith({
-    command: getBundledCopilotCandidates('/mock/app')[0], args: ['--sync-session=off', '--resume=s1'], cwd: '/work', signalPath: '/signal',
+    command: getBundledCopilotCandidates('/mock/app')[0], args: ['--sync-session=off', '--resume=s1'], cwd: '/work',
   });
 });
 

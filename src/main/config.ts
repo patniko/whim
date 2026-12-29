@@ -61,7 +61,6 @@ export interface AppConfig {
   mcpServers: CustomMcpServer[];   // user-added MCP servers
   sandboxDefaultPolicy: SandboxPolicy;  // default policy for sandboxed personas
   autoDownloadUpdates: boolean;     // auto-download updates in the background (vs. notify only)
-  remoteEnabled: boolean;           // app-level remote: enable Mission Control on all workspace-level agents
   remoteAutoEnable: boolean;        // auto-enable remote on every new worker session
   webRemoteEnabled: boolean;        // web UI served by this running app
   webRemotePort: number;
@@ -277,7 +276,6 @@ const DEFAULT_CONFIG: AppConfig = {
   mcpServers: [],
   sandboxDefaultPolicy: { ...DEFAULT_SANDBOX_POLICY },
   autoDownloadUpdates: true,
-  remoteEnabled: false,
   remoteAutoEnable: false,
   webRemoteEnabled: false,
   webRemotePort: DEFAULT_WEB_REMOTE_PORT,
@@ -387,6 +385,8 @@ export function loadConfig(): AppConfig {
         config.webRemoteBindSelections = migrateBindAddresses(parsed.webRemoteBindAddresses);
       }
       delete (config as unknown as Record<string, unknown>).webRemoteBindAddresses;
+      // Remote control starts off every time, because sharing ends with whim.
+      delete (config as unknown as Record<string, unknown>).remoteEnabled;
       // @cloud came as an ephemeral agent, which made its finished work disappear.
       if (!config.personasCloudKept && Array.isArray(config.personas)) {
         config.personas = config.personas.map(({ ephemeral, ...persona }) => (

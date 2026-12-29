@@ -1,33 +1,42 @@
-import { CopilotSession } from '@microsoft/copilot-sdk';
+import type { CopilotSession, SessionEvent } from '@microsoft/copilot-sdk';
 import { v4 as uuid } from 'uuid';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
-import { getCopilotClient, ensureEphemeralCopilotClient } from '../ai';
-import { AgentAnchor, type LaunchDocumentAgentOptions } from '../../shared/types';
-import { getConfig, getConfigValue, type AgentPersona } from '../config';
-import { defaultModel } from '../default-model';
-import { getAllMcpServers } from '../mcp';
+import type { AgentChatEvent, AgentSession, LaunchDocumentAgentOptions } from '../../shared/types';
+import type { IpcCommands } from '../../shared/ipc-contract';
+import type { ChatEvent } from '../../shared/chat-types';
+import { getCopilotClient } from '../ai';
+import { getConfigValue, type AgentPersona } from '../config';
 import { AgentRegistry, truncate } from './agent-registry';
-import { InMemoryFsProvider } from './in-memory-fs-provider';
 import type { AgentRecord } from './agent-registry';
 import { AgentNotifier } from './agent-notifier';
 import { AgentPersistence } from './agent-persistence';
 import { observeSession } from './session-events';
 import { InteractionBroker } from './interaction-broker';
+import { allowsWriting, createSandbox } from './sandbox-launch';
+import {
+  currentFolder,
+  findPersona,
+  LAUNCH_CANCELLED,
+  openSession,
+  resolveLinkedSkills,
+  toAttachments,
+  type SessionPlan,
+} from './session-config';
 import type { SubagentTracker } from '../subagent-service';
-import { getCustomTools, type CustomToolsContext } from '../tools';
-import { buildSandboxLaunchSetup } from './sandbox-launch';
-import { SANDBOX_WORKSPACE_SYSTEM_PROMPT, checkPathScope } from './sandbox-policies';
-import { listSpaces, updateCanvasContent, listSkills, getSpace } from '../storage';
-import { getWorkspaceRepo } from '../cloud-agent';
+import { getCustomTools } from '../tools';
+import { describeWorkerControl } from '../tools/worker-control';
+import type { WhimToolContext } from '../tools/whim-tool-types';
+import { getSpace, listSpaces, updateCanvasContent } from '../storage';
 import { parseFrontmatter } from '../frontmatter';
+import { isHiddenMessage, toTranscriptEvent } from '../transcript-events';
+import { announceDocument, withDocumentFile } from '../canvas-watcher';
 import { resolveRunCanvasConfig } from '../canvas/canvas-launch';
 import {
   handleCanvasSessionEvent,
   initCanvasLifecycle,
   reconcileOpenCanvases,
-  releaseCanvasInstances,
 } from '../canvas/canvas-lifecycle';
 import { endCanvasRun, hasPublishedReport, reportCanvasRun } from '../canvas/canvas-outcome';
 import { notifyCanvasRun } from '../canvas/canvas-notifier';
@@ -35,15 +44,16 @@ import {
   createScheduledResultContext,
   createPublishScheduledResultTool,
   createUnattendedRun,
-  scheduledPermissionDecision,
   finishReportRun,
   finishScheduledResult,
-  markScheduledInteractionBlocked,
 } from '../services/scheduled-result';
 import { readDocument } from '../storage';
+import { resolveSpaceFolder, scheduleAutoCommit } from '../workspace';
+import { splitComments } from '../../shared/canvas-document';
 import { deriveMarkdownTitle } from '../../shared/markdown-title';
 import { isScheduledResultDocument, ScheduledResultEditor, SCHEDULED_EDIT_PROMPT } from '../services/scheduled-result-editor';
-import { RUNTIME_HISTORY_REQUIRED_EVENT } from '../../shared/chat-history';
+
+const WORKSPACE = '__workspace__';
 
 const RESULT_TOOLS = [
   'builtin:view', 'builtin:glob', 'builtin:grep', 'builtin:rg',
@@ -80,8 +90,8 @@ export async function finishScheduledAgent(record: AgentRecord, error?: string, 
     }
   } catch (failure) {
     record.status = 'failed';
-    record.summary = `Could not save the scheduled outcome: ${failure instanceof Error ? failure.message : String(failure)}`;
-    console.error(`[scheduler] ${record.agentId}: ${record.summary}`);
+    record.summary = "whim couldn't save the result of this scheduled run.";
+    console.error(`[scheduler] Could not save the outcome of ${record.agentId}:`, failure);
   }
   delete record.scheduledResult;
   delete record.scheduledOccurrence;
@@ -119,67 +129,56 @@ async function reportFinishedCanvasRun(
 }
 
 /** Shown instead of "Completed" when a run owed a report and did not file one. */
-export const NO_REPORT_SUMMARY = 'Completed without a report';
-
-/**
- * Resolve cloud session options from the workspace. Attempts to detect the
- * GitHub repository so the cloud sandbox is provisioned with repo context.
- */
-async function resolveCloudSessionOptions(workspaceRoot: string): Promise<{ repository?: { owner: string; name: string } }> {
-  try {
-    const repoInfo = await getWorkspaceRepo(workspaceRoot);
-    if (repoInfo) {
-      return { repository: { owner: repoInfo.owner, name: repoInfo.repo } };
-    }
-  } catch { /* non-git workspace — cloud sandbox without repo context */ }
-  return {};
-}
-
-/**
- * Wait for a cloud session's remote worker to report `session.start` before
- * sending prompts. Until `hasSessionStarted` flips inside the runtime, calls
- * to `session.send` are silently swallowed (the runtime logs an error but
- * `sendForSchema` still resolves with a fresh messageId). See
- * copilot-agent-runtime: src/core/remote/remoteSession.ts:assertRemoteSessionStarted
- * and src/core/session.ts:sendForSchema (RemoteSession override).
- *
- * Exported so non-quick-launch entry points (e.g. canvas @mentions /
- * comments via `launchCommentAgent`) gate their first `session.send` the
- * same way the workers-tab path does — otherwise cloud comment agents
- * appear to spawn but silently drop the prompt.
- */
-export async function waitForCloudSessionStart(
-  session: CopilotSession,
-  agentId: string,
-  timeoutMs = 60_000,
-): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    let off: (() => void) | undefined;
-    const timer = setTimeout(() => {
-      try { off?.(); } catch { /* ignore */ }
-      reject(new Error(`Cloud session did not emit session.start within ${timeoutMs}ms`));
-    }, timeoutMs);
-    off = (session as any).on('session.start', (event: any) => {
-      const data = event?.data ?? event;
-      // For cloud sessions, the runtime emits session.start ONLY when the
-      // remote copilot-agent worker has connected (producer: "copilot-agent",
-      // remoteSteerable: true). Local placeholder events don't fire this.
-      console.log(
-        `[sdk-send] agent=${agentId.slice(0, 8)} cloud session.start received ` +
-        `(producer=${data?.producer ?? '?'}, remoteSteerable=${data?.remoteSteerable ?? '?'})`,
-      );
-      clearTimeout(timer);
-      try { off?.(); } catch { /* ignore */ }
-      resolve();
-    });
-  });
-}
+const NO_REPORT_SUMMARY = 'Completed without a report';
+const REFUSED_SUMMARY = "Ended, because you didn't allow a step";
 
 /** Shared dependencies injected from agent-service at init time. */
 let registry: AgentRegistry;
 let notifier: AgentNotifier;
 let persistence: AgentPersistence;
 let broker: InteractionBroker;
+let subagentTracker: SubagentTracker;
+
+export function initSdkRunner(deps: {
+  registry: AgentRegistry;
+  notifier: AgentNotifier;
+  persistence: AgentPersistence;
+  broker: InteractionBroker;
+  subagentTracker: SubagentTracker;
+}): void {
+  registry = deps.registry;
+  notifier = deps.notifier;
+  persistence = deps.persistence;
+  broker = deps.broker;
+  subagentTracker = deps.subagentTracker;
+
+  // Closing an artifact window has to reach the runtime, so the lifecycle needs
+  // a way back to the live session for a run.
+  initCanvasLifecycle({
+    getSession: (agentId: string) => registry.get(agentId)?.session as any,
+  });
+}
+
+function notifyChat(record: AgentRecord, event: ChatEvent): void {
+  notifier.notifyRenderer(`chat:event:${record.agentId}`, event);
+}
+
+function announceStatus(record: AgentRecord, extra: { trackingError?: boolean } = {}): void {
+  notifier.notifyRenderer('agent:status-changed', {
+    agentId: record.agentId,
+    status: record.status,
+    summary: record.summary,
+    spaceId: record.spaceId,
+    threadId: record.commentContext?.threadId,
+    ...extra,
+  });
+}
+
+function errorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message ? error.message : fallback;
+}
+
+// ── Turns, one at a time ──────────────────────────────────────
 
 interface TurnQueue {
   tail: Promise<void>;
@@ -216,722 +215,391 @@ function queueTurnCleanup(record: AgentRecord, steps: Array<() => Promise<void>>
         next++;
       }
     } catch (error) {
-      const message = `Could not finish the previous turn: ${error instanceof Error ? error.message : String(error)}. Retry to save it before sending another message.`;
+      const message = `Could not finish the previous turn: ${errorMessage(error, String(error))}. Retry to save it before sending another message.`;
       console.error(`[agent-service] ${record.agentId}: ${message}`);
-      notifier.notifyRenderer(`chat:event:${record.agentId}`, { type: 'session.error', message });
+      notifyChat(record, { type: 'session.error', message });
       throw error;
     }
   };
-  const completion = queueAgentTurn(record, async () => {
+  return queueAgentTurn(record, async () => {
     const queue = turnQueues.get(record)!;
     queue.retry = finish;
     await finish();
     queue.retry = undefined;
   });
-  record.turnCompletion = completion;
-  void completion.then(
-    () => { if (record.turnCompletion === completion) record.turnCompletion = undefined; },
-    () => { if (record.turnCompletion === completion) record.turnCompletion = undefined; },
-  );
-  return completion;
 }
-let subagentTracker: SubagentTracker;
+
+// ── Launching ─────────────────────────────────────────────────
+
+export type LaunchResult = { agentId: string; sessionId: string } | { error: string };
+
+/** Summary of an agent the user stopped. */
+export const STOPPED_SUMMARY = 'Stopped by user';
 
 /**
- * SDK event types that represent meaningful transcript milestones.  Any
- * event matching this set is persisted to `agent_chat_events` so the
- * conversation can be reconstructed and replayed into a fresh session if
- * the original session becomes unreachable.
- *
- * Deliberately omits:
- *  - `*_delta` events (partial chunks superseded by the matching
- *     complete event)
- *  - `tool.execution_progress` (noisy free-text status updates)
- *  - `assistant.message_partial`-style telemetry
- *
- * The set is closed-list rather than allow-by-default because new SDK
- * event types should be reviewed before they enter the transcript path
- * (some carry large internal payloads that bloat the event log).
+ * Wait for a cloud session's remote worker to report `session.start` before
+ * sending prompts. Until `hasSessionStarted` flips inside the runtime, calls
+ * to `session.send` are silently swallowed (the runtime logs an error but
+ * `sendForSchema` still resolves with a fresh messageId). See
+ * copilot-agent-runtime: src/core/remote/remoteSession.ts:assertRemoteSessionStarted
+ * and src/core/session.ts:sendForSchema (RemoteSession override).
  */
-const PERSISTED_CHAT_EVENT_TYPES = new Set<string>([
-  'user.message',
-  'assistant.message',
-  'assistant.reasoning',
-  'tool.execution_start',
-  'tool.execution_complete',
-  'session.error',
-  'session.warning',
-  'session.idle',
-  'session.start',
-  'permission.requested',
-  'permission.completed',
-  'elicitation.requested',
-  'elicitation.completed',
-  // Not a transcript milestone — the token counts behind the Activity view.
-  // They ride along here rather than in a table of their own because this
-  // path is already written through the durable event log, so the numbers
-  // survive a cache rebuild instead of being reset by one. The catch-all
-  // subscription sees sub-agent usage as well as the parent's, which is what
-  // makes this table the single source for "tokens burned".
-  'assistant.usage',
-]);
-
-/** Transcript event types that carry bookkeeping rather than conversation. */
-const NON_CONVERSATIONAL_CHAT_EVENT_TYPES = new Set<string>(['assistant.usage', RUNTIME_HISTORY_REQUIRED_EVENT]);
-
-export function initSdkRunner(deps: {
-  registry: AgentRegistry;
-  notifier: AgentNotifier;
-  persistence: AgentPersistence;
-  broker: InteractionBroker;
-  subagentTracker: SubagentTracker;
-}): void {
-  registry = deps.registry;
-  notifier = deps.notifier;
-  persistence = deps.persistence;
-  broker = deps.broker;
-  subagentTracker = deps.subagentTracker;
-
-  // Closing an artifact window has to reach the runtime, so the lifecycle needs
-  // a way back to the live session for a run.
-  initCanvasLifecycle({
-    getSession: (agentId: string) => registry.get(agentId)?.session as any,
+function waitForCloudSessionStart(session: CopilotSession, timeoutMs = 60_000): Promise<void> {
+  const started = new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      off();
+      reject(new Error('The cloud agent did not start. Try again.'));
+    }, timeoutMs);
+    // The runtime emits session.start for a cloud session only once the remote
+    // worker has connected. Local placeholder events don't fire this.
+    const off = session.on('session.start', () => {
+      clearTimeout(timer);
+      off();
+      resolve();
+    });
   });
+  // The launch may fail for another reason before anyone waits for this.
+  started.catch(() => {});
+  return started;
 }
 
-interface InitialPromptOptions {
-  prompt: string;
-  attachments?: Array<{ type: 'file'; path: string; displayName: string }>;
-  waitForCloud?: boolean;
-  logLabel: string;
-}
-
-function launchStillWanted(record: AgentRecord): boolean {
-  return !record.aborted && registry.get(record.agentId) === record;
-}
-
-async function disconnectLaunchSession(session: CopilotSession, preserveOnAbortFailure = false): Promise<boolean> {
-  try {
-    await session.abort();
-  } catch {
-    if (preserveOnAbortFailure) return false;
-  }
-  try { await session.disconnect(); } catch { /* best-effort cleanup */ }
-  return true;
-}
-
-async function failInitialLaunch(
-  session: CopilotSession,
-  record: AgentRecord,
-  error: unknown,
-): Promise<void> {
-  const stopped = await disconnectLaunchSession(session, record.runLocation === 'cloud');
-  if (record.aborted) return;
-
-  const message = error instanceof Error ? error.message : String(error || 'Unknown error');
-  if (!stopped && record.runLocation === 'cloud') {
-    record.phase = 'active';
-    record.summary = `Initial launch failed and the cloud worker could not be stopped: ${message}. Retry abort before deleting it.`;
-    broker.clearPendingInteractions(record);
-    if (!record.ephemeral) (await persistence.updateStatus(record));
-    notifier.notifyRenderer('agent:status-changed', {
-      agentId: record.agentId,
-      status: record.status,
-      summary: record.summary,
-      spaceId: record.spaceId,
-      threadId: record.commentContext?.threadId,
-      trackingError: true,
-    });
-    notifier.notifyRenderer(`chat:event:${record.agentId}`, {
-      type: 'session.error',
-      message: record.summary,
-    });
-    return;
-  }
-  record.aborted = true;
-  record.status = 'failed';
-  record.summary = `Error: ${message}`;
-  (await finishScheduledAgent(record, message));
-  broker.clearPendingInteractions(record);
-  if (!record.ephemeral) (await persistence.updateStatus(record));
-  notifier.notifyRenderer('agent:status-changed', {
-    agentId: record.agentId,
-    status: 'failed',
-    summary: record.summary,
-    spaceId: record.spaceId,
-    threadId: record.commentContext?.threadId,
-  });
-  notifier.notifyRenderer(`chat:event:${record.agentId}`, {
-    type: 'session.error',
-    message,
-  });
-  if (record.commentContext) {
-    notifier.notifyRenderer('agent:presence-ended', {
-      agentId: record.agentId,
-      spaceId: record.spaceId,
-    });
-  }
-  if (record.sandbox) {
-    const { cleanupSandboxConfigs } = require('../ai');
-    cleanupSandboxConfigs(record.agentId);
-  }
-}
-
-/**
- * Submit the first prompt for a newly-created session. Launch callers only
- * report success after the runtime accepts this request.
- */
-export async function sendInitialPrompt(
-  session: CopilotSession,
-  record: AgentRecord,
-  options: InitialPromptOptions,
-): Promise<string> {
-  try {
-    if (options.waitForCloud) {
-      await waitForCloudSessionStart(session, record.agentId);
-    }
-    if (!launchStillWanted(record)) {
-      await disconnectLaunchSession(session);
-      throw new Error('Agent launch cancelled');
-    }
-
-    console.log(
-      `[sdk-send] ${options.logLabel} agent=${record.agentId.slice(0, 8)} ` +
-      `session.send promptLen=${options.prompt.length}`,
-    );
-    const messageId = await session.send({
-      prompt: options.prompt,
-      ...(options.attachments ? { attachments: options.attachments } : {}),
-    });
-    if (!launchStillWanted(record)) {
-      throw new Error('Agent launch cancelled');
-    }
-    record.phase = 'active';
-    console.log(
-      `[sdk-send] ${options.logLabel} agent=${record.agentId.slice(0, 8)} ` +
-      `session.send resolved messageId=${messageId ?? '<undefined>'}`,
-    );
-    return messageId;
-  } catch (error) {
-    if (!record.aborted) {
-      console.error(
-        `[sdk-send] ${options.logLabel} agent=${record.agentId.slice(0, 8)} ` +
-        `initial send failed:`,
-        error instanceof Error ? error.message : error,
-      );
-      await failInitialLaunch(session, record, error);
-    }
-    throw error;
-  }
-}
-
-function shouldEnableWhimTools(spaceId?: string | null): boolean {
-  return !spaceId || spaceId === '__workspace__';
-}
-
-function createCustomToolsContext(agentId: string, enableWhimTools = false): CustomToolsContext {
-  if (!enableWhimTools) {
-    return { agentId, broker, registry };
-  }
-
+/** The record of an agent about to start as `persona`, or as a plain worker without one. */
+export function newAgentRecord(
+  persona: AgentPersona | undefined,
+  details: Pick<AgentRecord, 'spaceId' | 'selectedText' | 'summary'> & Partial<AgentRecord>,
+  chosen: { model?: string; yolo?: boolean } = {},
+): AgentRecord {
+  const agentId = uuid();
+  const runLocation = persona?.runLocation === 'cloud' ? 'cloud' : 'local';
+  const sandbox = createSandbox(persona, runLocation);
   return {
     agentId,
-    broker,
-    enableWhimTools: true,
-    registry,
-    getSpaces: async () =>
-      (await listSpaces()).map((space) => ({
-        id: space.id,
-        description: space.description,
-        body: space.body,
-        status: space.status,
-        folder: space.folder,
-      })),
-    setYoloMode: async (targetAgentId: string, enabled: boolean) => {
-      const record = registry.get(targetAgentId);
-      if (!record) return { error: 'Agent not found' };
-
-      record.yoloMode = enabled;
-      console.log(`[agent-service] yolo mode ${enabled ? 'enabled' : 'disabled'} for agent=${targetAgentId}`);
-      (await persistence.updateYolo(record, enabled));
-      notifier.notifyRenderer('agent:yolo-changed', { agentId: targetAgentId, enabled });
-
-      if (enabled && record.pendingApprovals.size > 0) {
-        for (const requestId of [...record.pendingApprovals.keys()]) {
-          broker.approveAgent(targetAgentId, requestId, true);
-        }
-      }
-
-      return { ok: true };
-    },
-    sendChatMessage: async (targetAgentId: string, prompt: string) => (await sendChatMessage(targetAgentId, prompt)),
-    getAgentHistory: async (targetAgentId: string) => (await getAgentHistory(targetAgentId)),
+    sessionId: agentId,
+    phase: 'starting',
+    status: 'running',
+    createdAt: new Date().toISOString(),
+    anchor: { quote: '', prefix: '', suffix: '' },
+    runLocation,
+    ...(chosen.model ? { model: chosen.model } : {}),
+    ...(sandbox ? { sandbox } : {}),
+    ...((chosen.yolo ?? persona?.yolo) ? { yoloMode: true } : {}),
+    ...(persona ? { personaHandle: persona.handle } : {}),
+    ...(persona?.ephemeral ? { ephemeral: true } : {}),
+    ...details,
   };
 }
 
-/** Build a system prompt fragment describing available CLI tools */
-export function buildCliToolsPrompt(): string {
-  const tools = getConfigValue('cliTools') || [];
-  if (tools.length === 0) return '';
-  const lines = tools.map((t: { name: string; description: string }) => `- \`${t.name}\`: ${t.description}`);
-  return `\n\nThe following CLI tools may be available in the environment (verify before use):\n${lines.join('\n')}`;
+/**
+ * What the tools of workspace-level agents reach: every space, and other
+ * workers. Not the ephemeral ones, whose work must not end up in a saved chat.
+ */
+const workspaceTools: Omit<WhimToolContext, 'agentId' | 'broker'> = {
+  registry: {
+    get: agentId => {
+      const record = registry.get(agentId);
+      return record?.ephemeral ? undefined : record;
+    },
+    values: () => [...registry.values()].filter(record => !record.ephemeral).values(),
+  },
+  getSpaces: async () => (await listSpaces()).map(({ id, description, body, status, folder }) => ({
+    id, description, body, status, folder,
+  })),
+  setYoloMode: (agentId, enabled) => setAgentYolo(agentId, enabled),
+  sendChatMessage: (agentId, prompt) => sendChatMessage(agentId, prompt),
+  getTranscript: agentId => persistence.listChatEvents(agentId),
+};
+
+interface FirstMessage {
+  prompt: string;
+  attachments?: ReturnType<typeof toAttachments>;
+}
+
+/** The canvas a run works on, sent along with its first message. */
+export function canvasAttachment(canvasPath: string, displayName = 'canvas.md'): ReturnType<typeof toAttachments> {
+  return fs.existsSync(canvasPath) ? [{ type: 'file', path: canvasPath, displayName }] : [];
 }
 
 /**
- * Resolve skill config for a canvas-based session.
- * Reads the canvas frontmatter `skills` array and computes the skill
- * directories and disabled skills for createSession's `skills` options.
- * Returns undefined if no skills are linked (avoids auto-loading).
+ * Create the session of a new agent, save the agent, and send its first
+ * message. Reports success only once the runtime has accepted that message.
+ *
+ * An agent that is already registered, as one started from a comment is, shows
+ * while its session is being created and can be stopped in the meantime. Any
+ * other one appears once its session exists.
  */
-export async function resolveLinkedSkillConfig(
-  canvasContent: string,
-  workspaceRoot: string,
-): Promise<{ skillDirectories: string[]; disabledSkills: string[] } | undefined> {
-  const { frontmatter } = parseFrontmatter(canvasContent);
-  const linkedIds: string[] = Array.isArray(frontmatter.skills) ? frontmatter.skills : [];
-  if (linkedIds.length === 0) return undefined;
-
-  const skillsDir = path.join(workspaceRoot, '.agents', 'skills');
-  const allSkills = (await listSkills());
-  const linkedSet = new Set(linkedIds);
-  const disabledSkills = allSkills
-    .filter(s => !linkedSet.has(s.id))
-    .map(s => s.name);
-
-  return { skillDirectories: [skillsDir], disabledSkills };
-}
-
-export async function launchAgent(
-  spaceId: string,
-  selectedText: string,
-  anchor: AgentAnchor,
-  workspaceRoot: string,
-  spaceFolder: string,
-  _options?: { repo?: string; model?: string }
-): Promise<{ agentId: string; sessionId: string } | { error: string }> {
-  const client = getCopilotClient();
-  if (!client) {
-    return { error: 'Copilot SDK not initialized' };
-  }
-
-  const agentId = uuid();
-  const workingDir = path.join(workspaceRoot, spaceFolder);
-
-  // Snapshot canvas hash for change detection on completion
-  const canvasPath = path.join(workingDir, 'canvas.md');
-  let canvasHashBefore = '';
-  let canvasContentRaw = '';
+export async function startAgent(plan: SessionPlan, first: FirstMessage): Promise<LaunchResult> {
+  const { record, workingDir } = plan;
+  const { agentId } = record;
+  const registered = registry.get(agentId) === record;
   try {
-    canvasContentRaw = fs.readFileSync(canvasPath, 'utf-8');
-    canvasHashBefore = crypto.createHash('md5').update(canvasContentRaw).digest('hex');
-  } catch { /* file may not exist yet */ }
+    const session = await openSession(plan, { broker, registry });
+    record.sessionId = session.sessionId;
+    record.session = session;
+    if (record.aborted) {
+      await stopCancelledLaunch(record, session);
+      return { error: LAUNCH_CANCELLED };
+    }
+    const started = record.runLocation === 'cloud' ? waitForCloudSessionStart(session) : undefined;
 
-  // Resolve linked skills from canvas frontmatter
-  const skillConfig = (await resolveLinkedSkillConfig(canvasContentRaw, workspaceRoot));
-
-  try {
-    const mcpServers = getAllMcpServers();
-    const cliToolsPrompt = buildCliToolsPrompt();
-    const findRecord = (sid: string) => registry.findBySessionId(sid);
-
-    const session = await client.createSession({
-      workingDirectory: workingDir,
-      events: { streaming: true },
-      mcp: { servers: Object.keys(mcpServers).length > 0 ? mcpServers : undefined },
-      tools: { definitions: getCustomTools(createCustomToolsContext(agentId)) },
-      permissions: { onRequest: broker.createPermissionHandler(findRecord) },
-      interaction: {
-        onUserInputRequest: broker.createUserInputHandler(findRecord),
-        onElicitationRequest: broker.createElicitationHandler(findRecord),
-      },
-      ...(skillConfig ? { skills: { directories: skillConfig.skillDirectories, disabledSkills: skillConfig.disabledSkills } } : {}),
-      systemMessage: {
-        mode: 'append',
-        content: `\nThe user selected the following text from their canvas document and wants you to work on it:\n\n---\n${selectedText}\n---\n\nThe full canvas document is available as canvas.md in the working directory.${cliToolsPrompt}`,
-      },
-    });
-
-    const sessionId = (session as any).sessionId || agentId;
-    const now = new Date().toISOString();
-
-    const record: AgentRecord = {
-      agentId,
-      sessionId,
-      session,
-      phase: 'starting',
-      spaceId,
-      selectedText,
-      anchor,
-      status: 'running',
-      pendingApprovalId: null,
-      pendingPermissionKind: null,
-      pendingApprovals: new Map(),
-      summary: 'Starting...',
-      canvasSnapshot: { path: canvasPath, hashBefore: canvasHashBefore },
-    };
-    registry.set(agentId, record);
-
-    // Persist to DB (both canvas_agents for backward compat + agent_sessions as central registry)
-    (await persistence.createCanvasAgentRecord({
-      id: agentId,
-      space_id: spaceId,
-      selected_text: selectedText,
-      session_id: sessionId,
-      pid: null,
-      status: 'running',
-      created_at: now,
-      updated_at: now,
-    }));
-
-    (await persistence.createAgentSessionRecord({
-      id: agentId,
-      session_id: sessionId,
-      space_id: spaceId,
-      prompt: selectedText,
-      status: 'running',
-      summary: 'Starting...',
-      working_dir: workingDir,
-      source: 'sdk',
-      persona_handle: null,
-      quoted_text: null,
-      run_location: 'local',
-      created_at: now,
-      updated_at: now,
-    }));
-
-    // Set up event listeners
+    if (registered) {
+      await persistence.updateSessionId(record);
+    } else {
+      registry.set(agentId, record);
+      await persistence.createFromRecord(record, workingDir);
+    }
     setupAgentEventListeners(session, record);
-
-    // Auto-enable remote if the user has opted into auto-remote for all workers
-    if (getConfigValue('remoteAutoEnable')) {
-      enableRemoteControl(agentId).catch((err: any) => {
-        console.error(`[sdk-runner] Auto-enable remote failed for agent=${agentId}:`, err);
+    void rememberModel(record, session);
+    announceStatus(record);
+    if (record.yoloMode) notifier.notifyRenderer('agent:yolo-changed', { agentId, enabled: true });
+    if (record.commentContext) {
+      const { personaHandle: handle, anchor, threadId } = record.commentContext;
+      notifier.notifyRenderer('agent:presence-started', {
+        agentId, spaceId: record.spaceId, persona: { name: handle, handle }, anchor, ...(threadId ? { threadId } : {}),
       });
     }
+    // Remote control uploads the session, which an ephemeral agent promises not to do.
+    if (getConfigValue('remoteAutoEnable') && !record.ephemeral) void shareNewAgent(agentId);
 
-
-    await sendInitialPrompt(session, record, {
-      prompt: selectedText,
-      attachments: [{ type: 'file' as const, path: path.join(workingDir, 'canvas.md'), displayName: 'canvas.md' }],
-      logLabel: 'selection-agent',
+    await started;
+    if (record.aborted) throw new Error(LAUNCH_CANCELLED);
+    await session.send({
+      prompt: first.prompt,
+      ...(first.attachments?.length ? { attachments: first.attachments } : {}),
     });
-
-    return { agentId, sessionId };
-  } catch (err: any) {
-    return { error: err.message || 'Failed to launch agent' };
+    if (record.aborted) throw new Error(LAUNCH_CANCELLED);
+    record.phase = 'active';
+    return { agentId, sessionId: record.sessionId };
+  } catch (error) {
+    if (!record.aborted) console.error(`[sdk-runner] Launch failed for ${agentId}:`, error);
+    endCanvasRun(agentId);
+    await failLaunch(record, error).catch(failure => {
+      console.error(`[sdk-runner] Could not record the failed launch of ${agentId}:`, failure);
+    });
+    return { error: errorMessage(error, 'Could not start the agent.') };
   }
 }
 
+/** Turn on remote control for a worker that has just started. Nobody waits for the answer, so a refusal is announced. */
+async function shareNewAgent(agentId: string): Promise<void> {
+  const result = await enableRemoteControl(agentId);
+  if (!('error' in result)) return;
+  console.error(`[sdk-runner] Could not turn on remote control for ${agentId}: ${result.error}`);
+  notifier.notifyRenderer('agent:remote-changed', { agentId, enabled: false, remoteSteerable: false, error: result.error });
+}
+
+/** Remember the model a session really runs on, for its chat and for the next time it is resumed. */
+async function rememberModel(record: AgentRecord, session: CopilotSession): Promise<void> {
+  try {
+    const { modelId } = await session.rpc.model.getCurrent();
+    if (modelId) await saveModel(record, modelId);
+  } catch (error) {
+    console.warn(`[sdk-runner] Could not read the model of ${record.agentId}:`, error);
+  }
+}
+
+async function saveModel(record: AgentRecord, model: string): Promise<void> {
+  if (record.model === model) return;
+  record.model = model;
+  await persistence.updateModel(record);
+  announceStatus(record);
+}
+
+/** Close the session of an agent. Its page on GitHub can't steer it any more from then on. */
+export async function closeSession(record: AgentRecord): Promise<void> {
+  try {
+    await record.session?.disconnect();
+  } catch (error) {
+    console.warn(`[sdk-runner] The session of ${record.agentId} did not close cleanly:`, error);
+  }
+  record.session = undefined;
+  await subagentTracker.trackParentEnded(record.agentId);
+  if (record.remote?.enabled) setRemote(record, { enabled: false, remoteSteerable: false });
+}
+
+/** Stop a session nobody will use. False means a cloud worker may still be running. */
+async function stopSession(record: AgentRecord, session: CopilotSession): Promise<boolean> {
+  try {
+    await session.abort();
+  } catch {
+    if (record.runLocation === 'cloud') return false;
+  }
+  await closeSession(record);
+  return true;
+}
+
+/** The user stopped the agent while its session was being created, which has to be stopped as well. */
+async function stopCancelledLaunch(record: AgentRecord, session: CopilotSession): Promise<void> {
+  const stopped = await stopSession(record, session);
+  // Stopping a local agent was reported right away. In the cloud it takes until
+  // now to know whether it worked.
+  if (record.runLocation !== 'cloud') return;
+  await persistence.updateSessionId(record);
+  if (stopped) {
+    record.status = 'failed';
+    record.summary = STOPPED_SUMMARY;
+  } else {
+    record.aborted = false;
+    record.phase = 'active';
+    record.summary = 'This cloud agent could not be stopped after it started. It may still be running: stop it again before you delete it.';
+    setupAgentEventListeners(session, record);
+  }
+  await persistence.updateStatus(record);
+  announceStatus(record, stopped ? {} : { trackingError: true });
+}
+
+async function failLaunch(record: AgentRecord, error: unknown): Promise<void> {
+  const { agentId, session } = record;
+  if (session && !record.aborted && !await stopSession(record, session)) {
+    if (record.aborted) return;
+    record.phase = 'active';
+    record.summary = 'The first message could not be sent, and this cloud agent could not be stopped. It may still be running: stop it again before you delete it.';
+    broker.clearPendingInteractions(record);
+    await persistence.updateStatus(record);
+    announceStatus(record, { trackingError: true });
+    notifyChat(record, { type: 'session.error', message: record.summary });
+    return;
+  }
+  // Nobody has seen an agent that never got a session, and one the user stopped
+  // or deleted has been dealt with.
+  if (registry.get(agentId) !== record || record.status === 'failed') return;
+
+  const stoppedByUser = record.aborted === true;
+  const reason = stoppedByUser ? STOPPED_SUMMARY : errorMessage(error, 'Unknown error');
+  record.aborted = true;
+  record.status = 'failed';
+  record.summary = stoppedByUser ? reason : `Error: ${reason}`;
+  await finishScheduledAgent(record, reason);
+  broker.clearPendingInteractions(record);
+  await persistence.updateStatus(record);
+  announceStatus(record);
+  if (!stoppedByUser) notifyChat(record, { type: 'session.error', message: reason });
+  if (record.commentContext) notifier.notifyRenderer('agent:presence-ended', { agentId, spaceId: record.spaceId });
+}
+
+/**
+ * Read a canvas for a run on it; empty when there is none yet. The hash leaves
+ * out its comments, which change without the agent: the one it was called with
+ * is often saved after it started.
+ */
+export function readCanvasFile(canvasPath: string): { content: string; hash: string } {
+  try {
+    const content = fs.readFileSync(canvasPath, 'utf-8');
+    return { content, hash: crypto.createHash('md5').update(splitComments(content).body.trimEnd()).digest('hex') };
+  } catch {
+    return { content: '', hash: '' };
+  }
+}
+
+type QuickLaunchOptions = NonNullable<IpcCommands['agent:quick-launch']['args'][2]>;
+
+/** Launch an agent that works on the workspace, or on the folder chosen for it. */
 export async function launchQuickAgent(
   prompt: string,
   workspaceRoot: string,
   persona?: AgentPersona,
-): Promise<{ agentId: string; sessionId: string } | { error: string }> {
-  const isEphemeral = persona?.ephemeral === true;
-  const isCloudSandbox = persona?.runLocation === 'cloud';
-  // Cloud sessions use the regular client — the cloud environment provides its
-  // own filesystem so we avoid the sessionFs + cloud interaction on the
-  // ephemeral client.
-  const client = (isEphemeral && !isCloudSandbox) ? await ensureEphemeralCopilotClient() : getCopilotClient();
-  if (!client) {
-    return { error: isEphemeral ? 'Ephemeral Copilot client not initialized' : 'Copilot SDK not initialized' };
+  options: QuickLaunchOptions = {},
+): Promise<LaunchResult> {
+  const { workingDirectory: workingDir = workspaceRoot } = options;
+  if (options.workingDirectory && !(path.isAbsolute(workingDir) && fs.existsSync(workingDir))) {
+    return { error: `whim could not find the folder ${workingDir}. Choose another one.` };
   }
-
-  const agentId = uuid();
-
+  let attachments: ReturnType<typeof toAttachments>;
   try {
-    const cliToolsPrompt = buildCliToolsPrompt();
-    const findRecord = (sid: string) => registry.findBySessionId(sid);
-
-    const customToolsContext = createCustomToolsContext(agentId, true);
-    const sandboxSetup = persona
-      ? buildSandboxLaunchSetup({
-        agentId,
-        workingDir: workspaceRoot,
-        persona,
-        registry,
-        broker,
-        customToolsContext,
-      })
-      : null;
-    const isSandboxed = sandboxSetup?.isSandboxed === true;
-    const sandboxConfigs = sandboxSetup?.sandboxConfigs ?? null;
-    const mcpServers = sandboxSetup ? sandboxSetup.mcpServers : getAllMcpServers();
-    const customTools = sandboxSetup ? sandboxSetup.customTools : getCustomTools(customToolsContext);
-    const sandboxState = sandboxSetup?.sandboxState;
-    const hooks = sandboxSetup?.hooks;
-    const enforcementMode = sandboxSetup?.enforcementMode ?? 'both';
-    // Permission-handler routing:
-    //   - both     → path-aware sandbox handler (host-side path checks +
-    //                bubble-up dialog for out-of-scope writes)
-    //   - mxc-only → auto-approve handler (MXC is sole enforcer; SDK calls
-    //                proceed to MXC for shell, unrestricted for SDK file ops)
-    //   - non-sandboxed → regular interactive handler
-    const useHostPathAwareHandler = isSandboxed && enforcementMode === 'both';
-    const useMxcOnlyAutoApprove = isSandboxed && enforcementMode === 'mxc-only';
-    // When a persona is supplied, prepend its instructions to the system message
-    // and use its preferred model.  Persona handles are matched against the
-    // 'personas' config; cloud routing happens in the IPC handler so this path
-    // only handles local and cloud sessions.
-    const personaPreamble = persona ? `${persona.instructions}\n\n` : '';
-    const baseSystemContent = `${personaPreamble}${cliToolsPrompt}`.trim();
-    // In mxc-only mode the host-side guards are deliberately suppressed so MXC
-    // is the sole enforcer; the agent must NOT be told it's sandboxed,
-    // otherwise we can't observe MXC's own denials. Only append the
-    // [SANDBOX MODE] fragment when host-side guards are also active.
-    const systemContent = isSandboxed && enforcementMode === 'both'
-      ? `${baseSystemContent}${SANDBOX_WORKSPACE_SYSTEM_PROMPT}`
-      : baseSystemContent;
-
-    // Resolve cloud session options for cloud personas
-    const cloudOpts = isCloudSandbox ? await resolveCloudSessionOptions(workspaceRoot) : undefined;
-
-    const sessionConfig = {
-      workingDirectory: workspaceRoot,
-      events: { streaming: true },
-      ...(sandboxConfigs ? { configDir: sandboxConfigs.onDir } : {}),
-      mcp: { servers: Object.keys(mcpServers).length > 0 ? mcpServers : undefined },
-      tools: { definitions: customTools },
-      model: persona?.model || await defaultModel(),
-      ...(hooks ? { hooks: { handlers: hooks } } : {}),
-      ...(systemContent ? {
-        systemMessage: {
-          mode: 'append' as const,
-          content: `\n${systemContent}`,
-        },
-      } : {}),
-      ...((isEphemeral && !isCloudSandbox) ? { state: { createSessionFsProvider: () => new InMemoryFsProvider() } } : {}),
-      ...(cloudOpts ? { cloud: cloudOpts } : {}),
-      permissions: {
-        onRequest: useHostPathAwareHandler
-          ? broker.createPathAwareSandboxPermissionHandler(findRecord)
-          : useMxcOnlyAutoApprove
-            ? broker.createMxcOnlyPermissionHandler(findRecord)
-            : broker.createPermissionHandler(findRecord),
-      },
-      interaction: {
-        onUserInputRequest: broker.createUserInputHandler(findRecord),
-        onElicitationRequest: broker.createElicitationHandler(findRecord),
-      },
-    };
-
-    const session = await client.createSession(sessionConfig);
-
-    // The runtime does NOT auto-load sandbox enforcement from configDir. We
-    // must explicitly push the sandbox config via options.update so MXC
-    // wraps shell commands with sandbox-exec. This MUST resolve before
-    // session.send so the first tool call is gated.
-    // See cli/promptMode.ts:346 for the reference implementation; the
-    // configDir we set above only isolates per-session-state (events, hooks).
-    if (isSandboxed && sandboxSetup?.runtimeSandboxConfig && !isCloudSandbox) {
-      try {
-        const result = await (session as any).rpc.options.update({
-          permissions: { sandbox: sandboxSetup.runtimeSandboxConfig },
-        });
-        if (result?.success === false) {
-          console.error(
-            `[sandbox] options.update returned success=false for agent ${agentId}; ` +
-            `aborting launch to avoid running unsandboxed.`,
-          );
-          try { await (session as any).abort?.(); } catch { /* best-effort */ }
-          return { error: 'Failed to apply sandbox configuration (runtime rejected the update)' };
-        }
-        console.log(`[sandbox] applied runtime sandbox enforcement for agent ${agentId}`);
-      } catch (err: any) {
-        console.error(
-          `[sandbox] options.update threw for agent ${agentId}: ${err?.message ?? err}; ` +
-          `aborting launch to avoid running unsandboxed.`,
-        );
-        try { await (session as any).abort?.(); } catch { /* best-effort */ }
-        return { error: `Failed to apply sandbox configuration: ${err?.message ?? 'unknown error'}` };
-      }
-    }
-
-    const sessionId = (session as any).sessionId || agentId;
-    const now = new Date().toISOString();
-
-    const summary = persona ? `Starting as @${persona.handle}...` : 'Starting...';
-
-    const record: AgentRecord = {
-      agentId,
-      sessionId,
-      session,
-      phase: 'starting',
-      spaceId: '__workspace__',
-      selectedText: prompt,
-      anchor: { quote: '', prefix: '', suffix: '' },
-      status: 'running',
-      pendingApprovalId: null,
-      pendingPermissionKind: null,
-      pendingApprovals: new Map(),
-      summary,
-      runLocation: isCloudSandbox ? 'cloud' : 'local',
-      ...(sandboxState ? { sandbox: sandboxState } : {}),
-      ...(persona?.yolo ? { yoloMode: true } : {}),
-      ...(persona?.handle ? { personaHandle: persona.handle } : {}),
-      ...(isEphemeral ? { ephemeral: true } : {}),
-    };
-    registry.set(agentId, record);
-
-    // Notify renderer of yolo mode if persona enables it
-    if (persona?.yolo) {
-      notifier.notifyRenderer('agent:yolo-changed', { agentId, enabled: true });
-    }
-
-    if (!isEphemeral) {
-      (await persistence.createAgentSessionRecord({
-        id: agentId,
-        session_id: sessionId,
-        space_id: null,
-        prompt,
-        status: 'running',
-        summary,
-        working_dir: workspaceRoot,
-        source: 'sdk',
-        persona_handle: persona?.handle ?? null,
-        quoted_text: null,
-        run_location: isCloudSandbox ? 'cloud' : 'local',
-        yolo_mode: record.yoloMode === true,
-        created_at: now,
-        updated_at: now,
-      }));
-    }
-
-    setupAgentEventListeners(session, record);
-
-    // Auto-enable remote if the user has opted into auto-remote for all workers
-    if (getConfigValue('remoteAutoEnable')) {
-      enableRemoteControl(agentId).catch((err: any) => {
-        console.error(`[sdk-runner] Auto-enable remote failed for agent=${agentId}:`, err);
-      });
-    }
-
-    await sendInitialPrompt(session, record, {
-      prompt,
-      waitForCloud: isCloudSandbox,
-      logLabel: 'quick-agent',
-    });
-
-    return { agentId, sessionId };
-  } catch (err: any) {
-    return { error: err.message || 'Failed to launch agent' };
+    attachments = toAttachments(options.attachments);
+  } catch (error) {
+    return { error: errorMessage(error, 'An attached file could not be read.') };
   }
+  const record = newAgentRecord(persona, {
+    spaceId: WORKSPACE,
+    selectedText: prompt,
+    summary: persona ? `Starting as @${persona.handle}...` : 'Starting...',
+  }, options);
+  const result = await startAgent(
+    { record, workingDir, persona, tools: getCustomTools(record, broker, workspaceTools) },
+    { prompt, attachments },
+  );
+  if (options.remote && !('error' in result) && !getConfigValue('remoteAutoEnable')) void shareNewAgent(record.agentId);
+  return result;
 }
 
-/** Launch an SDK agent with the full canvas document as context, using the space folder as cwd. */
+const SUPERVISOR_PROMPT = 'You are the remote management assistant for this workspace. Help the user manage their spaces and workers. Start by listing the current spaces and any active workers.';
+
+/** Launch the agent the user steers from GitHub to look after the others. */
+export function launchRemoteSupervisor(workspaceRoot: string): Promise<LaunchResult> {
+  const record = newAgentRecord(undefined, {
+    spaceId: WORKSPACE, selectedText: SUPERVISOR_PROMPT, summary: 'Starting...', appRemoteSupervisor: true,
+  });
+  return startAgent(
+    { record, workingDir: workspaceRoot, tools: getCustomTools(record, broker, workspaceTools) },
+    { prompt: SUPERVISOR_PROMPT },
+  );
+}
+
+/** Launch an agent on a whole canvas, using the space folder as its working directory. */
 export async function launchDocumentAgent(
   spaceId: string,
   workspaceRoot: string,
   spaceFolder: string,
   options: LaunchDocumentAgentOptions = {},
-): Promise<{ agentId: string; sessionId: string } | { error: string }> {
-  const client = getCopilotClient();
-  if (!client) {
-    return { error: 'Copilot SDK not initialized' };
-  }
-
-  const agentId = uuid();
-  const workingDir = path.join(workspaceRoot, spaceFolder);
-
-  // Read the full canvas document
+): Promise<LaunchResult> {
+  const workingDir = resolveSpaceFolder(workspaceRoot, spaceFolder);
   const canvasPath = path.join(workingDir, 'canvas.md');
-  let documentContent = '';
-  try {
-    if (fs.existsSync(canvasPath)) {
-      documentContent = fs.readFileSync(canvasPath, 'utf-8');
-    }
-  } catch { /* proceed with empty content */ }
+  const canvas = readCanvasFile(canvasPath);
+  if (!canvas.content.trim()) return { error: 'This canvas is empty. Write what you want done, then run it.' };
 
-  if (!documentContent.trim()) {
-    return { error: 'Canvas document is empty — add content before running' };
+  const { frontmatter } = parseFrontmatter<Record<string, unknown>>(canvas.content);
+  const setting = (key: string) => typeof frontmatter[key] === 'string' ? frontmatter[key].trim() : '';
+  const handle = 'personaHandle' in options ? (options.personaHandle || '').trim() : setting('preferred_agent');
+  const persona = findPersona(handle);
+  if (handle && !persona) return { error: `There is no agent @${handle}. Choose another agent for this canvas.` };
+  const { scheduledRun } = options;
+  const isScheduledResult = !!scheduledRun && scheduledRun.output !== 'legacy';
+  if (persona && scheduledRun && (persona.runLocation === 'cca' || (isScheduledResult && persona.runLocation === 'cloud'))) {
+    return { error: `Scheduled runs need an agent that works on this computer, and @${persona.handle} doesn't. Choose another agent.` };
   }
-
-  // Snapshot canvas hash for change detection on completion
-  const canvasHashBefore = crypto.createHash('md5').update(documentContent).digest('hex');
-
-  const parsedDocument = parseFrontmatter<Record<string, unknown>>(documentContent);
-  const handleFromFrontmatter = typeof parsedDocument.frontmatter.preferred_agent === 'string'
-    ? parsedDocument.frontmatter.preferred_agent.trim()
-    : '';
-  const hasExplicitPersona = Object.prototype.hasOwnProperty.call(options, 'personaHandle');
-  const requestedPersonaHandle = hasExplicitPersona
-    ? (options.personaHandle || '').trim()
-    : handleFromFrontmatter;
-  const allPersonas = (getConfigValue('personas') as AgentPersona[]) || [];
-  const persona = requestedPersonaHandle
-    ? allPersonas.find(p => p.handle === requestedPersonaHandle) || null
-    : null;
-  if (requestedPersonaHandle && !persona) {
-    return { error: `Persona @${requestedPersonaHandle} not found` };
-  }
-  if (persona?.runLocation === 'cca') {
-    return { error: 'CCA preferred agents are not supported for canvas runs yet' };
-  }
-  const isScheduledResult = !!options.scheduledRun && options.scheduledRun.output !== 'legacy';
-  if (isScheduledResult && persona?.runLocation === 'cloud') {
-    return { error: 'Scheduled canvas results currently require a local agent.' };
-  }
-  const isCloudSandbox = persona?.runLocation === 'cloud';
-  const runPrompt = options.promptOverride?.trim()
-    || (typeof parsedDocument.frontmatter.instructions === 'string' && parsedDocument.frontmatter.instructions.trim())
+  const runPrompt = options.promptOverride?.trim() || setting('instructions')
     || 'Execute the instructions in the document. Ask me if you need any clarification.';
 
-  // Resolve linked skills from canvas frontmatter
-  const skillConfig = (await resolveLinkedSkillConfig(documentContent, workspaceRoot));
+  if (persona?.runLocation === 'cca') {
+    const { launchTrackedCloudAgent, quoteDocument } = await import('../cloud-agent-poller');
+    return launchTrackedCloudAgent({
+      spaceId,
+      workspace: workspaceRoot,
+      personaHandle: persona.handle,
+      prompt: `${persona.instructions}\n\n${runPrompt}\n\n${quoteDocument(workspaceRoot, canvasPath)}`,
+      displayPrompt: truncate(canvas.content, 500),
+    });
+  }
 
   try {
-    const cliToolsPrompt = buildCliToolsPrompt();
-    const findRecord = (sid: string) => {
-      const record = registry.get(agentId);
-      return record?.sessionId === sid ? record : undefined;
-    };
-    const customToolsContext = createCustomToolsContext(agentId);
-    const sandboxSetup = persona
-      ? buildSandboxLaunchSetup({
-        agentId,
-        workingDir,
-        persona,
-        registry,
-        broker,
-        customToolsContext,
-      })
-      : null;
-    const isSandboxed = sandboxSetup?.isSandboxed === true;
-    const sandboxConfigs = sandboxSetup?.sandboxConfigs ?? null;
-    const availableMcpServers = sandboxSetup ? sandboxSetup.mcpServers : getAllMcpServers();
-    const scheduledContext = isScheduledResult && options.scheduledRun
-      ? await createScheduledResultContext({ workspaceRoot, workingDir, spaceId, invocation: options.scheduledRun })
+    const scheduledResult = isScheduledResult && scheduledRun
+      ? await createScheduledResultContext({ workspaceRoot, workingDir, spaceId, invocation: scheduledRun })
       : undefined;
-    const scheduledResultEditor = scheduledContext
-      ? new ScheduledResultEditor({ workspaceRoot, workingDir, spaceId })
-      : undefined;
-    const mcpServers = scheduledContext
-      ? Object.fromEntries(Object.entries(availableMcpServers)
-        .filter(([name]) => options.scheduledRun!.readOnlyServers.includes(name)))
-      : availableMcpServers;
-    const customTools = scheduledContext
-      ? [createPublishScheduledResultTool(scheduledContext), scheduledResultEditor!.tool]
-      : sandboxSetup ? sandboxSetup.customTools : getCustomTools(customToolsContext);
-    const sandboxState = sandboxSetup?.sandboxState;
-    if (scheduledContext && sandboxState
-      && checkPathScope(canvasPath, sandboxState.policy, true).decision !== 'allow-rw') {
-      return { error: 'The selected agent sandbox does not allow writing the result canvas.' };
-    }
-    const hooks = sandboxSetup?.hooks;
-    const enforcementMode = sandboxSetup?.enforcementMode ?? 'both';
-    const useHostPathAwareHandler = isSandboxed && enforcementMode === 'both';
-    const useMxcOnlyAutoApprove = isSandboxed && enforcementMode === 'mxc-only';
-    const cloudOpts = isCloudSandbox ? await resolveCloudSessionOptions(workingDir) : undefined;
-    const personaPreamble = persona ? `${persona.instructions}\n\n` : '';
-    const canvasConfig = resolveRunCanvasConfig({
-      workspaceRoot,
-      workingDir,
+    const editor = scheduledResult ? new ScheduledResultEditor({ workspaceRoot, workingDir, spaceId }) : undefined;
+    const record = newAgentRecord(persona, {
       spaceId,
-      agentId,
-    });
-    const baseSystemPrompt = `${personaPreamble}${scheduledContext
-      ? `This initial turn is an unattended scheduled task. Produce the result directly on the space canvas using publish_scheduled_result. Do not ask questions or wait for approvals during that run. Follow-up behavior (only after the scheduled run finishes): ${SCHEDULED_EDIT_PROMPT}`
-      : 'The user has pressed "Run" on their space document. Execute all instructions in the document below.'} The full document is also available as canvas.md in your working directory.
+      selectedText: truncate(scheduledResult ? `Scheduled skill: ${deriveMarkdownTitle(canvas.content)}` : canvas.content, 500),
+      summary: scheduledResult ? 'Preparing the scheduled result...'
+        : persona ? `Executing document as @${persona.handle}...` : 'Executing document...',
+      canvasSnapshot: { path: canvasPath, hashBefore: canvas.hash },
+      ...(scheduledResult ? { scheduledResult, scheduledResultEditor: editor } : {}),
+      ...(scheduledRun
+        ? { scheduledOccurrence: createUnattendedRun({ workspaceRoot, workingDir, spaceId, invocation: scheduledRun }) }
+        : {}),
+    }, scheduledResult ? { yolo: false } : {});
+    if (scheduledResult && record.sandbox && !allowsWriting(record.sandbox, workingDir, canvasPath)) {
+      return { error: `The sandbox of @${record.personaHandle} doesn't allow writing the result to this canvas.` };
+    }
+    const canvasConfig = resolveRunCanvasConfig({ workspaceRoot, workingDir, spaceId, agentId: record.agentId });
+    if (canvasConfig?.run.scheduled) record.autoApproveCanvasTools = true;
+
+    return await startAgent({
+      record,
+      workingDir,
+      persona,
+      context: `${scheduledResult
+        ? `This initial turn is an unattended scheduled task. Produce the result directly on the space canvas using publish_scheduled_result. Do not ask questions or wait for approvals during that run. Follow-up behavior (only after the scheduled run finishes): ${SCHEDULED_EDIT_PROMPT}`
+        : 'The user has pressed "Run" on their space document. Execute all instructions in the document below.'} The full document is also available as canvas.md in your working directory.
 
 Invocation instructions:
 
@@ -942,578 +610,316 @@ ${runPrompt}
 Document:
 
 ---
-${documentContent}
----
-${scheduledContext ? '' : cliToolsPrompt}`;
-    const systemPrompt = isSandboxed && enforcementMode === 'both'
-      ? `${baseSystemPrompt}${SANDBOX_WORKSPACE_SYSTEM_PROMPT}`
-      : baseSystemPrompt;
-
-    const normalPermissionHandler = useHostPathAwareHandler
-      ? broker.createPathAwareSandboxPermissionHandler(findRecord)
-      : useMxcOnlyAutoApprove
-        ? broker.createMxcOnlyPermissionHandler(findRecord)
-        : broker.createPermissionHandler(findRecord);
-    const normalUserInputHandler = broker.createUserInputHandler(findRecord);
-    const normalElicitationHandler = broker.createElicitationHandler(findRecord);
-    const session = await client.createSession({
-      workingDirectory: workingDir,
-      events: { streaming: true },
-      ...(sandboxConfigs ? { configDir: sandboxConfigs.onDir } : {}),
-      mcp: { servers: Object.keys(mcpServers).length > 0 ? mcpServers : undefined },
-      tools: {
-        definitions: customTools,
-        ...(scheduledContext ? {
-          availableTools: [...RESULT_TOOLS, 'custom:publish_scheduled_result'],
-        } : {}),
-      },
-      model: persona?.model || await defaultModel(),
-      ...(hooks ? { hooks: { handlers: hooks } } : {}),
-      ...(cloudOpts ? { cloud: cloudOpts } : {}),
-      permissions: {
-        onRequest: async (request, invocation) => {
-          const livingRecord = findRecord(invocation.sessionId);
-          const active = livingRecord?.scheduledResult ?? (!livingRecord ? scheduledContext : undefined);
-          if (active && livingRecord?.sandbox && request.kind === 'read'
-            && checkPathScope(path.resolve(workingDir, request.path), livingRecord.sandbox.policy, false).decision === 'deny') {
-            markScheduledInteractionBlocked(active, `Sandbox denied read: ${request.path}`);
-            return { kind: 'reject' };
-          }
-          return active
-            ? scheduledPermissionDecision(active, request)
-            : (await normalPermissionHandler(request, invocation));
-        },
-      },
-      interaction: {
-        onUserInputRequest: (request, invocation) => {
-          const livingRecord = findRecord(invocation.sessionId);
-          const active = livingRecord?.scheduledResult ?? (!livingRecord ? scheduledContext : undefined);
-          if (!active) return normalUserInputHandler(request, invocation);
-          markScheduledInteractionBlocked(active, `Input required: ${request.question}`);
-          return { answer: 'The user is unavailable. Save a partial result explaining what is missing.', wasFreeform: true };
-        },
-        onElicitationRequest: (context) => {
-          const livingRecord = findRecord(context.sessionId);
-          const active = livingRecord?.scheduledResult ?? (!livingRecord ? scheduledContext : undefined);
-          if (!active) return normalElicitationHandler(context);
-          markScheduledInteractionBlocked(active, `Connection or input required: ${context.message}`);
-          return { action: 'cancel' };
-        },
-      },
-      ...(skillConfig ? { skills: { directories: skillConfig.skillDirectories, disabledSkills: skillConfig.disabledSkills } } : {}),
-      ...(canvasConfig?.session ?? {}),
-      systemMessage: {
-        mode: 'append',
-        content: `\n${systemPrompt}`,
-      },
-    });
-
-    if (isSandboxed && sandboxSetup?.runtimeSandboxConfig && !isCloudSandbox) {
-      try {
-        const result = await (session as any).rpc.options.update({
-          permissions: { sandbox: sandboxSetup.runtimeSandboxConfig },
-        });
-        if (result?.success === false) {
-          try { await (session as any).abort?.(); } catch { /* best-effort */ }
-          return { error: 'Failed to apply sandbox configuration (runtime rejected the update)' };
-        }
-      } catch (err: any) {
-        try { await (session as any).abort?.(); } catch { /* best-effort */ }
-        return { error: `Failed to apply sandbox configuration: ${err?.message ?? 'unknown error'}` };
-      }
-    }
-
-    const sessionId = (session as any).sessionId || agentId;
-    const now = new Date().toISOString();
-    const summary = scheduledContext ? 'Preparing the scheduled result...'
-      : persona ? `Executing document as @${persona.handle}...` : 'Executing document...';
-    const displayPrompt = scheduledContext
-      ? `Scheduled skill: ${deriveMarkdownTitle(documentContent)}`
-      : documentContent;
-
-    const record: AgentRecord = {
-      agentId,
-      sessionId,
-      session,
-      phase: 'starting',
-      spaceId,
-      selectedText: displayPrompt,
-      anchor: { quote: '', prefix: '', suffix: '' },
-      status: 'running',
-      pendingApprovalId: null,
-      pendingPermissionKind: null,
-      pendingApprovals: new Map(),
-      summary,
-      runLocation: isCloudSandbox ? 'cloud' : 'local',
-      ...(sandboxState ? { sandbox: sandboxState } : {}),
-      ...(!scheduledContext && persona?.yolo ? { yoloMode: true } : {}),
-      ...(persona?.handle ? { personaHandle: persona.handle } : {}),
-      ...(canvasConfig?.run.scheduled ? { autoApproveCanvasTools: true } : {}),
-      canvasSnapshot: { path: canvasPath, hashBefore: canvasHashBefore },
-      ...(scheduledContext ? { scheduledResult: scheduledContext, scheduledResultEditor } : {}),
-      ...(options.scheduledRun
-        ? { scheduledOccurrence: createUnattendedRun({ workspaceRoot, workingDir, spaceId, invocation: options.scheduledRun }) }
-        : {}),
-    };
-    registry.set(agentId, record);
-    if (!scheduledContext && persona?.yolo) {
-      notifier.notifyRenderer('agent:yolo-changed', { agentId, enabled: true });
-    }
-
-    (await persistence.createCanvasAgentRecord({
-      id: agentId,
-      space_id: spaceId,
-      selected_text: truncate(displayPrompt, 500),
-      session_id: sessionId,
-      pid: null,
-      status: 'running',
-      created_at: now,
-      updated_at: now,
-    }));
-
-    (await persistence.createAgentSessionRecord({
-      id: agentId,
-      session_id: sessionId,
-      space_id: spaceId,
-      prompt: truncate(displayPrompt, 500),
-      status: 'running',
-      summary,
-      working_dir: workingDir,
-      source: 'sdk',
-      persona_handle: persona?.handle ?? null,
-      quoted_text: null,
-      run_location: isCloudSandbox ? 'cloud' : 'local',
-      yolo_mode: record.yoloMode === true,
-      created_at: now,
-      updated_at: now,
-    }));
-    notifier.notifyRenderer('agent:status-changed', {
-      agentId,
-      status: 'running',
-      summary,
-      spaceId,
-    });
-
-    setupAgentEventListeners(session, record);
-
-    // Auto-enable remote if the user has opted into auto-remote for all workers
-    if (getConfigValue('remoteAutoEnable')) {
-      enableRemoteControl(agentId).catch((err: any) => {
-        console.error(`[sdk-runner] Auto-enable remote failed for agent=${agentId}:`, err);
-      });
-    }
-
-
-    await sendInitialPrompt(session, record, {
-      prompt: runPrompt,
-      attachments: [{ type: 'file' as const, path: canvasPath, displayName: 'canvas.md' }],
-      waitForCloud: isCloudSandbox,
-      logLabel: 'document-agent',
-    });
-
-    return { agentId, sessionId };
-  } catch (err: any) {
-    return { error: err.message || 'Failed to launch agent' };
+${canvas.content}
+---`,
+      tools: scheduledResult && editor
+        ? [createPublishScheduledResultTool(scheduledResult), editor.tool]
+        : getCustomTools(record, broker),
+      ...(scheduledResult && scheduledRun ? {
+        availableTools: [...RESULT_TOOLS, 'custom:publish_scheduled_result'],
+        onlyServers: scheduledRun.readOnlyServers,
+      } : {}),
+      skills: await resolveLinkedSkills(canvas.content, workspaceRoot),
+      canvas: canvasConfig?.session,
+    }, { prompt: runPrompt, attachments: canvasAttachment(canvasPath) });
+  } catch (error) {
+    return { error: errorMessage(error, 'Could not start the agent.') };
   }
+}
+
+// ── Follow-up messages, and bringing agents back ──────────────
+
+const SESSION_EXPIRED = "This worker's session has expired. Start a new worker to continue.";
+const STILL_STARTING = 'Agent is still starting; try again when it is active';
+
+/** Whether the folder of an idle agent has moved. Its session can't follow: everything it runs fails from then on. */
+function hasMoved({ status, workingDir, runLocation, ephemeral }: AgentRecord): boolean {
+  const workspaceRoot = getConfigValue('workspace');
+  return !!workingDir && !!workspaceRoot && !ephemeral && runLocation !== 'cloud'
+    && status !== 'running' && status !== 'waiting-approval'
+    && (!fs.existsSync(workingDir) || currentFolder(workingDir, workspaceRoot) !== workingDir);
 }
 
 /**
- * The live record for an agent, bringing back one the user stopped or one that
- * is no longer in memory because the app restarted. `rebuilt` reports whether a
- * session had to be resumed (or restarted from its transcript). Resolves null
- * when the session could not be brought back; a stopped record stays in place.
+ * The live record of an agent, bringing back one the user stopped, one whose
+ * folder has moved or one from before whim restarted. `restarted` means its
+ * session was gone, and a new one carries on from the saved conversation.
  */
-export async function reviveAgent(agentId: string): Promise<
-  { record: AgentRecord; rebuilt: boolean; restarted: boolean } | { error: string } | null
-> {
-  let record = registry.get(agentId);
-
-  // Stopping an agent is not the same as one failing, but `abortAgent` records
-  // it as a failure: it tears the session down and marks the record failed, so
-  // by status alone a deliberate stop is indistinguishable from a crash. The
-  // abort flag is what tells them apart — an agent the user put down is one
-  // they can pick back up, so drop the spent record and take the same resume
-  // path a restarted app would take.
-  const stoppedRecord = record;
-  if (record?.aborted) {
-    const stopped = record;
-    try {
-      await queueAgentTurn(stopped, async () => { await stopped.scheduledResultEditor?.endTurn(true); });
-    } catch (error) {
-      return { error: error instanceof Error ? error.message : 'Failed to finish the previous turn' };
-    }
-    registry.delete(agentId);
-    record = undefined;
+export async function reviveAgent(agentId: string): Promise<{ record: AgentRecord; restarted: boolean } | { error: string }> {
+  const current = registry.get(agentId);
+  const starting = current?.phase === 'starting' && current.status !== 'failed';
+  const moved = !!current && hasMoved(current);
+  if (current && !moved && (!current.aborted || starting)) return { record: current, restarted: false };
+  if (current?.ephemeral && current.session) {
+    // Nothing of it was saved, so stopping it left its session loaded.
+    current.aborted = false;
+    return { record: current, restarted: false };
   }
-  if (record) return { record, rebuilt: false, restarted: false };
-
-  // Agent not in memory — might be historical (app restarted), or just
-  // stopped by the user. Try to re-create a session for it.
-  let result: Awaited<ReturnType<typeof resumeAgentSession>>;
   try {
-    result = await resumeAgentSession(agentId);
+    if (current) {
+      await queueAgentTurn(current, async () => { await current.scheduledResultEditor?.endTurn(true); });
+      current.aborted = true;
+      await closeSession(current);
+      if (registry.get(agentId) === current) registry.delete(agentId);
+    }
+    const restarted = !registry.has(agentId) && await resumeAgentSession(agentId) === 'restarted';
+    return { record: registry.get(agentId)!, restarted };
   } catch (error) {
-    if (stoppedRecord) registry.set(agentId, stoppedRecord);
-    return { error: error instanceof Error ? error.message : 'Failed to resume the agent session' };
+    // Reviving it failed, but it should still be there to look at and try again.
+    if (current && !registry.has(agentId)) registry.set(agentId, current);
+    return { error: errorMessage(error, SESSION_EXPIRED) };
   }
-  if (!result) {
-    // Put the stopped record back rather than leaving the agent missing from
-    // the registry entirely — the caller failed, the agent should not.
-    if (stoppedRecord) registry.set(agentId, stoppedRecord);
-    return null;
-  }
-  return { record: registry.get(agentId)!, rebuilt: true, restarted: result === 'restarted' };
 }
 
-/** Send a follow-up message to an active agent session (multi-turn chat). */
+/** Send a follow-up message to an agent. One that stopped, failed or finished goes back to work. */
 export async function sendChatMessage(
   agentId: string,
   prompt: string,
-  attachments?: Array<{ type: 'file'; path: string; displayName?: string }>,
+  files?: ReadonlyArray<{ path: string; displayName?: string }>,
 ): Promise<{ error?: string; restarted?: boolean; messageId?: string }> {
   const revived = await reviveAgent(agentId);
-  if (!revived) return { error: 'Agent session expired — open in CLI to resume' };
-  if ('error' in revived) return { error: revived.error };
+  if ('error' in revived) return revived;
   const { record, restarted } = revived;
-  if (revived.rebuilt) {
-    // A session we just rebuilt is live regardless of the status it was
-    // persisted with; the guard below is about records we did not rebuild.
-    record.status = 'running';
-    record.aborted = false;
-  }
-  const activeRecord = record;
   try {
-    return await queueAgentTurn(activeRecord, () => sendChatTurn(activeRecord, prompt, attachments, restarted));
+    return await queueAgentTurn(record, () => sendChatTurn(record, prompt, files, restarted));
   } catch (error) {
-    return { error: error instanceof Error ? error.message : 'Failed to finish the previous turn' };
+    return { error: errorMessage(error, 'Failed to finish the previous turn') };
   }
 }
 
 async function sendChatTurn(
   record: AgentRecord,
   prompt: string,
-  attachments: Array<{ type: 'file'; path: string; displayName?: string }> | undefined,
+  files: ReadonlyArray<{ path: string; displayName?: string }> | undefined,
   restarted: boolean,
 ): Promise<{ error?: string; restarted?: boolean; messageId?: string }> {
-  const { agentId } = record;
+  const { session } = record;
   if (record.scheduledResult || record.scheduledOccurrence) {
     return { error: 'The scheduled run is still running. Wait for it to finish before editing the result.' };
   }
-  if (record.status !== 'completed' && record.status !== 'running'
-    && !(record.status === 'failed' && record.scheduledResultEditor)) {
-    return { error: `Agent is ${record.status}, cannot send message` };
-  }
+  if (record.status === 'waiting-approval') return { error: 'Agent is waiting-approval, cannot send message' };
+  if (!session || record.phase === 'starting') return { error: STILL_STARTING };
 
-  const previousStatus = record.status;
-  let editStarted = false;
+  const before = { status: record.status, summary: record.summary };
+  let editing = false;
   try {
-    if (!record.session) {
-      return { error: 'Agent is still starting; try again when it is active' };
-    }
+    const attachments = toAttachments(files);
     if (record.scheduledResultEditor) {
       await record.scheduledResultEditor.beginTurn();
-      editStarted = true;
+      editing = true;
       if (record.aborted) throw new Error('The result edit was stopped before the message was sent.');
     }
-    // Reactivate completed agents for multi-turn
     record.status = 'running';
-    (await persistence.updateStatus(record));
-    notifier.notifyRenderer('agent:status-changed', {
-      agentId, status: 'running', summary: record.summary,
-    });
-
-    // Notify renderer if session was restarted
+    record.refused = false;
+    await persistence.updateStatus(record);
+    announceStatus(record);
     if (restarted) {
-      notifier.notifyRenderer(`chat:event:${agentId}`, {
+      notifyChat(record, {
         type: 'session.restarted',
         message: 'Previous session expired — started a fresh session with context from the original conversation.',
       });
     }
-
-    const normalizedAttachments = attachments?.map(a => ({
-      ...a,
-      displayName: a.displayName ?? path.basename(a.path),
-    }));
-    const messageId = await record.session.send({
-      prompt,
-      ...(normalizedAttachments ? { attachments: normalizedAttachments } : {}),
-    });
+    const messageId = await session.send({ prompt, ...(attachments.length ? { attachments } : {}) });
     return { messageId, ...(restarted ? { restarted: true } : {}) };
-  } catch (err: any) {
-    if (editStarted) {
-      await record.scheduledResultEditor?.endTurn(true);
-      if (!record.aborted) {
-        record.status = previousStatus;
-        await persistence.updateStatus(record);
-        notifier.notifyRenderer('agent:status-changed', { agentId, status: record.status, summary: record.summary });
-      }
+  } catch (error) {
+    if (editing) await record.scheduledResultEditor?.endTurn(true);
+    if (!record.aborted) {
+      Object.assign(record, before);
+      await persistence.updateStatus(record).catch(failure => {
+        console.error(`[sdk-runner] Could not put back the status of ${record.agentId}:`, failure);
+      });
+      announceStatus(record);
     }
-    return { error: err.message || 'Failed to send message' };
+    return { error: errorMessage(error, 'Failed to send message') };
   }
 }
 
-/**
- * Disable the sandbox for the rest of an agent's session.  Calls
- * `session.rpc.options.update({ permissions: { sandbox: { enabled: false } } })`
- * on the existing session — no session swap needed. The runtime drops its
- * sandboxed shell context and restarts MCP stdio servers in response, so
- * subsequent tool calls run unsandboxed.
- *
- * Idempotent: returns silently when the agent is unknown, already disabled,
- * or non-sandboxed.
- *
- * Ordering: callers should `await` this BEFORE resolving the pending
- * sandbox-block broker callback so that the unblocked tool call runs after
- * the runtime has actually disabled enforcement.
- */
-export async function disableSandboxForSession(agentId: string): Promise<void> {
-  const record = registry.get(agentId);
-  if (!record || !record.sandbox) {
-    console.log(`[agent-service] disableSandboxForSession: no sandbox state for ${agentId}`);
-    return;
-  }
-  if (record.sandbox.state === 'off') {
-    console.log(`[agent-service] disableSandboxForSession: already off for ${agentId}`);
-    return;
-  }
-  if (!record.session) {
-    console.warn(`[agent-service] disableSandboxForSession: session not active for ${agentId}`);
-    return;
-  }
+const resuming = new Map<string, { allowRestart: boolean; result: Promise<'resumed' | 'restarted'> }>();
 
+/**
+ * Load the session of an agent from before whim restarted, or of one that was
+ * stopped. When that session is gone a new one carries on from the saved
+ * conversation, unless `allowRestart` is false: reading history must not
+ * replace a session that is only unavailable for now.
+ */
+export function resumeAgentSession(
+  agentId: string,
+  { allowRestart = true }: { allowRestart?: boolean } = {},
+): Promise<'resumed' | 'restarted'> {
+  const current = resuming.get(agentId);
+  if (current && (current.allowRestart || !allowRestart)) return current.result;
+  const result = (async () => {
+    try {
+      if (current) return await current.result;
+    } catch { /* that attempt was not allowed to start a new session, and this one is */ }
+    return resumeSaved(agentId, allowRestart);
+  })().finally(() => {
+    if (resuming.get(agentId)?.result === result) resuming.delete(agentId);
+  });
+  resuming.set(agentId, { allowRestart, result });
+  return result;
+}
+
+async function resumeSaved(agentId: string, allowRestart: boolean): Promise<'resumed' | 'restarted'> {
+  const saved = await persistence.getSession(agentId);
+  const workspaceRoot = getConfigValue('workspace');
+  if (!saved || !workspaceRoot) throw new Error(SESSION_EXPIRED);
+  if (saved.source === 'cca') throw new Error('This worker runs on GitHub. Follow up on it there.');
+
+  const isCloud = saved.run_location === 'cloud';
+  const plan = await savedPlan(saved, workspaceRoot);
+  const { record } = plan;
+  // This acknowledgement must precede resume and its live subscriptions.
+  // Otherwise a new suffix can make an unmirrored transcript look complete.
+  record.runtimeHistory = await persistence.prepareHistoryMirror(saved);
+
+  let session: CopilotSession;
   try {
-    const result = await (record.session as any).rpc.options.update({
-      permissions: { sandbox: { enabled: false } },
-    });
-    if (result?.success === false) {
-      throw new Error('runtime rejected sandbox disable');
+    session = await openSession(plan, { broker, registry }, saved.session_id);
+  } catch (error) {
+    // Only the Copilot CLI can bring back a session it created itself.
+    if (!allowRestart || saved.source !== 'sdk') throw error;
+    console.warn(`[sdk-runner] The session of ${agentId} could not be loaded:`, error);
+    if (isCloud && !isCloudSessionGone(error)) {
+      throw new Error('This cloud agent could not be reached. Check your connection and try again.');
     }
-
-    record.sandbox.state = 'off';
-    record.status = 'running';
-    (await persistence.updateStatus(record));
-
-    notifier.notifyRenderer(`chat:event:${agentId}`, {
-      type: 'sandbox.disabled',
-      reason: 'user-requested',
-    });
-    notifier.notifyRenderer('agent:status-changed', {
-      agentId, status: 'running', summary: 'Sandbox disabled',
-    });
-
-    // Re-prompt the agent so it retries the just-blocked operation now that
-    // enforcement is off. Fire-and-forget; errors surface via the session
-    // error listener.
-    record.session.send({
-      prompt: 'Sandbox is now disabled. Please retry the operation that was just blocked.',
-    }).catch((err: any) => {
-      console.error(`[agent-service] retry-after-disable send failed for ${agentId}:`, err);
-    });
-
-    console.log(`[agent-service] Disabled sandbox for agent ${agentId}`);
-  } catch (err: any) {
-    console.error('[agent-service] disableSandboxForSession failed:', err);
-    notifier.notifyRenderer(`chat:event:${agentId}`, {
-      type: 'session.error',
-      message: `Failed to disable sandbox: ${err?.message ?? 'unknown error'}`,
+    return restartSession(saved, workspaceRoot);
+  }
+  follow(record, session);
+  // The runtime restores the canvases that were open before the app closed.
+  // Adopting them means a window the user closes after a restart is still
+  // reported back, instead of lingering in the runtime's projection.
+  if (plan.canvas) {
+    try { reconcileOpenCanvases(agentId, session.openCanvases); } catch { /* best-effort */ }
+  }
+  if (isCloud && record.status === 'running') {
+    await catchUp(record, session);
+    // It has been on GitHub all along. This finds its page there again.
+    void enableRemoteControl(agentId).then(result => {
+      if ('error' in result) console.warn(`[sdk-runner] Could not find ${agentId} on GitHub: ${result.error}`);
     });
   }
+  return 'resumed';
+}
+
+function follow(record: AgentRecord, session: CopilotSession): void {
+  record.sessionId = session.sessionId;
+  record.session = session;
+  registry.set(record.agentId, record);
+  setupAgentEventListeners(session, record);
+  void rememberModel(record, session);
+}
+
+/** Continue a conversation whose session is gone in a new one, which is told what was said. */
+async function restartSession(saved: AgentSession, workspaceRoot: string): Promise<'restarted'> {
+  const wasCloud = saved.run_location === 'cloud';
+  // The machine at GitHub went with the session, so the new one runs here. What
+  // was fine without asking over there is not on the user's own computer.
+  const plan = await savedPlan({ ...saved, run_location: 'local', yolo_mode: !wasCloud && saved.yolo_mode }, workspaceRoot);
+  const { record } = plan;
+  const transcript = buildTranscriptReplayContent(await persistence.listChatEvents(record.agentId));
+  plan.context = [plan.context, transcript
+    ? 'Note: This is a continuation of a previous session that became unreachable. '
+      + 'The transcript below captures what was discussed; pick up from where it left off and '
+      + `address the most recent user request.\n\n--- previous conversation ---\n${transcript}\n--- end of transcript ---`
+    : 'Note: This is a continuation of a previous session that expired. '
+      + `The original request was: "${truncate(saved.prompt, 500)}". `
+      + `The previous session summary was: "${truncate(saved.summary || 'No summary', 500)}". `
+      + 'Continue helping from where things left off.',
+  ].filter(Boolean).join('\n\n');
+
+  const session = await openSession(plan, { broker, registry });
+  follow(record, session);
+  await persistence.updateSessionId(record);
+  if (wasCloud) await persistence.updateYolo(record, false);
+  return 'restarted';
 }
 
 /**
- * Reconstruct a minimal {@link CommentAgentContext} from a persisted session so
- * a resumed/restarted comment agent keeps routing live events (status, presence,
- * replies, interactions) to its canvas comment thread.  Only `comment_thread_id`,
- * `persona_handle`, `quoted_text`, and `prompt` survive persistence; the anchor
- * prefix/suffix and pre-edit canvas hash are not persisted, so anchor is left
- * empty and `canvasHashBefore` is '' (which disables completion-time change
- * detection — the reply falls back to the agent summary, which is correct after
- * a restart). Returns `undefined` for non-comment agents.
+ * Rebuild the setup of a saved agent. Refuses when its agent definition is
+ * gone, because then nobody knows any more what it was not allowed to do.
  */
-function commentContextFromPersisted(
-  persisted: import('../../shared/types').AgentSession,
-  workingDir: string,
-): import('./agent-registry').CommentAgentContext | undefined {
-  if (!persisted.comment_thread_id) return undefined;
+async function savedPlan(saved: AgentSession, workspaceRoot: string): Promise<SessionPlan> {
+  const persona = findPersona(saved.persona_handle);
+  if (saved.persona_handle && !persona) {
+    throw new Error(`This worker ran as @${saved.persona_handle}, and that agent no longer exists. Add it again in Settings, or start a new worker.`);
+  }
+  const workingDir = currentFolder(saved.working_dir || workspaceRoot, workspaceRoot);
+  const runLocation = saved.run_location ?? 'local';
+  if (runLocation === 'local' && !fs.existsSync(workingDir)) {
+    throw new Error('The folder this worker worked in no longer exists. Start a new worker to continue.');
+  }
+  const sandbox = createSandbox(persona, runLocation);
+  const active = saved.status === 'running' || saved.status === 'waiting-approval';
+  const record: AgentRecord = {
+    agentId: saved.id,
+    sessionId: saved.session_id,
+    phase: 'active',
+    spaceId: saved.space_id || WORKSPACE,
+    selectedText: saved.prompt,
+    anchor: { quote: saved.quoted_text ?? '', prefix: '', suffix: '' },
+    // Only what runs at GitHub or in a terminal carried on without whim.
+    status: !active ? saved.status : saved.source === 'sdk' && runLocation === 'local' ? 'failed' : 'running',
+    summary: saved.summary,
+    runLocation,
+    ...(saved.model ? { model: saved.model } : {}),
+    ...(sandbox ? { sandbox } : {}),
+    ...(saved.yolo_mode ? { yoloMode: true } : {}),
+    ...(saved.persona_handle ? { personaHandle: saved.persona_handle } : {}),
+  };
+  if (record.spaceId === WORKSPACE) {
+    return { record, workingDir, persona, tools: getCustomTools(record, broker, workspaceTools) };
+  }
+
+  record.scheduledResultEditor = await restoreScheduledResultEditor(workspaceRoot, workingDir, saved.space_id, saved.prompt);
+  if (record.scheduledResultEditor) {
+    return {
+      record, workingDir, persona, context: SCHEDULED_EDIT_PROMPT,
+      tools: [record.scheduledResultEditor.tool], availableTools: RESULT_TOOLS,
+    };
+  }
+  if (saved.comment_thread_id) {
+    // Dynamically import to avoid circular dependency
+    const { restoreCommentPlan } = await import('./comment-workflow');
+    return restoreCommentPlan(record, saved, workspaceRoot);
+  }
+  const canvasPath = path.join(workingDir, 'canvas.md');
+  const canvas = readCanvasFile(canvasPath);
+  record.canvasSnapshot = { path: canvasPath, hashBefore: canvas.hash };
   return {
-    threadId: persisted.comment_thread_id,
-    personaHandle: persisted.persona_handle ?? '',
-    personaName: persisted.persona_handle ?? '',
-    commentBody: persisted.prompt,
-    quotedText: persisted.quoted_text ?? '',
-    anchor: {},
-    canvasHashBefore: '',
-    canvasPath: path.join(workingDir, 'canvas.md'),
-    documentDisplayName: 'canvas.md',
-    documentLabel: 'canvas document',
+    record,
+    workingDir,
+    persona,
+    context: `The user started you on their canvas document, which is available as canvas.md in your working directory. You were asked to work on this:\n\n---\n${saved.prompt}\n---`,
+    tools: getCustomTools(record, broker),
+    skills: await resolveLinkedSkills(canvas.content, workspaceRoot),
+    canvas: resolveRunCanvasConfig({ workspaceRoot, workingDir, spaceId: saved.space_id, agentId: record.agentId })?.session,
   };
 }
 
-/** Attempt to resume a historical agent by restoring its SDK session.
- *  Returns 'resumed' if the original session was restored, 'restarted' if a
- *  new session was created because the original expired, or false on failure. */
-export async function resumeAgentSession(
-  agentId: string,
-  options: { allowRestart?: boolean } = {},
-): Promise<'resumed' | 'restarted' | false> {
-  const persisted = (await persistence.getSession(agentId));
-  if (!persisted) return false;
-
-  const client = getCopilotClient();
-  if (!client) return false;
-
-  const config = getConfig();
-  const workspaceRoot = config.workspace;
-  if (!workspaceRoot) return false;
-
-  const workingDir = persisted.working_dir || workspaceRoot;
-  const isCloud = persisted.run_location === 'cloud';
-
-  // This acknowledgement must precede resume and its live subscriptions.
-  // Otherwise a new suffix can make an unmirrored transcript look complete.
-  const runtimeHistory = await persistence.prepareHistoryMirror(agentId, persisted.session_id);
-
+/**
+ * Find out what an agent at GitHub did while whim was closed: ask the user
+ * again what it is still waiting for, or note that its turn has ended.
+ */
+async function catchUp(record: AgentRecord, session: CopilotSession): Promise<void> {
   try {
-    const mcpServers = getAllMcpServers();
-    const findRecord = (sid: string) => registry.findBySessionId(sid);
-    const customToolsContext = createCustomToolsContext(agentId, shouldEnableWhimTools(persisted.space_id));
-    const scheduledResultEditor = await restoreScheduledResultEditor(workspaceRoot, workingDir, persisted.space_id, persisted.prompt);
-
-    // Cloud sessions: the local SDK runtime has no record of the session
-    // after an app restart (the runtime process is fresh; only the cloud
-    // worker persisted). `session.resume` would fail with
-    // "Session not found: <id>" because activeSessions/disk-store don't
-    // contain it.  `sessions.connect` re-registers the cloud session with
-    // the runtime by fetching the remote task metadata and constructing a
-    // RemoteSession — see copilot-agent-runtime
-    // src/core/server.ts:543 (sessions.connect → initializeConnectedRemoteSession).
-    // After connect succeeds the session is in activeSessions and the
-    // subsequent `resumeSession` finds it (server.ts:2079) and wires up
-    // our handlers without reloading from disk.
-    if (isCloud) {
-      try {
-        await (client as any).rpc.sessions.connect({ sessionId: persisted.session_id });
-        console.log(`[agent-service] Reconnected to cloud session ${persisted.session_id} for agent ${agentId}`);
-      } catch (connectErr: any) {
-        const msg = connectErr?.message ?? String(connectErr);
-        console.warn(`[agent-service] sessions.connect failed for cloud agent ${agentId}: ${msg}`);
-        // Cloud worker unreachable (expired / deleted / network).  Skip
-        // resumeSession (that path would just produce the misleading
-        // "Session not found") and fall through to the outer catch so
-        // restartExpiredSession can replay the persisted transcript into
-        // a fresh local session — preserving the user's conversation.
-        throw connectErr;
-      }
+    const events = await session.getEvents();
+    for (const event of events) {
+      if (event.type === 'assistant.message' && !event.agentId && event.data.content) record.lastMessage = event.data.content;
     }
-
-    // Use resumeSession to restore full conversation history (not createSession
-    // which would start a fresh session with no history).
-    // Canvases are re-registered from the space document, not from persisted
-    // instances: the runtime restores open canvases from its own durable
-    // projection and re-issues `canvas.open` against whatever provider
-    // reconnects, so a resumed run keeps refreshing its artifact only if the
-    // provider comes back with it.
-    const canvasConfig = resolveRunCanvasConfig({
-      workspaceRoot,
-      workingDir,
-      spaceId: persisted.space_id,
-      agentId,
-    });
-    const session = await client.resumeSession(persisted.session_id, {
-      workingDirectory: workingDir,
-      mcp: { servers: Object.keys(mcpServers).length > 0 ? mcpServers : undefined },
-      tools: {
-        definitions: scheduledResultEditor ? [scheduledResultEditor.tool] : getCustomTools(customToolsContext),
-        ...(scheduledResultEditor ? { availableTools: RESULT_TOOLS } : {}),
-      },
-      ...(scheduledResultEditor ? { systemMessage: { mode: 'append' as const, content: SCHEDULED_EDIT_PROMPT } } : {}),
-      permissions: { onRequest: broker.createPermissionHandler(findRecord) },
-      interaction: {
-        onUserInputRequest: broker.createUserInputHandler(findRecord),
-        onElicitationRequest: broker.createElicitationHandler(findRecord),
-      },
-      ...(canvasConfig?.session ?? {}),
-    });
-
-    const validStatuses = new Set(['running', 'waiting-approval', 'completed', 'failed']);
-    const restoredStatus = validStatuses.has(persisted.status)
-      ? persisted.status as import('./agent-registry').AgentStatus
-      : 'completed';
-
-    const record: AgentRecord = {
-      agentId,
-      sessionId: persisted.session_id,
-      session,
-      runtimeHistory,
-      spaceId: persisted.space_id || '__workspace__',
-      selectedText: persisted.prompt,
-      anchor: { quote: '', prefix: '', suffix: '' },
-      status: restoredStatus,
-      pendingApprovalId: null,
-      pendingPermissionKind: null,
-      pendingApprovals: new Map(),
-      summary: persisted.summary || 'Resumed',
-      ...(scheduledResultEditor ? { scheduledResultEditor } : {}),
-      runLocation: isCloud ? 'cloud' : 'local',
-      // Only a run that is still unattended keeps the carve-out. Resuming a
-      // finished scheduled session means a person is driving it now, and they
-      // should be asked like anyone else.
-      ...(canvasConfig?.run.scheduled && restoredStatus === 'running'
-        ? { autoApproveCanvasTools: true }
-        : {}),
-      ...(persisted.yolo_mode ? { yoloMode: true } : {}),
-      ...(persisted.persona_handle ? { personaHandle: persisted.persona_handle } : {}),
-      ...(commentContextFromPersisted(persisted, workingDir)
-        ? { commentContext: commentContextFromPersisted(persisted, workingDir) }
-        : {}),
-    };
-    registry.set(agentId, record);
-
-    setupAgentEventListeners(session, record);
-
-    // The runtime restores the canvases that were open before the app closed.
-    // Adopting them means a window the user closes after a restart is still
-    // reported back, instead of lingering in the runtime's projection.
-    if (canvasConfig) {
-      try {
-        reconcileOpenCanvases(agentId, (session as any).openCanvases);
-      } catch { /* reconciliation is best-effort */ }
+    const answered = new Set(events.map(event => event.type === 'permission.completed' ? event.data.requestId : ''));
+    const open = events.flatMap(event => event.type === 'permission.requested' && !answered.has(event.data.requestId) ? [event.data] : []);
+    for (const { requestId, permissionRequest } of open) {
+      void broker.requestPermission(record, permissionRequest, {
+        requestId, described: describeWorkerControl(permissionRequest, { broker, registry }),
+      }).then(async decision => {
+        const { result, decisionContext } = decision.kind === 'attributed' ? decision : { result: decision, decisionContext: undefined };
+        if (result.kind !== 'no-result') await session.rpc.permissions.handlePendingPermissionRequest({ requestId, result, decisionContext });
+      }).catch(error => console.error(`[sdk-runner] Could not pass on an answer to ${record.agentId}:`, error));
     }
-
-    // For cloud sessions, rediscover the Mission Control URL by re-enabling
-    // remote control on the resumed session.  The cloud worker is still
-    // running (it didn't die with the app), so `remote.enable({mode:'on'})`
-    // returns the existing GitHub URL and re-broadcasts an
-    // `agent:remote-changed` so the renderer can re-attach to Mission
-    // Control without the user having to manually re-enable remote.
-    //
-    // This is fire-and-forget; if remote re-enable fails, the user can still
-    // chat with the resumed session and toggle remote manually.
-    if (isCloud && (restoredStatus === 'running' || restoredStatus === 'waiting-approval')) {
-      enableRemoteControl(agentId).catch((err: any) => {
-        console.warn(`[sdk-runner] Failed to rediscover remote URL on cloud session resume agent=${agentId}:`, err?.message ?? err);
-      });
-    }
-
-    return 'resumed';
-  } catch (err) {
-    // Reading history must not replace an unavailable session with an empty one.
-    if (options.allowRestart === false) throw err;
-    console.warn('[agent-service] resumeSession failed, attempting fresh session fallback:', err);
-
-    // CLI sessions must be resumed via CLI — no SDK fallback path.
-    if (persisted.source !== 'sdk') {
-      return false;
-    }
-
-    // For SDK (including cloud sessions whose `sessions.connect` raised
-    // earlier in this try-block or whose `resumeSession` failed): roll
-    // forward into a fresh local session preloaded with the persisted
-    // chat transcript so the user can continue without losing context.
-    // Cloud-worker orphaning is not a concern here — if we reached this
-    // catch it means the remote side was unreachable, so there is no
-    // live worker to orphan.
-    return (await restartExpiredSession(agentId, persisted, workingDir));
+    if (open.length === 0 && !(await session.rpc.metadata.activity()).hasActiveWork) await finishTurn(record);
+  } catch (error) {
+    console.warn(`[sdk-runner] Could not tell what ${record.agentId} did in the meantime:`, error);
   }
 }
 
@@ -1522,930 +928,523 @@ export function isCloudSessionGone(error: unknown): boolean {
   return /session (?:was )?not found|not found:.*session|session .*expired|session .*deleted/i.test(message);
 }
 
+/** Stop a cloud agent whim is not following, such as one from before a restart. */
 export async function abortRestoredCloudAgent(agentId: string): Promise<'aborted' | 'missing' | 'retry'> {
-  const persisted = (await persistence.getSession(agentId));
-  if (!persisted || persisted.source !== 'sdk' || persisted.run_location !== 'cloud') return 'retry';
-
+  const saved = await persistence.getSession(agentId);
   const client = getCopilotClient();
-  if (!client) return 'retry';
-
+  if (!saved || !client) return 'retry';
   try {
-    await (client as any).rpc.sessions.connect({ sessionId: persisted.session_id });
-    const session = await client.resumeSession(persisted.session_id, {
-      workingDirectory: persisted.working_dir || getConfig().workspace || undefined,
-    });
+    await client.rpc.sessions.connect({ sessionId: saved.session_id });
+    const session = await client.resumeSession(saved.session_id, { workingDirectory: saved.working_dir ?? undefined });
     await session.abort();
-    try {
-      await session.disconnect();
-    } catch (error) {
-      console.warn(`[sdk-runner] Cloud agent ${agentId} aborted but disconnect failed:`, error);
-    }
+    await session.disconnect().catch(error => {
+      console.warn(`[sdk-runner] Cloud agent ${agentId} was stopped, but its session could not be closed:`, error);
+    });
     return 'aborted';
   } catch (error) {
     if (isCloudSessionGone(error)) return 'missing';
-    console.warn(`[sdk-runner] Failed to reconnect and abort cloud agent ${agentId}:`, error);
+    console.warn(`[sdk-runner] Could not reach cloud agent ${agentId} to stop it:`, error);
     return 'retry';
   }
 }
 
+/** What was said and done. Usage and prompt rows share the transcript table, but only take up room. */
+const CONVERSATION = /^(?:user\.message|assistant\.(?:message|reasoning)|tool\.execution_(?:start|complete)|session\.error)$/;
+
 /**
- * Build a system-message replay from the persisted chat transcript.
- *
- * The transcript is rendered as a Markdown-formatted conversation so the
- * model can pick up where the previous session left off, even when the
- * SDK's own event log isn't available (cloud expired, runtime restarted
- * without local store).
- *
- * Returns `null` when no usable transcript exists; callers should then
- * fall back to a prompt+summary system message.
- *
- * @internal exported for tests
+ * Render the saved transcript as a Markdown conversation, so that a new session
+ * can pick up where one that is gone left off. Null when there is nothing to tell.
  */
-export function buildTranscriptReplayContent(
-  events: import('../../shared/types').AgentChatEvent[],
-  options: { maxBodyChars?: number; maxEvents?: number } = {},
+function buildTranscriptReplayContent(
+  events: AgentChatEvent[],
+  { maxBodyChars = 2000, maxEvents = 40 }: { maxBodyChars?: number; maxEvents?: number } = {},
 ): string | null {
-  const maxBodyChars = options.maxBodyChars ?? 2000;
-  const maxEvents = options.maxEvents ?? 40;
-
-  // Usage rows share the transcript table but say nothing about what was
-  // discussed. Dropping them before the window is applied stops token
-  // bookkeeping from crowding real turns out of the replayed context.
-  const conversational = events.filter(e => !NON_CONVERSATIONAL_CHAT_EVENT_TYPES.has(e.type));
-
-  // Keep the most recent N events — older context is summarized into a
-  // single placeholder line so we don't blow the model context window.
-  let selected = conversational;
-  let dropped = 0;
-  if (conversational.length > maxEvents) {
-    dropped = conversational.length - maxEvents;
-    selected = conversational.slice(-maxEvents);
-  }
-
-  const lines: string[] = [];
-  if (dropped > 0) {
-    lines.push(`*(${dropped} earlier turn${dropped === 1 ? '' : 's'} omitted for brevity)*`);
-    lines.push('');
-  }
-
-  let appended = 0;
-  for (const evt of selected) {
-    let payload: any;
-    try { payload = JSON.parse(evt.payload); } catch { continue; }
-
-    switch (evt.type) {
-      case 'user.message': {
-        const content = payload?.content ?? payload?.message ?? payload?.prompt ?? '';
-        if (!content) continue;
-        lines.push(`**User:** ${truncate(String(content), maxBodyChars)}`);
-        appended++;
-        break;
-      }
-      case 'assistant.message': {
-        const content = payload?.content ?? payload?.message ?? '';
-        if (!content) continue;
-        lines.push(`**Assistant:** ${truncate(String(content), maxBodyChars)}`);
-        appended++;
-        break;
-      }
-      case 'assistant.reasoning': {
-        const content = payload?.content ?? '';
-        if (!content) continue;
-        lines.push(`*(Assistant reasoning: ${truncate(String(content), 400)})*`);
-        appended++;
-        break;
-      }
-      case 'tool.execution_start': {
-        const toolName = payload?.toolName ?? 'tool';
-        let argsPreview = '';
-        try { argsPreview = JSON.stringify(payload?.arguments ?? payload?.toolArgs ?? {}); } catch { /* ignore */ }
-        lines.push(`*(Tool call: \`${toolName}\` ${truncate(argsPreview, 200)})*`);
-        appended++;
-        break;
-      }
-      case 'tool.execution_complete': {
-        const raw = payload?.result;
-        const result = typeof raw === 'string' ? raw : raw?.content ?? raw?.detailedContent ?? '';
-        const success = payload?.success !== false;
-        lines.push(`*(Tool result ${success ? 'ok' : 'failed'}: ${truncate(String(result), 400)})*`);
-        appended++;
-        break;
-      }
-      case 'session.error': {
-        const msg = payload?.message ?? payload?.error ?? '';
-        if (msg) {
-          lines.push(`*(Previous session error: ${truncate(String(msg), 200)})*`);
-          appended++;
-        }
-        break;
-      }
-      // Skip session.start / session.idle / session.warning — they're
-      // bookkeeping, not user-meaningful turns.
-      default: break;
+  const conversation = events.flatMap(({ type, payload }) => {
+    if (!CONVERSATION.test(type)) return [];
+    try {
+      const data = JSON.parse(payload) ?? {};
+      // What a sub-agent did is not part of the conversation with the user.
+      return data.agentId ? [] : [{ type, data }];
+    } catch {
+      return [];
     }
-    lines.push('');
-  }
-
-  if (appended === 0) return null;
-  return lines.join('\n').trim();
+  });
+  const lines = conversation.slice(-maxEvents).flatMap(({ type, data }) => {
+    const text = (value: unknown, limit = maxBodyChars) => truncate(String(value ?? ''), limit);
+    switch (type) {
+      case 'user.message':
+        return data.content ? [`**User:** ${text(data.content)}`] : [];
+      case 'assistant.message':
+        return data.content ? [`**Assistant:** ${text(data.content)}`] : [];
+      case 'assistant.reasoning':
+        return data.content ? [`*(Assistant reasoning: ${text(data.content, 400)})*`] : [];
+      case 'tool.execution_start':
+        return [`*(Tool call: \`${data.toolName ?? 'tool'}\` ${text(JSON.stringify(data.arguments ?? {}), 200)})*`];
+      case 'tool.execution_complete':
+        return [`*(Tool result ${data.success === false ? 'failed' : 'ok'}: ${text(toolResultText(data.result), 400)})*`];
+      default:
+        return data.message ? [`*(Previous session error: ${text(data.message, 200)})*`] : [];
+    }
+  });
+  if (lines.length === 0) return null;
+  const dropped = conversation.length - Math.min(conversation.length, maxEvents);
+  if (dropped > 0) lines.unshift(`*(${dropped} earlier turn${dropped === 1 ? '' : 's'} omitted for brevity)*`);
+  return lines.join('\n\n');
 }
 
-/** Create a fresh SDK session to replace an expired one, preserving context. */
-async function restartExpiredSession(
-  agentId: string,
-  persisted: import('../../shared/types').AgentSession,
-  workingDir: string,
-): Promise<'restarted' | false> {
-  const client = getCopilotClient();
-  if (!client) return false;
+// ── What the user changes while an agent is there ─────────────
 
-  try {
-    const mcpServers = getAllMcpServers();
-    const cliToolsPrompt = buildCliToolsPrompt();
-    const findRecord = (sid: string) => registry.findBySessionId(sid);
-    const customToolsContext = createCustomToolsContext(agentId, shouldEnableWhimTools(persisted.space_id));
-
-    const isCanvasAgent = persisted.space_id && persisted.space_id !== '__workspace__';
-
-    // Resolve linked skills for canvas agents (read from current canvas content)
-    let skillConfig: { skillDirectories: string[]; disabledSkills: string[] } | undefined;
-    if (isCanvasAgent) {
-      try {
-        const canvasPath = path.join(workingDir, 'canvas.md');
-        if (fs.existsSync(canvasPath)) {
-          const canvasContent = fs.readFileSync(canvasPath, 'utf-8');
-          // workingDir is workspace/spaceFolder — go up one level for workspace root
-          const workspaceRoot = path.dirname(workingDir);
-          skillConfig = (await resolveLinkedSkillConfig(canvasContent, workspaceRoot));
-        }
-      } catch { /* proceed without skills */ }
-    }
-
-    // A restarted session is a new runtime session for the same space, so it
-    // must re-register canvases or the run would come back unable to refresh
-    // the artifact it was created to maintain.
-    const restartWorkspaceRoot = getConfig().workspace;
-    const scheduledResultEditor = restartWorkspaceRoot
-      ? await restoreScheduledResultEditor(restartWorkspaceRoot, workingDir, persisted.space_id, persisted.prompt)
-      : undefined;
-    const canvasConfig = restartWorkspaceRoot
-      ? resolveRunCanvasConfig({
-        workspaceRoot: restartWorkspaceRoot,
-        workingDir,
-        spaceId: persisted.space_id,
-        agentId,
-      })
-      : null;
-
-    // Build system message with previous context.  Prefer the rich
-    // persisted transcript when available; fall back to prompt+summary
-    // when the transcript is empty (e.g. agent crashed before producing
-    // a single chat event).
-    const transcriptEvents = (await persistence.listChatEvents(agentId));
-    const transcriptReplay = buildTranscriptReplayContent(transcriptEvents);
-    const continuationPreamble = transcriptReplay
-      ? `Note: This is a continuation of a previous session that became unreachable. ` +
-        `The transcript below captures what was discussed; pick up from where it left off and ` +
-        `address the most recent user request.\n\n` +
-        `--- previous conversation ---\n${transcriptReplay}\n--- end of transcript ---`
-      : `Note: This is a continuation of a previous session that expired. ` +
-        `The original request was: "${truncate(persisted.prompt, 500)}". ` +
-        `The previous session summary was: "${truncate(persisted.summary || 'No summary', 500)}". ` +
-        `Continue helping from where things left off.`;
-
-    let systemContent: string;
-    if (isCanvasAgent) {
-      // Reconstruct canvas-style system prompt with prior context
-      systemContent =
-        `\nThe user selected the following text from their canvas document and wants you to work on it:\n\n` +
-        `---\n${persisted.prompt}\n---\n\n` +
-        `The full canvas document is available as canvas.md in the working directory.${cliToolsPrompt}\n\n` +
-        continuationPreamble;
-    } else {
-      systemContent =
-        (cliToolsPrompt ? cliToolsPrompt + '\n\n' : '') +
-        continuationPreamble;
-    }
-
-    const session = await client.createSession({
-      workingDirectory: workingDir,
-      events: { streaming: true },
-      mcp: { servers: Object.keys(mcpServers).length > 0 ? mcpServers : undefined },
-      tools: {
-        definitions: scheduledResultEditor ? [scheduledResultEditor.tool] : getCustomTools(customToolsContext),
-        ...(scheduledResultEditor ? { availableTools: RESULT_TOOLS } : {}),
-      },
-      permissions: { onRequest: broker.createPermissionHandler(findRecord) },
-      interaction: {
-        onUserInputRequest: broker.createUserInputHandler(findRecord),
-        onElicitationRequest: broker.createElicitationHandler(findRecord),
-      },
-      ...(skillConfig ? { skills: { directories: skillConfig.skillDirectories, disabledSkills: skillConfig.disabledSkills } } : {}),
-      ...(canvasConfig?.session ?? {}),
-      systemMessage: { mode: 'append', content: scheduledResultEditor ? `${systemContent}\n\n${SCHEDULED_EDIT_PROMPT}` : systemContent },
-    });
-
-    const newSessionId = (session as any).sessionId || agentId;
-
-    const record: AgentRecord = {
-      agentId,
-      sessionId: newSessionId,
-      session,
-      spaceId: persisted.space_id || '__workspace__',
-      selectedText: persisted.prompt,
-      anchor: { quote: '', prefix: '', suffix: '' },
-      status: 'completed',
-      pendingApprovalId: null,
-      pendingPermissionKind: null,
-      pendingApprovals: new Map(),
-      summary: persisted.summary || 'Session restarted',
-      ...(scheduledResultEditor ? { scheduledResultEditor } : {}),
-      restarted: true,
-      ...(canvasConfig?.run.scheduled ? { autoApproveCanvasTools: true } : {}),
-      // The replacement session is always local — even when the original
-      // was cloud — because we no longer have access to the original
-      // remote worker.  Record `run_location='local'` so subsequent
-      // resume attempts don't try sessions.connect on a session that
-      // never had a cloud counterpart.
-      runLocation: 'local',
-      ...(persisted.yolo_mode ? { yoloMode: true } : {}),
-      ...(persisted.persona_handle ? { personaHandle: persisted.persona_handle } : {}),
-      ...(commentContextFromPersisted(persisted, workingDir)
-        ? { commentContext: commentContextFromPersisted(persisted, workingDir) }
-        : {}),
-    };
-    registry.set(agentId, record);
-
-    // Update DB with new session_id
-    (await persistence.updateSessionId(agentId, newSessionId));
-
-    setupAgentEventListeners(session, record);
-    console.info(`[agent-service] Restarted expired session for agent ${agentId} (new session: ${newSessionId})${transcriptReplay ? ` with ${transcriptEvents.length}-event transcript replay` : ''}`);
-    return 'restarted';
-  } catch (err) {
-    console.error('[agent-service] Failed to restart expired session:', err);
-    return false;
-  }
-}
-
-/** Change the model for an active agent session. */
+/** Change the model of an agent. One that is not running uses it from its next message on. */
 export async function setAgentModel(agentId: string, model: string): Promise<{ error?: string }> {
-  let record = registry.get(agentId);
-  if (!record) {
-    const resumed = await resumeAgentSession(agentId);
-    if (!resumed) return { error: 'Agent session not found' };
-    record = registry.get(agentId)!;
-  }
-
+  const record = registry.get(agentId);
   try {
-    if (!record.session) {
-      return { error: 'Agent is still starting; try again when it is active' };
+    if (record && !record.aborted) {
+      if (!record.session) return { error: STILL_STARTING };
+      await record.session.setModel(model);
+      await saveModel(record, model);
+      return {};
     }
-    await record.session.setModel(model);
+    if (!record && !await persistence.getSession(agentId)) return { error: SESSION_EXPIRED };
+    if (record) record.model = model;
+    await persistence.updateModel({ agentId, model });
     return {};
-  } catch (err: any) {
-    return { error: err.message || 'Failed to change model' };
+  } catch (error) {
+    return { error: errorMessage(error, 'Failed to change model') };
   }
 }
 
-/** Resume an agent session and return its conversation history. */
-export async function getAgentHistory(agentId: string): Promise<{ events: any[]; restarted?: boolean; transcript?: boolean } | { error: string }> {
-  // Resume if not already in memory
-  let record = registry.get(agentId);
-  if (!record) {
-    const persisted = (await persistence.getSession(agentId));
-    if (!persisted) return { error: 'Agent session not found in database' };
+/** Turn automatic approval on or off for a worker. Turning it on also answers what it is already waiting for. */
+export async function setAgentYolo(agentId: string, enabled: boolean): Promise<{ ok: true } | { error: string }> {
+  const record = registry.get(agentId);
+  if (!record) return { error: 'Agent not found' };
+  record.yoloMode = enabled;
+  await persistence.updateYolo(record, enabled);
+  notifier.notifyRenderer('agent:yolo-changed', { agentId, enabled });
+  if (enabled) broker.approveWaiting(agentId);
+  return { ok: true };
+}
 
-    const result = await resumeAgentSession(agentId);
-    if (!result) {
-      // Resume + restart fallback both failed.  Surface the persisted
-      // transcript so the renderer can at least show the user what was
-      // said, instead of just blanking the chat.  When the transcript
-      // exists, the renderer can keep the conversation usable; the
-      // separate `transcript: true` flag tells it the events come from
-      // host storage (not the SDK session, which is gone).
-      const transcript = (await persistence.listChatEvents(agentId));
-      if (transcript.length > 0) {
-        const events = transcript.map(toSdkEventShape);
-        console.info(`[agent-service] getAgentHistory: serving persisted transcript for ${agentId} (${events.length} events) — session unrecoverable`);
-        return { events, transcript: true };
-      }
-      const sourceLabel = persisted.source === 'cli'
-        ? 'CLI'
-        : persisted.run_location === 'cloud'
-          ? 'cloud'
-          : 'SDK';
-      const detail = persisted.run_location === 'cloud'
-        ? ' — the cloud worker may have been stopped or expired'
-        : ' — the session may have expired or been deleted';
-      return { error: `Failed to resume ${sourceLabel} session${detail}` };
-    }
-    record = registry.get(agentId);
-  }
-  if (!record) return { error: 'Agent not found after resume' };
-
-  const restarted = record.restarted === true;
-
+/** Turn the sandbox off for the rest of a worker's session, and let run what it was holding back. */
+export async function disableSandboxForSession(agentId: string): Promise<{ ok: true } | { error: string }> {
+  const record = registry.get(agentId);
+  if (!record?.sandbox || record.sandbox.state === 'off') return { ok: true };
+  if (!record.session) return { error: STILL_STARTING };
   try {
-    if (!record.session) {
-      const transcript = (await persistence.listChatEvents(agentId));
-      if (transcript.length > 0) {
-        const events = transcript.map(toSdkEventShape);
-        return { events, transcript: true, ...(restarted ? { restarted: true } : {}) };
-      }
-      return { events: [], ...(restarted ? { restarted: true } : {}) };
-    }
-    const events = await record.session.getEvents();
-    return { events: events || [], ...(restarted ? { restarted: true } : {}) };
-  } catch (err: any) {
-    console.warn('[agent-service] Failed to get history from session; falling back to persisted transcript:', err?.message ?? err);
-    // SDK getEvents failure shouldn't blank the UI — try the persisted
-    // transcript as a last resort.  Same reasoning as the resume-failure
-    // path above.
-    const transcript = (await persistence.listChatEvents(agentId));
-    if (transcript.length > 0) {
-      const events = transcript.map(toSdkEventShape);
-      return { events, transcript: true, ...(restarted ? { restarted: true } : {}) };
-    }
-    return { error: err.message || 'Failed to load conversation history' };
+    const { success } = await record.session.rpc.options.update({ permissions: { sandbox: { enabled: false } } });
+    if (!success) throw new Error('The runtime refused to turn it off.');
+  } catch (error) {
+    console.error(`[sdk-runner] Could not disable the sandbox of ${agentId}:`, error);
+    return { error: `Could not disable sandbox: ${errorMessage(error, 'unknown error')}` };
+  }
+  record.sandbox.state = 'off';
+  notifyChat(record, { type: 'sandbox.disabled' });
+  announceStatus(record);
+  broker.releaseSandboxBlocks(agentId);
+  return { ok: true };
+}
+
+// ── Session events ────────────────────────────────────────────
+
+/** The agent is at work, whoever started the turn: this chat, a terminal, GitHub or the agent itself. */
+async function markWorking(record: AgentRecord): Promise<void> {
+  if (record.aborted) return;
+  if (record.status === 'waiting-approval') {
+    record.resumeStatus = 'running';
+  } else if (record.status !== 'running') {
+    record.status = 'running';
+    await persistence.updateStatus(record);
+    announceStatus(record);
   }
 }
 
-/**
- * Convert a row from `agent_chat_events` back into an SDK-style event
- * object the renderer expects from `session.getEvents()`.  The payload
- * was serialized as JSON at capture time; we round-trip it back into
- * `event.data` so existing renderer code reads the same shape.
- */
-function toSdkEventShape(row: import('../../shared/types').AgentChatEvent): any {
-  let data: any = {};
-  try { data = JSON.parse(row.payload); } catch { /* ignore */ }
-  return {
-    type: row.type,
-    data,
-    ...(row.event_id ? { id: row.event_id } : {}),
-    timestamp: row.timestamp,
-  };
+/** Tools that name a file without changing it. */
+const READING_TOOLS = new Set(['view', 'grep', 'glob', 'rg', 'report_intent', 'ask_user']);
+
+/** Flatten a tool result, which may be plain text or carry a longer version for display. */
+function toolResultText(result: { content?: string; detailedContent?: string } | string | undefined): string {
+  return typeof result === 'string' ? result : result?.detailedContent ?? result?.content ?? '';
 }
 
-// ── Event Listener Setup ──────────────────────────────────────
+function setupAgentEventListeners(session: CopilotSession, record: AgentRecord): void {
+  const { agentId } = record;
 
-export function setupAgentEventListeners(session: CopilotSession, record: AgentRecord): void {
-  const agentId = record.agentId;
-  const chatChannel = `chat:event:${agentId}`;
-  const captured = new WeakMap<object, Promise<number | undefined>>();
-  const persistEvent = (event: any): Promise<number | undefined> => {
-    if (!event || typeof event !== 'object' || !PERSISTED_CHAT_EVENT_TYPES.has(event.type)) return Promise.resolve(undefined);
-    const existing = captured.get(event);
+  // The transcript is saved from the catch-all listener, and the chat needs the
+  // position it was saved at. Both share one write.
+  const saving = new WeakMap<object, Promise<number | undefined>>();
+  const save = (event: SessionEvent): Promise<number | undefined> => {
+    const existing = saving.get(event);
     if (existing) return existing;
-    const data = event.data ?? event;
-    const operation = persistence.appendChatEvent(record, {
-      event_id: typeof event.id === 'string' ? event.id : typeof data.id === 'string' ? data.id : null,
-      type: event.type, timestamp: event.timestamp ?? new Date().toISOString(), payload: JSON.stringify(data),
-    });
-    captured.set(event, operation);
+    const row = toTranscriptEvent(event);
+    const operation = row
+      ? persistence.appendChatEvent(record, { event_id: row.id, type: row.type, timestamp: row.timestamp, payload: row.payload })
+      : Promise.resolve(undefined);
+    saving.set(event, operation);
     return operation;
   };
 
-  observeSession(session, async (event: any) => {
+  observeSession(session, async (event: SessionEvent) => {
     if (record.aborted) return;
-    // Persist meaningful events to the chat transcript so we can replay
-    // them into a fresh session if the original session is unreachable
-    // later (e.g. cloud worker expired, SDK runtime restarted with
-    // missing local store).  Skip noisy/derivative event types — we keep
-    // only the "logical message" events that matter for reconstructing
-    // the conversation.
     try {
-      const t = event?.type;
-      if (typeof t === 'string' && PERSISTED_CHAT_EVENT_TYPES.has(t)) {
-        await persistEvent(event);
-      }
+      await save(event);
     } catch (error) {
       console.error('[chat] Durable transcript append failed:', error);
-      notifier.notifyRenderer(chatChannel, { type: 'session.error', message: 'Conversation history could not be saved. Keep this window open and retry.' });
+      notifyChat(record, { type: 'session.error', message: 'Conversation history could not be saved. Keep this window open and retry.' });
     }
 
     // Canvas instances are shared state: the agent opens and closes them while
     // the user closes windows, so both directions have to be reconciled or the
     // runtime keeps rehydrating canvases the user already dismissed.
     try {
-      if (typeof event?.type === 'string' && event.type.startsWith('session.canvas.')) {
-        handleCanvasSessionEvent(agentId, event);
-      }
+      if (event.type.startsWith('session.canvas.')) handleCanvasSessionEvent(agentId, event);
     } catch { /* canvas reconciliation is best-effort */ }
+
+    if (event.agentId) await trackSubagentEvent(record, event.agentId, event);
   });
 
-  // SDK events wrap payloads in event.data; fall back to top-level for compat
-  observeSession(session, 'assistant.message_delta', (event: any) => {
-    if (record.aborted) return;
-    const d = event.data ?? event;
-    const delta = d.deltaContent ?? d.delta ?? '';
-    notifier.notifyRenderer(chatChannel, { type: 'assistant.message_delta', delta, messageId: d.messageId, eventId: event.id });
+  /** Listen to what the agent itself does. Its sub-agents' events arrive on the same stream. */
+  const on = <T extends SessionEvent['type']>(
+    type: T, handler: (event: Extract<SessionEvent, { type: T }>) => unknown,
+  ) => observeSession(session, type, (event: Extract<SessionEvent, { type: T }>) => {
+    if (!record.aborted && !event.agentId) return handler(event);
   });
 
-  observeSession(session, 'assistant.message', async (event: any) => {
-    if (record.aborted) return;
-    const d = event.data ?? event;
-    const content = d.content || d.message || '';
+  // Turns also start without whim: from the Copilot CLI, from GitHub, or when a
+  // background sub-agent reports back. The first turn is whim's own launch.
+  on('assistant.turn_start', () => {
+    if (record.phase !== 'starting') return queueAgentTurn(record, () => markWorking(record));
+  });
+
+  on('user.message', async event => {
+    const { content, messageId, attachments } = event.data;
+    if (isHiddenMessage(event.data)) return;
+    notifyChat(record, {
+      type: 'user.message',
+      content,
+      attachments: attachments?.flatMap(attachment => attachment.type === 'file' || attachment.type === 'directory'
+        ? [{ type: 'file' as const, name: attachment.displayName, path: attachment.path }] : []),
+      messageId,
+      eventId: event.id,
+      sequence: await save(event),
+    });
+  });
+
+  on('assistant.message_delta', event => {
+    notifyChat(record, {
+      type: 'assistant.message_delta', delta: event.data.deltaContent, messageId: event.data.messageId, eventId: event.id,
+    });
+  });
+
+  on('assistant.message', async event => {
+    const { content, messageId } = event.data;
+    if (content) record.lastMessage = content;
     record.summary = truncate(content || 'Agent responded', 100);
-    (await persistence.persistSummary(record));
-    notifier.notifyRenderer('agent:status-changed', {
-      agentId, status: record.status, summary: record.summary,
-    });
-    const sequence = await persistEvent(event);
-    notifier.notifyRenderer(chatChannel, { type: 'assistant.message', content, messageId: d.messageId, eventId: event.id, sequence });
+    await persistence.updateStatus(record);
+    announceStatus(record);
+    notifyChat(record, { type: 'assistant.message', content, messageId, eventId: event.id, sequence: await save(event) });
   });
 
-  observeSession(session, 'assistant.reasoning_delta', (event: any) => {
-    if (record.aborted) return;
-    const d = event.data ?? event;
-    notifier.notifyRenderer(chatChannel, {
-      type: 'assistant.reasoning_delta',
-      eventId: event.id,
-      reasoningId: d.reasoningId ?? '',
-      delta: d.deltaContent ?? d.delta ?? '',
-    });
+  on('assistant.reasoning_delta', event => {
+    const { reasoningId, deltaContent } = event.data;
+    notifyChat(record, { type: 'assistant.reasoning_delta', reasoningId, delta: deltaContent, eventId: event.id });
   });
 
-  observeSession(session, 'assistant.reasoning', async (event: any) => {
-    if (record.aborted) return;
-    const d = event.data ?? event;
-    notifier.notifyRenderer(chatChannel, {
-      type: 'assistant.reasoning',
-      eventId: event.id,
-      sequence: await persistEvent(event),
-      reasoningId: d.reasoningId ?? '',
-      content: d.content ?? '',
+  on('assistant.reasoning', async event => {
+    const { reasoningId, content } = event.data;
+    notifyChat(record, { type: 'assistant.reasoning', reasoningId, content, eventId: event.id, sequence: await save(event) });
+  });
+
+  on('tool.execution_start', async event => {
+    const { toolCallId, toolName, arguments: args } = event.data;
+    const canvas = record.canvasSnapshot;
+    if (canvas && !READING_TOOLS.has(toolName) && JSON.stringify(args ?? '').includes(path.basename(canvas.path))) canvas.touched = true;
+    record.summary = `Using ${toolName}...`;
+    announceStatus(record);
+    notifyChat(record, {
+      type: 'tool.start', toolCallId, toolName, args: (args ?? {}) as Record<string, unknown>,
+      eventId: event.id, sequence: await save(event),
     });
   });
 
-  observeSession(session, 'tool.execution_start', async (event: any) => {
-    if (record.aborted) return;
-    const d = event.data ?? event;
-    record.summary = `Using ${d.toolName || 'tool'}...`;
-    notifier.notifyRenderer('agent:status-changed', {
-      agentId, status: record.status, summary: record.summary,
-    });
-    notifier.notifyRenderer(chatChannel, {
-      type: 'tool.start',
-      eventId: event.id,
-      sequence: await persistEvent(event),
-      toolCallId: d.toolCallId ?? '',
-      toolName: d.toolName ?? '',
-      args: d.arguments ?? d.toolArgs ?? {},
+  on('tool.execution_progress', event => {
+    notifyChat(record, { type: 'tool.progress', toolCallId: event.data.toolCallId, message: event.data.progressMessage });
+  });
+
+  on('tool.execution_complete', async event => {
+    const { toolCallId, success, error, result } = event.data;
+    notifyChat(record, {
+      type: 'tool.complete', toolCallId, result: toolResultText(result), success: success !== false,
+      ...(error?.message ? { error: error.message } : {}),
+      eventId: event.id, sequence: await save(event),
     });
   });
 
-  observeSession(session, 'tool.execution_progress', (event: any) => {
-    if (record.aborted) return;
-    const d = event.data ?? event;
-    notifier.notifyRenderer(chatChannel, {
-      type: 'tool.progress',
-      toolCallId: d.toolCallId ?? '',
-      message: d.progressMessage ?? '',
-    });
+  on('session.model_change', event => saveModel(record, event.data.newModel));
+
+  on('session.idle', () => finishTurn(record));
+
+  on('session.error', event => queueTurnCleanup(record, [() => failTurn(record, event.data.message || 'Unknown error')]));
+
+  on('session.remote_steerable_changed', event => {
+    const { remoteSteerable } = event.data;
+    setRemote(record, { enabled: false, ...record.remote, remoteSteerable });
   });
 
-  observeSession(session, 'tool.execution_complete', async (event: any) => {
-    if (record.aborted) return;
-    const d = event.data ?? event;
-    // SDK result is { content, detailedContent? } — flatten to string
-    const rawResult = d.result;
-    const result = typeof rawResult === 'string'
-      ? rawResult
-      : rawResult?.detailedContent ?? rawResult?.content ?? '';
-    const success = d.success !== false;
-    const errorMessage = d.error?.message ?? undefined;
-    if (!success) {
-      console.warn(`[agent-service] Tool ${d.toolCallId} completed with success=false (raw: ${d.success})${errorMessage ? `: ${errorMessage}` : ''}`);
-    }
-    notifier.notifyRenderer(chatChannel, {
-      type: 'tool.complete',
-      eventId: event.id,
-      sequence: await persistEvent(event),
-      toolCallId: d.toolCallId ?? '',
-      result,
-      success,
-      ...(errorMessage ? { error: errorMessage } : {}),
-    });
+  // The runtime announces the page of a shared session on GitHub. A cloud
+  // session has one from the start; a local one gets it with remote control.
+  on('session.info', event => {
+    const { infoType, url } = event.data;
+    if (infoType !== 'remote' || !url || (record.remote?.enabled && record.remote.url === url)) return;
+    setRemote(record, { enabled: true, remoteSteerable: record.remote?.remoteSteerable ?? true, url });
   });
+}
 
-  let pendingIdle: Promise<void> | undefined;
-  const onIdle = () => {
-    if (record.aborted) return record.turnCompletion;
-    // A newly-created session can emit an idle event before its initial prompt
-    // has been submitted. Comment launches keep phase='starting' until send()
-    // is accepted so that startup idle cannot falsely complete the worker.
-    if (record.phase === 'starting' || record.status !== 'running') return record.turnCompletion;
-    if (pendingIdle) return pendingIdle;
-    let canvasOutcome: Awaited<ReturnType<typeof reportFinishedCanvasRun>>;
-    const completion = queueTurnCleanup(record, [async () => {
-      if (record.aborted) return;
-      record.status = 'completed';
-      record.summary = 'Completed';
-      canvasOutcome = (await reportFinishedCanvasRun(agentId, record.spaceId));
-    }, async () => {
-      if (record.aborted) return;
-      record.status = (await finishScheduledAgent(record, undefined, canvasOutcome === null ? undefined : canvasOutcome === 'published'));
-    }, async () => {
-      if (record.aborted) return;
-      (await persistence.updateStatus(record));
-    }, async () => {
-      if (record.aborted) return;
-      if (record.status === 'failed') {
-        notifier.notifyRenderer('agent:status-changed', {
-          agentId, status: record.status, summary: record.summary, spaceId: record.spaceId,
-        });
-      } else {
-        notifier.notifyRenderer('agent:completed', { agentId, summary: record.summary });
-      }
-      notifier.notifyRenderer(chatChannel, { type: 'session.idle' });
+/** Complete a turn: report it, save the outcome, and bring the canvas up to date. */
+function finishTurn(record: AgentRecord): Promise<void> | undefined {
+  const { agentId } = record;
+  // A new session can go idle before its first message was accepted. That does
+  // not complete the launch.
+  if (record.phase === 'starting') return undefined;
 
-      // Clean up sub-agent state
-      subagentTracker.clearParent(agentId);
-
-      // Clean up per-agent sandbox config dirs (if any)
-      if (record.sandbox) {
-        const { cleanupSandboxConfigs } = require('../ai');
-        cleanupSandboxConfigs(agentId);
-      }
-    }, async () => {
-      if (record.aborted) return;
-      // Handle comment agent auto-reply + presence cleanup
-      if (record.commentContext) {
-        // Dynamically import to avoid circular dependency
-        const { handleCommentAgentCompletion } = await import('./comment-workflow');
-        await handleCommentAgentCompletion(record);
-      }
-    }, async () => {
-      if (record.aborted) return;
-      // Fallback canvas change detection for ALL agent types.
-      // The file watcher handles real-time detection while the canvas is open,
-      // but this catches changes when the canvas was closed or the watcher missed something.
-      if (record.canvasSnapshot && !record.commentContext) {
-        try {
-          const newContent = fs.readFileSync(record.canvasSnapshot.path, 'utf-8');
-          const currentHash = crypto.createHash('md5').update(newContent).digest('hex');
-          if (record.canvasSnapshot.hashBefore && currentHash !== record.canvasSnapshot.hashBefore) {
-            (await updateCanvasContent(record.spaceId, newContent));
-            notifier.notifyRenderer('canvas:content-updated', {
-              spaceId: record.spaceId,
-              content: newContent,
-            });
-          }
-        } catch { /* non-fatal: file may not exist */ }
-      }
-
-      // The unattended run is over. Anything that happens next is somebody
-      // typing, so the scheduled carve-out should no longer apply.
-      record.autoApproveCanvasTools = false;
-      // A run that owed a report and filed none looks identical to a successful
-      // one on the Workers tab — no report, no notification, and a card that
-      // says "Completed". Say what actually happened instead.
-      if (canvasOutcome === 'no-output') {
-        record.summary = NO_REPORT_SUMMARY;
-        (await persistence.updateStatus(record));
-        notifier.notifyRenderer('agent:completed', { agentId, summary: record.summary });
-      }
-
-      // Ephemeral agents: remove from registry after a short delay so the
-      // renderer has time to process final events, then they vanish from history.
-      if (record.ephemeral) {
-        setTimeout(() => { releaseCanvasInstances(agentId); endCanvasRun(agentId); registry.delete(agentId); }, 30_000);
-      }
-    }]);
-    pendingIdle = completion;
-    void completion.then(
-      () => { if (pendingIdle === completion) pendingIdle = undefined; },
-      () => { if (pendingIdle === completion) pendingIdle = undefined; },
-    );
-    return completion;
+  let alreadyEnded = false;
+  let canvasOutcome: Awaited<ReturnType<typeof reportFinishedCanvasRun>>;
+  const step = (run: () => Promise<void> | void) => async () => {
+    if (!alreadyEnded && !record.aborted) await run();
   };
-  observeSession(session, 'session.idle', onIdle);
-
-  const onError = async (event: any) => {
+  return queueTurnCleanup(record, [async () => {
+    // Whatever was still being asked has nobody waiting for the answer now.
+    broker.expirePendingInteractions(record);
     if (record.aborted) return;
-    const d = event.data ?? event;
-    record.status = 'failed';
-    record.summary = `Error: ${d.message || 'Unknown error'}`;
-    (await finishScheduledAgent(record, d.message || 'Unknown error'));
-    (await persistence.updateStatus(record));
-    notifier.notifyRenderer('agent:status-changed', {
-      agentId, status: 'failed', summary: record.summary,
-    });
-    notifier.notifyRenderer(chatChannel, {
-      type: 'session.error',
-      message: d.message || 'Unknown error',
-    });
-
-    // Clean up presence on failure too
-    if (record.commentContext) {
-      notifier.notifyRenderer('agent:presence-ended', { agentId, spaceId: record.spaceId });
+    // An error may have ended the turn before this.
+    if (record.status === 'completed' || record.status === 'failed') {
+      alreadyEnded = true;
+      notifyChat(record, { type: 'session.idle' });
+      return;
     }
-
-    // Clean up per-agent sandbox config dirs on failure
-    if (record.sandbox) {
-      const { cleanupSandboxConfigs } = require('../ai');
-      cleanupSandboxConfigs(agentId);
-    }
-
-    // A failed run may still have published before it broke; the user should
-    // hear about work that survived rather than lose it to the failure.
-    (await reportFinishedCanvasRun(agentId, record.spaceId));
-
-    if (record.ephemeral) {
-      setTimeout(() => { releaseCanvasInstances(agentId); endCanvasRun(agentId); registry.delete(agentId); }, 30_000);
-    }
-  };
-  observeSession(session, 'session.error', (event: any) => {
-    return queueTurnCleanup(record, [() => onError(event)]);
-  });
-
-  // Sub-agent tracking via catch-all listener
-  installSubagentSubscription(session, record);
-
-  // Remote steering state changes
-  observeSession(session, 'session.remote_steerable_changed', (event: any) => {
-    if (record.aborted) return;
-    const d = event.data ?? event;
-    const remoteSteerable = !!d.remoteSteerable;
-    if (record.remote) {
-      record.remote.remoteSteerable = remoteSteerable;
-    }
-    notifier.notifyRenderer('agent:remote-changed', {
-      agentId,
-      enabled: record.remote?.enabled ?? false,
-      remoteSteerable,
-      url: record.remote?.url,
-    });
-  });
-
-  // Capture remote URL emitted by the runtime as session.info{infoType:"remote"}.
-  // Cloud sessions emit this automatically once the remote worker connects
-  // (URL like https://github.com/copilot/tasks/{id}). Local sessions only emit
-  // it when the user enables remote control explicitly. Either way, record
-  // the URL so the renderer can surface a shareable link without the user
-  // having to call enableRemoteControl first.
-  observeSession(session, 'session.info', (event: any) => {
-    if (record.aborted) return;
-    const d = event.data ?? event;
-    if (d?.infoType !== 'remote' || !d?.url) return;
-    const url: string = d.url;
-    const prev = record.remote;
-    record.remote = {
-      enabled: true,
-      remoteSteerable: prev?.remoteSteerable ?? true,
-      url,
-    };
-    if (prev?.url === url && prev?.enabled === true) return;
-    notifier.notifyRenderer('agent:remote-changed', {
-      agentId,
-      enabled: true,
-      remoteSteerable: record.remote.remoteSteerable,
-      url,
-    });
-  });
+    record.status = 'completed';
+    record.summary = record.refused ? REFUSED_SUMMARY : 'Completed';
+    canvasOutcome = await reportFinishedCanvasRun(agentId, record.spaceId);
+    // A run that owed a report and filed none looks identical to a successful
+    // one on the Workers tab. Say what actually happened instead.
+    if (canvasOutcome === 'no-output') record.summary = NO_REPORT_SUMMARY;
+  }, step(async () => {
+    record.status = await finishScheduledAgent(record, undefined, canvasOutcome === null ? undefined : canvasOutcome === 'published');
+    // The unattended run is over. Anything that happens next is somebody
+    // typing, so the scheduled carve-out should no longer apply.
+    record.autoApproveCanvasTools = false;
+  }), step(() => persistence.updateStatus(record)), step(() => {
+    if (record.status === 'failed') announceStatus(record);
+    else notifier.notifyRenderer('agent:completed', { agentId, summary: record.summary });
+    notifyChat(record, { type: 'session.idle' });
+  }), step(async () => {
+    const changedCanvas = await publishCanvasChange(record);
+    if (!record.commentContext) return;
+    // Dynamically import to avoid circular dependency
+    const { handleCommentAgentCompletion } = await import('./comment-workflow');
+    await handleCommentAgentCompletion(record, changedCanvas);
+  })]);
 }
 
 /**
- * Subscribe to all SDK events and route sub-agent events to the SubagentTracker.
- * The SDK supports session.on(callback) as a catch-all — it receives every event
- * including ones tagged with event.agentId for sub-agents.
+ * Index a canvas that changed during a turn, show it wherever it is open, and
+ * keep it as a version. Nothing else does while no window has it open.
+ * Resolves true when the agent changed it.
  */
-function installSubagentSubscription(session: CopilotSession, record: AgentRecord): void {
-  const parentAgentId = record.agentId;
-  const chatChannel = `chat:event:${parentAgentId}`;
-
-  observeSession(session, async (event: any) => {
-    if (record.aborted) return;
-    const d = event.data ?? event;
-    const type = event.type ?? d.type;
-
-    // --- Sub-agent lifecycle events ---
-    if (type === 'subagent.started') {
-      (await subagentTracker.trackStarted(parentAgentId, {
-        agentId: d.agentId,
-        toolCallId: d.toolCallId ?? '',
-        agentName: d.name ?? d.agentName ?? '',
-        agentDisplayName: d.displayName ?? d.agentDisplayName ?? d.name ?? '',
-        agentDescription: d.description ?? d.agentDescription ?? '',
-      }));
-      notifier.notifyRenderer(chatChannel, {
-        type: 'subagent.started',
-        toolCallId: d.toolCallId ?? '',
-        name: d.name ?? d.agentName ?? '',
-        displayName: d.displayName ?? d.agentDisplayName ?? d.name ?? '',
-        description: d.description ?? d.agentDescription ?? '',
-        agentId: d.agentId,
-      });
-      return;
+async function publishCanvasChange({ spaceId, workingDir, canvasSnapshot: snapshot }: AgentRecord): Promise<boolean> {
+  const workspace = getConfigValue('workspace');
+  if (!snapshot || !workspace) return false;
+  const { path: filePath, hashBefore, touched = false } = snapshot;
+  snapshot.touched = false;
+  return withDocumentFile(filePath, async () => {
+    const { content, hash } = readCanvasFile(filePath);
+    if (!hash || hash === hashBefore) return false;
+    snapshot.hashBefore = hash;
+    const isPage = spaceId.startsWith('__page__');
+    announceDocument({ documentId: spaceId, workspace, filePath, folder: workingDir ?? null, ...(isPage ? {} : { spaceId }) }, content);
+    scheduleAutoCommit(workspace);
+    if (isPage) return touched;
+    try {
+      const { titleChanged, title } = await updateCanvasContent(spaceId, content);
+      if (titleChanged) notifier.notifyRenderer('space:title-updated', { spaceId, title });
+    } catch (error) {
+      console.warn(`[sdk-runner] Could not index what changed in the canvas of ${spaceId}:`, error);
     }
-
-    if (type === 'subagent.completed') {
-      (await subagentTracker.trackCompleted(parentAgentId, {
-        agentId: d.agentId,
-        toolCallId: d.toolCallId ?? '',
-        agentName: d.name ?? d.agentName,
-        agentDisplayName: d.displayName ?? d.agentDisplayName,
-        durationMs: d.durationMs,
-        model: d.model,
-        totalTokens: d.totalTokens,
-        totalToolCalls: d.totalToolCalls,
-      }));
-      notifier.notifyRenderer(chatChannel, {
-        type: 'subagent.completed',
-        toolCallId: d.toolCallId ?? '',
-        name: d.name ?? d.agentName ?? '',
-        agentId: d.agentId,
-        durationMs: d.durationMs,
-        model: d.model,
-        totalTokens: d.totalTokens,
-        totalToolCalls: d.totalToolCalls,
-      });
-      return;
-    }
-
-    if (type === 'subagent.failed') {
-      (await subagentTracker.trackFailed(parentAgentId, {
-        agentId: d.agentId,
-        toolCallId: d.toolCallId ?? '',
-        agentName: d.name ?? d.agentName,
-        error: d.error ?? 'Unknown error',
-        durationMs: d.durationMs,
-        model: d.model,
-        totalTokens: d.totalTokens,
-        totalToolCalls: d.totalToolCalls,
-      }));
-      notifier.notifyRenderer(chatChannel, {
-        type: 'subagent.failed',
-        toolCallId: d.toolCallId ?? '',
-        name: d.name ?? d.agentName ?? '',
-        error: d.error ?? 'Unknown error',
-        agentId: d.agentId,
-      });
-      return;
-    }
-
-    // --- agentId-tagged events route to the tracker ---
-    const subAgentId = d.agentId || event.agentId;
-    if (!subAgentId) return; // parent-level events already handled above
-
-    if (type === 'assistant.message_delta') {
-      const delta = d.deltaContent ?? d.delta ?? '';
-      subagentTracker.trackStreamingDelta(parentAgentId, subAgentId, delta);
-    } else if (type === 'assistant.message') {
-      subagentTracker.trackTurnStart(parentAgentId, subAgentId);
-    } else if (type === 'assistant.intent') {
-      const intent = d.intent ?? d.content ?? '';
-      subagentTracker.trackIntent(parentAgentId, subAgentId, intent);
-    } else if (type === 'tool.execution_start') {
-      (await subagentTracker.trackToolStart(parentAgentId, subAgentId, {
-        toolCallId: d.toolCallId ?? '',
-        toolName: d.toolName ?? '',
-        args: d.arguments ?? d.toolArgs ?? {},
-      }));
-    } else if (type === 'tool.execution_complete') {
-      const rawResult = d.result;
-      const result = typeof rawResult === 'string'
-        ? rawResult
-        : rawResult?.detailedContent ?? rawResult?.content ?? '';
-      (await subagentTracker.trackToolComplete(parentAgentId, subAgentId, {
-        toolCallId: d.toolCallId ?? '',
-        success: d.success !== false,
-        result,
-        error: d.error,
-      }));
-    } else if (type === 'assistant.usage') {
-      subagentTracker.trackUsage(
-        parentAgentId,
-        subAgentId,
-        d.inputTokens ?? d.input_tokens ?? 0,
-        d.outputTokens ?? d.output_tokens ?? 0,
-      );
-      if (d.model) {
-        subagentTracker.trackModel(parentAgentId, subAgentId, d.model);
-      }
-    } else if (type === 'session.idle') {
-      subagentTracker.trackIdle(parentAgentId, subAgentId);
-    }
+    return touched;
   });
 }
 
-// ── Remote control ─────────────────────────────────────
+async function failTurn(record: AgentRecord, message: string): Promise<void> {
+  broker.expirePendingInteractions(record);
+  if (record.aborted) return;
+  record.status = 'failed';
+  record.summary = `Error: ${message}`;
+  await finishScheduledAgent(record, message);
+  await persistence.updateStatus(record);
+  announceStatus(record);
+  notifyChat(record, { type: 'session.error', message });
+  if (record.commentContext) {
+    notifier.notifyRenderer('agent:presence-ended', { agentId: record.agentId, spaceId: record.spaceId });
+  }
+  // A failed run may still have published before it broke; the user should
+  // hear about work that survived rather than lose it to the failure.
+  await reportFinishedCanvasRun(record.agentId, record.spaceId);
+}
 
-export async function enableRemoteControl(agentId: string): Promise<{ enabled: boolean; remoteSteerable: boolean; url?: string } | { error: string }> {
+// ── Sub-agents ────────────────────────────────────────────────
+
+/** Everything a sub-agent does arrives on its parent's stream, marked with its own id. */
+async function trackSubagentEvent(record: AgentRecord, id: string, event: SessionEvent): Promise<void> {
+  const parent = record.agentId;
+  switch (event.type) {
+    case 'subagent.started': {
+      const { toolCallId, agentName, agentDisplayName, agentDescription, model } = event.data;
+      await subagentTracker.trackStarted(parent, {
+        agentId: id, toolCallId, agentName, agentDisplayName, agentDescription, model, ephemeral: record.ephemeral,
+      });
+      notifyChat(record, {
+        type: 'subagent.started', toolCallId, agentId: id,
+        name: agentName, displayName: agentDisplayName, description: agentDescription,
+      });
+      break;
+    }
+    case 'subagent.completed': {
+      const { toolCallId, agentName, cancelled, durationMs, model, totalTokens, totalToolCalls } = event.data;
+      await subagentTracker.trackFinished(parent, {
+        agentId: id, status: cancelled ? 'cancelled' : 'completed', durationMs, model, totalTokens, totalToolCalls,
+      });
+      notifyChat(record, {
+        type: 'subagent.completed', toolCallId, name: agentName, agentId: id, cancelled,
+        durationMs, model, totalTokens, totalToolCalls,
+      });
+      break;
+    }
+    case 'subagent.failed': {
+      const { toolCallId, agentName, error, durationMs, model, totalTokens, totalToolCalls } = event.data;
+      await subagentTracker.trackFinished(parent, {
+        agentId: id, status: 'failed', error, durationMs, model, totalTokens, totalToolCalls,
+      });
+      notifyChat(record, { type: 'subagent.failed', toolCallId, name: agentName, agentId: id, error });
+      break;
+    }
+    case 'user.message':
+      subagentTracker.trackInbound(parent, id, event.data.content);
+      break;
+    case 'assistant.message_delta':
+      subagentTracker.trackStreamingDelta(parent, id, event.data.deltaContent);
+      break;
+    case 'assistant.message':
+      await subagentTracker.trackMessage(parent, id, event.data.content, !event.data.toolRequests?.length);
+      break;
+    case 'assistant.intent':
+      subagentTracker.trackIntent(parent, id, event.data.intent);
+      break;
+    case 'assistant.usage':
+      subagentTracker.trackUsage(parent, id, event.data.inputTokens ?? 0, event.data.outputTokens ?? 0, event.data.model);
+      break;
+    case 'tool.execution_start':
+      await subagentTracker.trackToolStart(parent, id, {
+        toolCallId: event.data.toolCallId, toolName: event.data.toolName,
+        args: (event.data.arguments ?? {}) as Record<string, unknown>,
+      });
+      break;
+    case 'tool.execution_complete':
+      await subagentTracker.trackToolComplete(parent, id, {
+        toolCallId: event.data.toolCallId, success: event.data.success !== false,
+        result: toolResultText(event.data.result), error: event.data.error?.message,
+      });
+      break;
+  }
+}
+
+const SUBAGENT_ENDED = 'This sub-agent has ended, so it can no longer be reached.';
+
+/** Send a message to a sub-agent that is at work, or that finished while its session is still loaded. */
+export async function messageSubagent(parentAgentId: string, id: string, message: string): Promise<{ success: boolean; error?: string }> {
+  const session = registry.get(parentAgentId)?.session;
+  if (!session) return { success: false, error: SUBAGENT_ENDED };
+  try {
+    const { sent, error } = await session.rpc.tasks.sendMessage({ id, message });
+    if (error) console.warn(`[subagent] ${id} did not take a message:`, error);
+    return sent ? { success: true } : { success: false, error: SUBAGENT_ENDED };
+  } catch (error) {
+    return { success: false, error: errorMessage(error, 'The message could not be sent.') };
+  }
+}
+
+export async function cancelSubagent(parentAgentId: string, id: string): Promise<{ success: boolean; error?: string }> {
+  const session = registry.get(parentAgentId)?.session;
+  if (!session) return { success: false, error: SUBAGENT_ENDED };
+  try {
+    const { cancelled } = await session.rpc.tasks.cancel({ id });
+    return cancelled ? { success: true } : { success: false, error: SUBAGENT_ENDED };
+  } catch (error) {
+    return { success: false, error: errorMessage(error, 'The sub-agent could not be stopped.') };
+  }
+}
+
+// ── Remote control ────────────────────────────────────────────
+
+type RemoteState = { enabled: boolean; remoteSteerable: boolean; url?: string };
+
+function setRemote(record: AgentRecord, state: RemoteState): RemoteState {
+  record.remote = state;
+  notifier.notifyRenderer('agent:remote-changed', { agentId: record.agentId, ...state });
+  return state;
+}
+
+/** Share a worker's session on GitHub, where the user can follow and steer it. */
+export async function enableRemoteControl(agentId: string): Promise<RemoteState | { error: string }> {
   const record = registry.get(agentId);
   if (!record) return { error: 'Agent not found' };
-  if (!record.session) return { error: 'Agent is still starting; try again when it is active' };
-
+  if (record.ephemeral) return { error: 'This worker keeps no history, so it can\'t be shared on GitHub.' };
+  if (!record.session) return { error: STILL_STARTING };
   try {
-    const result = await record.session.rpc.remote.enable({ mode: 'on' });
-    if (!result.url) {
-      console.warn(`[sdk-runner] remote.enable returned no URL for agent=${agentId}. Result:`, JSON.stringify(result));
-    }
-    record.remote = {
-      enabled: true,
-      remoteSteerable: result.remoteSteerable,
-      url: result.url,
-    };
-    notifier.notifyRenderer('agent:remote-changed', {
-      agentId,
-      enabled: true,
-      remoteSteerable: result.remoteSteerable,
-      url: result.url,
-    });
-    return { enabled: true, remoteSteerable: result.remoteSteerable, url: result.url };
-  } catch (err: any) {
-    return { error: err.message || 'Failed to enable remote control' };
+    const { url, remoteSteerable, started, warning } = await record.session.rpc.remote.enable({ mode: 'on' });
+    if (started === false) return { error: warning || 'GitHub did not accept this worker. Check that remote control is allowed for your account.' };
+    if (warning) console.warn(`[sdk-runner] Remote control of ${agentId}: ${warning}`);
+    // The page can also be announced a moment later, see `session.info`.
+    return setRemote(record, { enabled: true, remoteSteerable, url: url ?? record.remote?.url });
+  } catch (error) {
+    return { error: errorMessage(error, 'Failed to enable remote control') };
   }
 }
 
 export async function disableRemoteControl(agentId: string): Promise<{ ok: true } | { error: string }> {
   const record = registry.get(agentId);
   if (!record) return { error: 'Agent not found' };
-  if (!record.session) return { error: 'Agent is still starting; try again when it is active' };
-
   try {
-    await record.session.rpc.remote.disable();
-    record.remote = { enabled: false, remoteSteerable: false };
-    notifier.notifyRenderer('agent:remote-changed', {
-      agentId,
-      enabled: false,
-      remoteSteerable: false,
-    });
+    // A worker that was stopped has no session left to steer.
+    await record.session?.rpc.remote.disable();
+    setRemote(record, { enabled: false, remoteSteerable: false });
     return { ok: true };
-  } catch (err: any) {
-    return { error: err.message || 'Failed to disable remote control' };
+  } catch (error) {
+    return { error: errorMessage(error, 'Failed to disable remote control') };
   }
 }
 
-/**
- * Return the current remote control state for an agent.  Used by the renderer
- * to restore overlay state on mount so the link sticks for the life of the
- * session even if the chat view remounts.
- */
-export function getRemoteState(
-  agentId: string,
-): { enabled: boolean; remoteSteerable: boolean; url?: string } | { error: string } {
+/** Whether a worker is shared right now, for a chat that opens after that changed. */
+export function getRemoteState(agentId: string): RemoteState | { error: string } {
   const record = registry.get(agentId);
   if (!record) return { error: 'Agent not found' };
-  return record.remote
-    ? { enabled: record.remote.enabled, remoteSteerable: record.remote.remoteSteerable, url: record.remote.url }
-    : { enabled: false, remoteSteerable: false };
+  return record.remote ?? { enabled: false, remoteSteerable: false };
 }
 
-/**
- * Force-reset remote control on an agent by disabling then re-enabling it.
- * Performs the disable/enable atomically with respect to renderer events:
- * emits exactly ONE final `agent:remote-changed` so the renderer never sees
- * the intermediate "disabled" state and overlays don't flicker.
- *
- * Returns `changed: true` if the URL rotated, `changed: false` if the SDK
- * returned the same URL (so callers can show a meaningful hint to the user).
- */
-export async function resetRemoteControl(
-  agentId: string,
-): Promise<{ enabled: boolean; remoteSteerable: boolean; url?: string; changed: boolean } | { error: string }> {
+/** Share a worker anew, for a link that stopped working. `changed` tells whether it got another link. */
+export async function resetRemoteControl(agentId: string): Promise<RemoteState & { changed: boolean } | { error: string }> {
   const record = registry.get(agentId);
   if (!record) return { error: 'Agent not found' };
-  if (!record.session) return { error: 'Agent is still starting; try again when it is active' };
-
-  const oldUrl = record.remote?.url;
-
+  if (!record.session) return { error: STILL_STARTING };
+  const before = record.remote?.url;
   try {
     await record.session.rpc.remote.disable();
-  } catch (err: any) {
-    console.error(`[sdk-runner] reset: disable failed for agent=${agentId}:`, err);
-    return { error: err.message || 'Failed to disable remote control during reset' };
+  } catch (error) {
+    return { error: errorMessage(error, 'Failed to disable remote control') };
   }
-
-  try {
-    const result = await record.session.rpc.remote.enable({ mode: 'on' });
-    record.remote = {
-      enabled: true,
-      remoteSteerable: result.remoteSteerable,
-      url: result.url,
-    };
-    notifier.notifyRenderer('agent:remote-changed', {
-      agentId,
-      enabled: true,
-      remoteSteerable: result.remoteSteerable,
-      url: result.url,
-    });
-    return {
-      enabled: true,
-      remoteSteerable: result.remoteSteerable,
-      url: result.url,
-      changed: oldUrl !== result.url,
-    };
-  } catch (err: any) {
-    console.error(`[sdk-runner] reset: enable failed for agent=${agentId}:`, err);
-    record.remote = { enabled: false, remoteSteerable: false };
-    notifier.notifyRenderer('agent:remote-changed', {
-      agentId,
-      enabled: false,
-      remoteSteerable: false,
-    });
-    return { error: err.message || 'Failed to re-enable remote control during reset' };
+  // Announced once, at the end, so that the link doesn't disappear in between.
+  record.remote = undefined;
+  const state = await enableRemoteControl(agentId);
+  if ('error' in state) {
+    setRemote(record, { enabled: false, remoteSteerable: false });
+    return state;
   }
+  return { ...state, changed: state.url !== before };
 }

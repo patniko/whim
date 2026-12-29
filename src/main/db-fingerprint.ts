@@ -27,7 +27,7 @@ import { listLogFiles } from './log-store';
 import { hashFile, snapshotChunkFiles } from './persistence-snapshot';
 
 /** Bump this when the DB schema or the way events are applied changes. Mismatches force a rebuild. */
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 /** Sibling filename next to spaces.db. */
 export const FINGERPRINT_FILENAME = 'db.fingerprint.json';

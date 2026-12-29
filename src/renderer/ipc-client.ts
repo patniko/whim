@@ -69,7 +69,6 @@ export type {
 
 // ── Sub-agent types ─────────────────────────────────────────────────────────
 export type {
-  SubagentSummary,
   SubagentInfo,
   SubagentStatus,
   SubagentType,

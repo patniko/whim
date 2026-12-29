@@ -1,21 +1,15 @@
+import * as path from 'path';
+import type { IpcCommands } from '../../shared/ipc-contract';
 import { registerIpcHandler } from './registry';
 import { isInitialized, getSpace } from '../storage';
 import { getConfigValue } from '../config';
-import * as path from 'path';
+import { findPersona } from '../agents/session-config';
 import { resolveCommentLaunchTarget } from '../services/comment-launch-target';
+import { resolveSpaceFolder } from '../workspace';
+
+type QuickLaunchOptions = NonNullable<IpcCommands['agent:quick-launch']['args'][2]>;
 
 export function registerAgentHandlers(): void {
-  registerIpcHandler('agent:launch', async (_event, spaceId: string, selectedText: string, anchor: any, options?: { repo?: string; model?: string }) => {
-    const workspace = getConfigValue('workspace');
-    if (!workspace || !isInitialized()) return { error: 'no_workspace' };
-
-    const space = (await getSpace(spaceId));
-    if (!space || !space.folder) return { error: 'space_not_found' };
-
-    const { launchAgent } = await import('../agent-service');
-    return (await launchAgent(spaceId, selectedText, anchor, workspace, space.folder, options));
-  });
-
   registerIpcHandler('agent:launch-from-comment', async (_event, spaceId: string, commentBody: string, quotedText: string, anchor: any, personaHandle: string, threadId: string | null) => {
     const workspace = getConfigValue('workspace');
     if (!workspace || !isInitialized()) return { error: 'no_workspace' };
@@ -23,18 +17,15 @@ export function registerAgentHandlers(): void {
     const target = (await resolveCommentLaunchTarget(spaceId, workspace));
     if ('error' in target) return { error: target.error };
 
-    const allPersonas = getConfigValue('personas') || [];
-    const persona = allPersonas.find(p => p.handle === personaHandle);
-    if (!persona) return { error: 'persona_not_found' };
+    const persona = findPersona(personaHandle);
+    if (!persona) return { error: `There is no agent @${personaHandle}.` };
 
-    // Route to CCA (Copilot Coding Agent) if persona is configured for PR-based cloud execution
     if (persona.runLocation === 'cca') {
-      const documentPath = target.documentPath ? path.relative(workspace, target.documentPath) : path.join(target.folder, 'canvas.md');
-      const prompt = `${persona.instructions}\n\nDocument: ${documentPath}\nComment: "${commentBody}"\nOn text: "${quotedText}"`;
-      const { launchTrackedCloudAgent } = await import('../cloud-agent-poller');
+      const documentPath = target.documentPath ?? path.join(resolveSpaceFolder(workspace, target.folder), 'canvas.md');
+      const { launchTrackedCloudAgent, quoteDocument } = await import('../cloud-agent-poller');
       return (await launchTrackedCloudAgent({
         spaceId: target.launchSpaceId,
-        prompt,
+        prompt: `${persona.instructions}\n\nComment: "${commentBody}"\nOn text: "${quotedText}"\n\n${quoteDocument(workspace, documentPath)}`,
         displayPrompt: commentBody,
         workspace,
         personaHandle: persona.handle,
@@ -72,22 +63,16 @@ export function registerAgentHandlers(): void {
   });
 
   registerIpcHandler('agent:resolve-sandbox', async (_event, agentId: string, requestId: string, decision: string) => {
-    if (decision !== 'allow-once' && decision !== 'allow-for-session' && decision !== 'disable') {
+    if (decision !== 'allow-once' && decision !== 'allow-for-session' && decision !== 'disable' && decision !== 'deny') {
       return { error: 'invalid decision' };
     }
     const { resolveSandboxBlock } = await import('../agent-service');
-    await resolveSandboxBlock(agentId, requestId, decision);
-    return { ok: true };
+    return resolveSandboxBlock(agentId, requestId, decision);
   });
 
   registerIpcHandler('agent:disable-sandbox', async (_event, agentId: string) => {
-    try {
-      const { disableSandboxForSession } = await import('../agent-service');
-      await disableSandboxForSession(agentId);
-      return { ok: true };
-    } catch (err: any) {
-      return { error: err?.message ?? 'Failed to disable sandbox' };
-    }
+    const { disableSandboxForSession } = await import('../agent-service');
+    return disableSandboxForSession(agentId);
   });
 
   registerIpcHandler('agent:abort', async (_event, agentId: string) => {
@@ -100,35 +85,28 @@ export function registerAgentHandlers(): void {
     return (await openAgentCli(agentId));
   });
 
-  registerIpcHandler('agent:quick-launch', async (_event, prompt: string, personaHandle?: string) => {
+  registerIpcHandler('agent:quick-launch', async (_event, prompt: string, personaHandle?: string, options: QuickLaunchOptions = {}) => {
     const workspace = getConfigValue('workspace');
     if (!workspace) return { error: 'no_workspace' };
+    const persona = findPersona(personaHandle);
+    if (personaHandle && !persona) return { error: `There is no agent @${personaHandle}.` };
 
-    // Resolve persona (if any) before launching so cloud routing can be
-    // applied appropriately.  Sandboxed personas are allowed: launchQuickAgent
-    // applies their sandbox policy rooted at the workspace root, see
-    // src/main/agents/sandbox-launch.ts.
-    let persona: any = null;
-    if (personaHandle) {
-      const allPersonas = (getConfigValue('personas') as any[]) || [];
-      persona = allPersonas.find(p => p.handle === personaHandle) || null;
-      if (!persona) return { error: `Persona @${personaHandle} not found` };
-    }
-
-    if (persona && persona.runLocation === 'cca') {
-      const fullPrompt = `${persona.instructions}\n\n${prompt}`;
+    if (persona?.runLocation === 'cca') {
+      if (options.attachments?.length) {
+        return { error: `@${persona.handle} works on GitHub and can't see files from this computer. Remove the attachments, or choose another agent.` };
+      }
       const { launchTrackedCloudAgent } = await import('../cloud-agent-poller');
-      return (await launchTrackedCloudAgent({
+      return launchTrackedCloudAgent({
         spaceId: null,
-        prompt: fullPrompt,
+        prompt: `${persona.instructions}\n\n${prompt}`,
         displayPrompt: prompt,
-        workspace,
+        workspace: options.workingDirectory ?? workspace,
         personaHandle: persona.handle,
-      }));
+      });
     }
 
     const { launchQuickAgent } = await import('../agent-service');
-    return (await launchQuickAgent(prompt, workspace, persona ?? undefined));
+    return launchQuickAgent(prompt, workspace, persona, options);
   });
 
   registerIpcHandler('agent:launch-document', async (_event, spaceId: string, options?: { personaHandle?: string | null; promptOverride?: string }) => {
@@ -142,10 +120,6 @@ export function registerAgentHandlers(): void {
     return (await launchDocumentAgent(spaceId, workspace, space.folder, options));
   });
 
-  registerIpcHandler('agent:list-all', async () => {
-    const { listAllAgents } = await import('../agent-service');
-    return (await listAllAgents());
-  });
   registerIpcHandler('agent:list-page', async (_event, request) => {
     const { listAgentsPage } = await import('../agent-service');
     return listAgentsPage(request);
@@ -206,43 +180,14 @@ export function registerAgentHandlers(): void {
     return getAppRemoteStatus();
   });
 
-  // ── Cloud agent launch ────────────────────────────────────
-  registerIpcHandler('agent:launch-cloud', async (_event, spaceId: string, prompt: string) => {
-    const workspace = getConfigValue('workspace');
-    if (!workspace) return { error: 'no_workspace' };
-
-    const { launchTrackedCloudAgent } = await import('../cloud-agent-poller');
-    return (await launchTrackedCloudAgent({
-      spaceId: spaceId || null,
-      prompt,
-      workspace,
-    }));
-  });
-
   registerIpcHandler('agent:cloud-status', async (_event, agentId: string) => {
     const { getCloudJobPollResult } = await import('../cloud-agent-poller');
     return getCloudJobPollResult(agentId);
   });
 
-  // ── CLI session launch ──────────────────────────────────
-  registerIpcHandler('cli:launch-session', async () => {
-    const workspace = getConfigValue('workspace');
-    if (!workspace) return { error: 'no_workspace' };
-
-    const { launchCliSession } = await import('../agent-service');
-    return (await launchCliSession(workspace));
-  });
-
-  // ── Agent history ───────────────────────────────────────
-  registerIpcHandler('agent:get-history', async (_event, agentId: string) => {
-    const { getAgentHistory } = await import('../agent-service');
-    return (await getAgentHistory(agentId));
-  });
-
   registerIpcHandler('agent:get-working-dir', async (_event, agentId: string) => {
-    const { getAgentSession } = await import('../storage');
-    const session = await getAgentSession(agentId);
-    return session?.working_dir ?? null;
+    const { getAgentWorkingDir } = await import('../agent-service');
+    return getAgentWorkingDir(agentId);
   });
 
 }

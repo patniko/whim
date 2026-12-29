@@ -1,9 +1,8 @@
 import {
-  createCanvasAgent,
-  updateCanvasAgentStatus,
-  createAgentSession as dbCreateAgentSession,
+  createAgentSession,
   updateAgentSessionStatus,
   updateAgentSessionId,
+  updateAgentSessionModel,
   updateAgentSessionYolo,
   getAgentSession,
   listAgentSessions,
@@ -11,37 +10,53 @@ import {
   listAgentChatEvents,
   listAgentHistoryPage,
 } from '../storage';
-import type { AgentSession, AgentChatEvent, CanvasAgent } from '../../shared/types';
+import type { AgentSession, AgentChatEvent } from '../../shared/types';
 import type { AgentRecord } from './agent-registry';
-import { RUNTIME_HISTORY_REQUIRED_EVENT } from '../../shared/chat-history';
+import { HISTORY_COMPLETE_EVENT, RUNTIME_HISTORY_REQUIRED_EVENT } from '../../shared/chat-history';
 
+/** What whim saves about agents. Methods that take a record save nothing for an ephemeral one. */
 export class AgentPersistence {
-  async createCanvasAgentRecord(data: CanvasAgent): Promise<void> {
-    (await createCanvasAgent(data));
-  }
-
-  async createAgentSessionRecord(data: AgentSession): Promise<void> {
-    (await dbCreateAgentSession(data));
-  }
-
-  /** Write status to both canvas_agents and agent_sessions tables. No-op for ephemeral agents. */
-  async updateStatus(record: AgentRecord): Promise<void> {
+  /** Save an agent whim is launching. */
+  async createFromRecord(record: AgentRecord, workingDir: string): Promise<void> {
     if (record.ephemeral) return;
-    const { agentId, status, summary } = record;
-    await updateCanvasAgentStatus(agentId, status);
-    await updateAgentSessionStatus(agentId, status, summary);
+    const now = new Date().toISOString();
+    await createAgentSession({
+      id: record.agentId,
+      session_id: record.sessionId,
+      space_id: record.spaceId === '__workspace__' ? null : record.spaceId,
+      prompt: record.selectedText,
+      status: record.status,
+      summary: record.summary,
+      working_dir: workingDir,
+      source: 'sdk',
+      persona_handle: record.personaHandle ?? null,
+      quoted_text: record.commentContext?.quotedText || null,
+      comment_thread_id: record.commentContext?.threadId ?? null,
+      run_location: record.runLocation ?? 'local',
+      yolo_mode: record.yoloMode === true,
+      model: record.model ?? null,
+      created_at: now,
+      updated_at: now,
+    });
+    await appendAgentChatEvent(record.agentId, {
+      event_id: 'whim:history-complete', type: HISTORY_COMPLETE_EVENT, timestamp: now, payload: '{}',
+    });
   }
 
-  /** Write summary to agent_sessions table only. No-op for ephemeral agents. */
-  async persistSummary(record: AgentRecord): Promise<void> {
+  async updateStatus(record: AgentRecord): Promise<void> {
     if (record.ephemeral) return;
     await updateAgentSessionStatus(record.agentId, record.status, record.summary);
   }
 
-  /** Persist the per-session yolo (auto-approve) flag. No-op for ephemeral agents. */
+  /** Save the per-session yolo (auto-approve) flag. */
   async updateYolo(record: AgentRecord, enabled: boolean): Promise<void> {
     if (record.ephemeral) return;
     await updateAgentSessionYolo(record.agentId, enabled);
+  }
+
+  async updateModel({ agentId, model, ephemeral }: Pick<AgentRecord, 'agentId' | 'model' | 'ephemeral'>): Promise<void> {
+    if (ephemeral || !model) return;
+    await updateAgentSessionModel(agentId, model);
   }
 
   async getSession(agentId: string): Promise<AgentSession | null> {
@@ -56,15 +71,22 @@ export class AgentPersistence {
     (await updateAgentSessionStatus(agentId, status, summary));
   }
 
-  /** Update session_id in both agent_sessions and canvas_agents tables. */
-  async updateSessionId(agentId: string, newSessionId: string): Promise<void> {
-    (await updateAgentSessionId(agentId, newSessionId));
+  /** Save the runtime session that now carries the conversation, and where it runs. */
+  async updateSessionId(record: AgentRecord): Promise<void> {
+    if (record.ephemeral) return;
+    await updateAgentSessionId(record.agentId, record.sessionId, record.runLocation ?? 'local');
   }
 
-  /** Legacy mirror watermarks do not prove that earlier runtime events were captured. */
-  async prepareHistoryMirror(agentId: string, sessionId: string): Promise<boolean> {
+  /**
+   * Call this before whim follows an existing session. Resolves true when the
+   * conversation has to be read from the runtime, because parts of it are not
+   * saved: older versions did not save everything, and an agent at GitHub may
+   * have gone on while whim was closed.
+   */
+  async prepareHistoryMirror({ id: agentId, session_id: sessionId, run_location }: AgentSession): Promise<boolean> {
     const page = await listAgentHistoryPage(agentId, { limit: 1 });
     if (page.runtimeSessionId) return page.runtimeSessionId === sessionId;
+    if (page.complete && run_location !== 'cloud') return false;
     await appendAgentChatEvent(agentId, {
       event_id: `whim:runtime-history:${sessionId}`,
       type: RUNTIME_HISTORY_REQUIRED_EVENT,
@@ -75,9 +97,8 @@ export class AgentPersistence {
   }
 
   /**
-   * Append a chat event to the persisted transcript for `agentId`.
-   * No-op for ephemeral agents — they're explicitly not persisted.
-   * The caller observes failures; an acknowledgement means the log is durable.
+   * Append a chat event to the saved transcript. The caller observes failures;
+   * an acknowledgement means the log is durable.
    */
   async appendChatEvent(
     record: AgentRecord,
@@ -87,7 +108,7 @@ export class AgentPersistence {
     return appendAgentChatEvent(record.agentId, event);
   }
 
-  /** Read the persisted transcript for an agent, ordered oldest-first. */
+  /** Read the saved transcript for an agent, ordered oldest-first. */
   async listChatEvents(agentId: string): Promise<AgentChatEvent[]> {
     return await listAgentChatEvents(agentId);
   }

@@ -1,7 +1,8 @@
 import { registerIpcHandler } from './registry';
 import * as fs from 'fs';
 import * as path from 'path';
-import { setAIModel, listAvailableModels, listModelsDetailed, previewSandboxConfig } from '../ai';
+import { setAIModel, listAvailableModels, listModelsDetailed } from '../ai';
+import { buildRuntimeSandboxConfig } from '../agents/sandbox-launch';
 import { getCopilotAuthState, signInToGitHub, cancelGitHubSignIn, signOutOfGitHub } from '../copilot-auth';
 import { getConfigValue, setConfigValue, storeConfig, setFocusedSpaceId, getResolvedHotkeys, DEFAULT_PERSONAS, rotateWebRemoteToken, type AgentPersona } from '../config';
 import { listDiscoveredMcpServers } from '../mcp';
@@ -394,7 +395,7 @@ export function registerSettingsHandlers(): void {
     const previewPath = path.join(app.getPath('userData'), 'sandbox-config', 'preview', 'config.json');
     try {
       fs.mkdirSync(path.dirname(previewPath), { recursive: true });
-      fs.writeFileSync(previewPath, JSON.stringify(previewSandboxConfig(validated), null, 2));
+      fs.writeFileSync(previewPath, JSON.stringify({ sandbox: buildRuntimeSandboxConfig(validated) }, null, 2));
     } catch (err) {
       console.error('[settings] Could not write the sandbox preview:', err);
       return { error: `whim could not write the preview to ${path.dirname(previewPath)}.` };

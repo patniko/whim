@@ -5,7 +5,7 @@ export const SNAPSHOT_COLUMNS = {
   spaces: 'id, description, body, raw_text, client, due_at, due_at_utc, recurrence, completed_at, folder, source_skill_id, attachments, status, created_at, updated_at',
   space_events: 'id, space_id, event_type, due_at, due_at_utc, completed_at, recurrence_json, created_at',
   canvas_agents: 'id, space_id, selected_text, session_id, pid, status, created_at, updated_at',
-  agent_sessions: 'id, session_id, space_id, prompt, status, summary, working_dir, source, persona_handle, quoted_text, comment_thread_id, run_location, cca_job_id, cca_repository, cca_effective_repository, cca_fallback_json, cca_result_json, yolo_mode, created_at, updated_at',
+  agent_sessions: 'id, session_id, space_id, prompt, status, summary, working_dir, source, persona_handle, quoted_text, comment_thread_id, run_location, cca_job_id, cca_repository, cca_effective_repository, cca_fallback_json, cca_result_json, yolo_mode, model, created_at, updated_at',
   agent_chat_events: 'agent_id, seq, event_id, type, timestamp, payload',
   subagent_records: 'id, parent_agent_id, tool_call_id, agent_name, display_name, description, agent_type, status, started_at, completed_at, duration_ms, model, total_tokens, total_tool_calls, error, streaming_content, streaming_content_path, turns_json, turns_path, progress_json, created_at, updated_at',
   subagent_tool_calls: 'subagent_id, parent_agent_id, tool_call_id, tool_name, arguments_json, result, result_path, success, error, started_at, completed_at, created_at',
@@ -59,7 +59,7 @@ export function createPersistenceSchema(database: Database.Database): void {
       run_location TEXT NOT NULL DEFAULT 'local',
       cca_job_id TEXT, cca_repository TEXT, cca_effective_repository TEXT,
       cca_fallback_json TEXT, cca_result_json TEXT,
-      yolo_mode INTEGER NOT NULL DEFAULT 0,
+      yolo_mode INTEGER NOT NULL DEFAULT 0, model TEXT,
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL
     );
     CREATE TABLE agent_chat_events (

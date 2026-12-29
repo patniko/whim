@@ -42,7 +42,6 @@ const UNTYPED_CHANNEL_ACCESS: Record<string, WebAccess> = {
   // Reads: describing state a remote user is already allowed to see.
   'agent:get-working-dir': 'allow',
   'canvas:get-agent-state': 'allow',
-  'subagent:list-persisted': 'allow',
 
   // Lowers the sandbox around an agent with shell access on the host.
   'agent:disable-sandbox': 'deny',
@@ -176,7 +175,6 @@ export const WEB_ACCESS: Record<IpcCommandChannel, WebAccess> = {
   'dialog:select-folder': 'desktop-only',
 
   // ── Agents ──
-  'agent:launch': 'allow',
   'agent:launch-from-comment': 'allow',
   'agent:list': 'allow',
   'agent:approve': 'allow',
@@ -187,11 +185,8 @@ export const WEB_ACCESS: Record<IpcCommandChannel, WebAccess> = {
   'agent:resolve-sandbox': 'allow',
   'agent:quick-launch': 'allow',
   'agent:launch-document': 'allow',
-  'agent:list-all': 'allow',
   'agent:delete-session': 'allow',
-  'agent:launch-cloud': 'allow',
   'agent:cloud-status': 'allow',
-  'agent:get-history': 'allow',
   'agent:set-yolo': 'allow',
   'agent:enable-remote': 'allow',
   'agent:disable-remote': 'allow',
@@ -200,7 +195,6 @@ export const WEB_ACCESS: Record<IpcCommandChannel, WebAccess> = {
   // App-wide remote toggles are a settings-level change.
   'app:set-remote': 'deny',
   'app:get-remote-status': 'allow',
-  'cli:launch-session': 'desktop-only',
 
   'chat:send-message': 'allow',
   'chat:set-model': 'allow',

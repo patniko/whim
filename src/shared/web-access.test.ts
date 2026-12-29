@@ -48,7 +48,6 @@ describe('WEB_ACCESS', () => {
       'shell:openExternal',
       'window:get-pinned',
       'agent:open-cli',
-      'cli:launch-session',
       'skill:open-folder',
       'canvas:open-link',
       'update:install',

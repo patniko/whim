@@ -35,15 +35,15 @@ export function resolveBundledCliPath(): string | null {
  * terminal could not be opened, so callers never report a launch that did not
  * happen.
  */
-export async function launchCliInTerminal(args: string[], cwd: string, signalPath?: string): Promise<void> {
+export async function launchCliInTerminal(args: string[], cwd: string): Promise<void> {
   const cli = resolveBundledCliPath();
   if (!cli) throw new Error('The Copilot CLI that comes with whim is missing. Reinstall whim to restore it.');
   // Left to itself, the interactive CLI uploads its sessions to GitHub. Nothing
   // whim starts leaves this computer unless the user turns on remote control.
-  await launchInTerminal({ command: cli, args: ['--sync-session=off', ...args], cwd, signalPath });
+  await launchInTerminal({ command: cli, args: ['--sync-session=off', ...args], cwd });
 }
 
 /** Resume a CLI-owned session in a new terminal running the bundled CLI. */
-export function launchSessionInTerminal(sessionId: string, cwd: string, signalPath?: string): Promise<void> {
-  return launchCliInTerminal([`--resume=${sessionId}`], cwd, signalPath);
+export function launchSessionInTerminal(sessionId: string, cwd: string): Promise<void> {
+  return launchCliInTerminal([`--resume=${sessionId}`], cwd);
 }

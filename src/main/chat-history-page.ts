@@ -1,13 +1,18 @@
 import type Database from "better-sqlite3";
 import type {
+  ChatAttachment,
   ChatMessage,
   ApprovalMessage,
+  SandboxBlockMessage,
   ToolCallMessage,
+  UserInputMessage,
   ElicitationMessage,
 } from "../shared/chat-types";
 import type { ChatHistoryPage, PageRequest } from "../shared/paging";
 import { decodeCursor, encodeCursor, pageLimit } from "./paged-queries";
-import { RUNTIME_HISTORY_REQUIRED_EVENT } from "../shared/chat-history";
+import { permissionDetail, permissionPath, wasApproved } from "./permission-detail";
+import { isHiddenMessage } from "./transcript-events";
+import { HISTORY_COMPLETE_EVENT, RUNTIME_HISTORY_REQUIRED_EVENT } from "../shared/chat-history";
 
 export function createChatProjection(db: Database.Database): void {
   db.exec(`
@@ -25,6 +30,20 @@ export function createChatProjection(db: Database.Database): void {
     END;
   `);
 }
+
+function toChatAttachments(attachments: Array<{ type?: string; path?: string; displayName?: string }> = []) {
+  const files = attachments
+    .filter((attachment) => (attachment.type === "file" || attachment.type === "directory") && attachment.path)
+    .map((attachment): ChatAttachment => ({
+      type: "file",
+      name: attachment.displayName || attachment.path!,
+      path: attachment.path!,
+    }));
+  return files.length ? { attachments: files } : {};
+}
+
+/** The tool name of a row that stands for a sub-agent, as in the live chat. */
+const SUBAGENT_ROW = "__subagent__";
 
 interface RawEvent {
   seq: number;
@@ -45,7 +64,7 @@ export function projectChatHistory(db: Database.Database, agentId: string): numb
   const insert =
     db.prepare(`INSERT INTO chat_messages(agent_id,id,seq,kind,identity,payload) VALUES (?,?,?,?,?,?)
     ON CONFLICT(agent_id,id) DO UPDATE SET payload=excluded.payload`);
-  const update = (kind: string, identity: string, apply: (message: ChatMessage) => ChatMessage) => {
+  const update = (kind: string, identity: string, apply: (message: ChatMessage) => ChatMessage): boolean => {
     const row = db
       .prepare(
         "SELECT id,payload FROM chat_messages WHERE agent_id=? AND kind=? AND identity=? ORDER BY seq DESC LIMIT 1",
@@ -57,6 +76,7 @@ export function projectChatHistory(db: Database.Database, agentId: string): numb
         agentId,
         row.id,
       );
+    return !!row;
   };
   // Materialize once, row-by-row in the storage worker. Subsequent reads only
   // normalize the appended suffix; no page parses the full transcript in a UI.
@@ -69,6 +89,7 @@ export function projectChatHistory(db: Database.Database, agentId: string): numb
       raw;
       raw = events.get(agentId, watermark) as RawEvent | undefined
     ) {
+      watermark = raw.seq;
       if (Buffer.byteLength(raw.payload) > 16 * 1024 * 1024)
         throw new Error("Persisted chat event exceeds the 16 MiB normalization budget");
       const data = JSON.parse(raw.payload);
@@ -79,10 +100,13 @@ export function projectChatHistory(db: Database.Database, agentId: string): numb
       let id = `history:${agentId}:${raw.event_id ?? raw.seq}`;
       let message: ChatMessage | undefined;
       let identity = "";
+      // A sub-agent's own work shows in its own view, and text the user never sent shows nowhere.
+      if (data.agentId && !/^(subagent|permission|elicitation)\./.test(type)) continue;
+      if (type === "user.message" && isHiddenMessage(data)) continue;
       if (type === "user.message") {
         if (data.messageId || raw.event_id) id = `user:${data.messageId || raw.event_id}`;
         const content = data.content || data.prompt || data.message || "";
-        if (content) message = { id, type: "user", content, timestamp };
+        if (content) message = { id, type: "user", content, ...toChatAttachments(data.attachments), timestamp };
       } else if (type === "assistant.message") {
         if (data.messageId) id = `assistant:${data.messageId}`;
         const content = data.content || data.message || "";
@@ -101,53 +125,115 @@ export function projectChatHistory(db: Database.Database, agentId: string): numb
           };
       } else if (type === "tool.execution_start") {
         identity = data.toolCallId || "";
-        message = {
+        const args = data.arguments || data.toolArgs || {};
+        message = data.toolName === "ask_user" ? {
+          id,
+          type: "user_input",
+          requestId: identity,
+          agentId,
+          question: args.question || "",
+          choices: args.choices,
+          allowFreeform: args.allow_freeform ?? true,
+          responded: false,
+          timestamp,
+        } : {
           id,
           type: "tool_call",
           toolCallId: identity,
           toolName: data.toolName || "tool",
-          args: data.arguments || data.toolArgs || {},
+          args,
           completed: false,
           timestamp,
         };
       } else if (type === "tool.execution_complete") {
+        const result: string = typeof data.result === "string"
+          ? data.result
+          : (data.result?.detailedContent ?? data.result?.content ?? "");
+        const answered = update("user_input", data.toolCallId || "", (value) => {
+          // The words `ask_user` reports the answer with.
+          const reply = /^User (responded|selected): ([\s\S]*)$/.exec(result);
+          return {
+            ...(value as UserInputMessage),
+            responded: true,
+            answer: reply?.[2] ?? "",
+            wasFreeform: reply?.[1] !== "selected",
+          };
+        });
+        if (!answered) update("tool_call", data.toolCallId || "", (value) => (
+          // The call that starts a sub-agent can return at once. The sub-agent reports its own end.
+          (value as ToolCallMessage).toolName === SUBAGENT_ROW && data.success !== false ? value : {
+            ...(value as ToolCallMessage),
+            completed: true,
+            success: data.success !== false,
+            result,
+            error: data.error?.message,
+          }));
+      } else if (type === "subagent.started") {
+        identity = data.toolCallId || "";
+        const args = {
+          name: data.agentName,
+          displayName: data.agentDisplayName,
+          description: data.agentDescription,
+          agentType: data.agentName,
+          agentId: data.agentId,
+        };
+        const known = update("tool_call", identity, (value) => ({
+          ...(value as ToolCallMessage), toolName: SUBAGENT_ROW, args: { ...(value as ToolCallMessage).args, ...args },
+        }));
+        if (!known) message = {
+          id, type: "tool_call", toolCallId: identity, toolName: SUBAGENT_ROW, args, completed: false, timestamp,
+        };
+      } else if (type === "subagent.completed" || type === "subagent.failed") {
+        const { agentId: subagentId, durationMs, model, totalTokens, totalToolCalls } = data;
+        const failed = type === "subagent.failed";
         update("tool_call", data.toolCallId || "", (value) => ({
           ...(value as ToolCallMessage),
           completed: true,
-          success: data.success !== false,
-          result:
-            typeof data.result === "string"
-              ? data.result
-              : (data.result?.detailedContent ?? data.result?.content ?? ""),
-          error: data.error?.message,
+          success: failed ? false : data.cancelled ? undefined : true,
+          error: failed ? (data.error?.message ?? data.error) : undefined,
+          args: { ...(value as ToolCallMessage).args, agentId: subagentId, durationMs, model, totalTokens, totalToolCalls },
         }));
       } else if (type === "permission.requested") {
         const request = data.permissionRequest || data;
         identity = data.requestId || request.toolCallId || "";
-        message = {
+        if (request.requestSandboxBypass) message = {
+          id,
+          type: "sandbox_block",
+          requestId: identity,
+          agentId,
+          source: "permission",
+          kind: request.kind,
+          target: permissionDetail(request),
+          intention: request.requestSandboxBypassReason ?? request.intention,
+          responded: false,
+          timestamp,
+        };
+        else if (!data.resolvedByHook) message = {
           id,
           type: "approval",
-          // The SDK completion correlates by requestId, but the broker's
-          // actionable permission callback is keyed by toolCallId.
-          requestId: request.toolCallId || identity,
+          requestId: identity,
           agentId,
           permissionKind: request.kind || "permission",
           intention: request.intention,
-          path: request.path || request.fileName,
+          path: permissionPath(request),
+          detail: permissionDetail(request),
           responded: false,
           timestamp,
         };
       } else if (type === "permission.completed") {
-        update("approval", data.requestId || "", (value) => ({
-          ...(value as ApprovalMessage),
-          responded: true,
-          approved: [
-            "approved",
-            "approve-once",
-            "approve-for-session",
-            "approve-for-location",
-          ].includes(data.result?.kind),
-        }));
+        const approved = wasApproved(data.result?.kind);
+        if (data.decisionSource === "host_policy") {
+          // whim allowed it without asking, so the live chat never showed a prompt.
+          db.prepare("DELETE FROM chat_messages WHERE agent_id=? AND kind='approval' AND identity=?")
+            .run(agentId, data.requestId || "");
+        } else {
+          update("approval", data.requestId || "", (value) => ({
+            ...(value as ApprovalMessage), responded: true, approved,
+          }));
+          update("sandbox_block", data.requestId || "", (value) => ({
+            ...(value as SandboxBlockMessage), responded: true, decision: approved ? "allow-once" : "deny",
+          }));
+        }
       } else if (type === "elicitation.requested") {
         identity = data.requestId || "";
         message = {
@@ -158,6 +244,7 @@ export function projectChatHistory(db: Database.Database, agentId: string): numb
           message: data.message || "",
           requestedSchema: data.requestedSchema,
           mode: data.mode,
+          url: data.url,
           elicitationSource: data.elicitationSource,
           responded: false,
           timestamp,
@@ -180,7 +267,6 @@ export function projectChatHistory(db: Database.Database, agentId: string): numb
       }
       if (message)
         insert.run(agentId, id, raw.seq, message.type, identity, JSON.stringify(message));
-      watermark = raw.seq;
     }
     db.prepare(
       "INSERT INTO chat_projection(agent_id,seq) VALUES (?,?) ON CONFLICT(agent_id) DO UPDATE SET seq=excluded.seq",
@@ -194,7 +280,7 @@ export function queryChatHistoryPage(
   agentId: string,
   request: PageRequest = {},
   scope = `chat:${agentId}`,
-): ChatHistoryPage & { runtimeSessionId?: string } {
+): ChatHistoryPage & { runtimeSessionId?: string; complete?: boolean } {
   if (typeof agentId !== "string" || !agentId) throw new Error("Invalid agent ID");
   const limit = pageLimit(request);
   const keys = decodeCursor(request.cursor, scope, 1);
@@ -207,7 +293,10 @@ export function queryChatHistoryPage(
   const runtimeSessionId = source?.session_id;
   if (source && (typeof runtimeSessionId !== "string" || !runtimeSessionId))
     throw new Error("Invalid runtime history source");
-  const sourceMetadata = typeof runtimeSessionId === "string" ? { runtimeSessionId } : {};
+  const complete = db.prepare("SELECT 1 FROM agent_chat_events WHERE agent_id=? AND type=?").get(agentId, HISTORY_COMPLETE_EVENT);
+  const sourceMetadata = {
+    ...(typeof runtimeSessionId === "string" ? { runtimeSessionId } : {}), ...(complete ? { complete: true } : {}),
+  };
   const before = keys ? Number(keys[0]) : watermark + 1;
   const rows = db
     .prepare(
@@ -233,9 +322,7 @@ export function queryChatHistoryPage(
     }
     const size = Buffer.byteLength(row.payload) + Buffer.byteLength(JSON.stringify({ sequence: row.seq }));
     if (size > 4 * 1024 * 1024 || (items.length === 0 && bytes + size > 4 * 1024 * 1024))
-      throw new Error(
-        "Transcript message exceeds the 4 MiB page budget; use the full transcript export",
-      );
+      throw new Error("One message in this conversation is too large to show.");
     if (bytes + size > 4 * 1024 * 1024) {
       more = true;
       break;
@@ -247,7 +334,7 @@ export function queryChatHistoryPage(
   if (!keys) {
     const ids = new Set(items.map(message => message.id));
     const pending = db.prepare(`SELECT id,seq,payload FROM chat_messages WHERE agent_id=?
-      AND kind IN ('approval','elicitation') AND json_extract(payload,'$.responded')=0 ORDER BY seq`)
+      AND kind IN ('approval','elicitation','user_input','sandbox_block') AND json_extract(payload,'$.responded')=0 ORDER BY seq`)
       .iterate(agentId) as Iterable<{ id: string; seq: number; payload: string }>;
     for (const row of pending) {
       if (ids.has(row.id)) continue;

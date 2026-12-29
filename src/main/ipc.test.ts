@@ -190,25 +190,7 @@ vi.mock('./validators', () => ({
 }));
 
 vi.mock('./agent-service', () => ({
-  launchAgent: vi.fn(async () => ({ agentId: 'a1', sessionId: 's1' })),
   launchQuickAgent: vi.fn(async () => ({ agentId: 'a2', sessionId: 's2' })),
-  listAgents: vi.fn(() => []),
-  listAllAgents: vi.fn(() => [{ agentId: 'a1', status: 'idle' }]),
-  approveAgent: vi.fn(),
-  respondToUserInput: vi.fn(),
-  respondToElicitation: vi.fn(),
-  abortAgent: vi.fn(async () => {}),
-  deleteAgent: vi.fn(async () => {}),
-  openAgentCli: vi.fn(async () => ({})),
-  launchCommentAgent: vi.fn(async () => ({ agentId: 'a3' })),
-  sendChatMessage: vi.fn(async () => ({ ok: true })),
-  setAgentModel: vi.fn(async () => ({})),
-  launchCliSession: vi.fn(async () => ({ agentId: 'cli1' })),
-  getAgentHistory: vi.fn(async () => ({ events: [] })),
-  subagentTracker: {
-    listSubagents: vi.fn(() => []),
-    getSubagent: vi.fn(() => null),
-  },
 }));
 
 vi.mock('./cloud-agent', () => ({
@@ -390,14 +372,6 @@ describe('IPC handlers', () => {
 
   // ── Agent handlers ──────────────────────────────────────────────
 
-  describe('agent:launch', () => {
-    it('returns error when no workspace', async () => {
-      vi.mocked(getConfigValue).mockReturnValueOnce(null as any);
-      const result = await invoke('agent:launch', 'i1', 'text', {});
-      expect(result).toEqual({ error: 'no_workspace' });
-    });
-  });
-
   describe('agent:quick-launch', () => {
     it('returns error when no workspace', async () => {
       vi.mocked(getConfigValue).mockReturnValueOnce(null as any);
@@ -405,47 +379,44 @@ describe('IPC handlers', () => {
       expect(result).toEqual({ error: 'no_workspace' });
     });
 
-    it('forwards prompt and persona to launchQuickAgent for local persona', async () => {
+    /** Call the handler while the user has just this agent. */
+    async function quickLaunch(persona: object | undefined, ...args: unknown[]) {
       const cfg = vi.mocked(getConfigValue);
-      cfg.mockImplementationOnce((key: string) => key === 'workspace' ? '/mock/workspace' : null as any);
-      cfg.mockImplementationOnce((key: string) => key === 'personas' ? [{
-        id: 'p1', handle: 'reviewer', instructions: 'Be a careful reviewer.',
-        model: 'gpt-4o', runLocation: 'local',
-      }] as any : null as any);
+      const before = cfg.getMockImplementation()!;
+      cfg.mockImplementation((key: string) => (key === 'personas' ? (persona ? [persona] : []) : before(key as never)) as never);
+      try {
+        return await invoke('agent:quick-launch', ...args);
+      } finally {
+        cfg.mockImplementation(before);
+      }
+    }
+
+    it('hands the prompt, the agent and what was chosen for the run to launchQuickAgent', async () => {
       const { launchQuickAgent } = await import('./agent-service');
       vi.mocked(launchQuickAgent).mockClear();
+      const reviewer = { id: 'p1', handle: 'reviewer', instructions: 'Be a careful reviewer.', model: 'gpt-4o', runLocation: 'local', sandboxed: true };
+      const options = { model: 'gpt-5', yolo: true, attachments: [{ path: '/notes.md' }] };
 
-      const result = await invoke('agent:quick-launch', 'review the auth module', 'reviewer');
-      expect(result).toEqual({ agentId: 'a2', sessionId: 's2' });
-      expect(launchQuickAgent).toHaveBeenCalledOnce();
-      const [prompt, workspace, personaArg] = vi.mocked(launchQuickAgent).mock.calls[0];
-      expect(prompt).toBe('review the auth module');
-      expect(workspace).toBe('/mock/workspace');
-      expect(personaArg).toMatchObject({ handle: 'reviewer', instructions: 'Be a careful reviewer.', model: 'gpt-4o' });
+      expect(await quickLaunch(reviewer, 'review the auth module', 'reviewer', options)).toEqual({ agentId: 'a2', sessionId: 's2' });
+      expect(launchQuickAgent).toHaveBeenCalledExactlyOnceWith('review the auth module', '/mock/workspace', reviewer, options);
     });
 
-    it('returns error when persona handle does not exist', async () => {
-      const cfg = vi.mocked(getConfigValue);
-      cfg.mockImplementationOnce((key: string) => key === 'workspace' ? '/mock/workspace' : null as any);
-      cfg.mockImplementationOnce((key: string) => key === 'personas' ? [] as any : null as any);
-      const result = await invoke('agent:quick-launch', 'do something', 'ghost');
-      expect(result).toEqual({ error: 'Persona @ghost not found' });
+    it('returns an error for an agent that does not exist', async () => {
+      expect(await quickLaunch(undefined, 'do something', 'ghost')).toEqual({ error: 'There is no agent @ghost.' });
     });
 
-    it('routes cloud persona through the shared tracked-launch helper', async () => {
-      const cfg = vi.mocked(getConfigValue);
-      cfg.mockImplementationOnce((key: string) => key === 'workspace' ? '/mock/workspace' : null as any);
-      cfg.mockImplementationOnce((key: string) => key === 'personas' ? [{
-        id: 'p2', handle: 'cloudie', instructions: 'You run in the cloud.',
-        model: 'gpt-4o', runLocation: 'cca',
-      }] as any : null as any);
+    it('sends work for the Copilot cloud agent to GitHub, which has no use for files on this computer', async () => {
       const { launchTrackedCloudAgent } = await import('./cloud-agent-poller');
       vi.mocked(launchTrackedCloudAgent).mockClear();
       const { launchQuickAgent } = await import('./agent-service');
       vi.mocked(launchQuickAgent).mockClear();
+      const cloudie = { id: 'p2', handle: 'cloudie', instructions: 'You run in the cloud.', model: 'gpt-4o', runLocation: 'cca' };
 
-      const result = await invoke('agent:quick-launch', 'fix the build', 'cloudie');
-      expect(result).toMatchObject({ agentId: 'mock-uuid', sessionId: 'cs1' });
+      expect(await quickLaunch(cloudie, 'fix the build', 'cloudie', { attachments: [{ path: '/notes.md' }] }))
+        .toEqual({ error: expect.stringContaining('works on GitHub') });
+      expect(launchTrackedCloudAgent).not.toHaveBeenCalled();
+
+      expect(await quickLaunch(cloudie, 'fix the build', 'cloudie')).toMatchObject({ agentId: 'mock-uuid', sessionId: 'cs1' });
       expect(launchQuickAgent).not.toHaveBeenCalled();
       expect(launchTrackedCloudAgent).toHaveBeenCalledWith(expect.objectContaining({
         workspace: '/mock/workspace',
@@ -453,30 +424,6 @@ describe('IPC handlers', () => {
         displayPrompt: 'fix the build',
         prompt: expect.stringContaining('You run in the cloud.'),
       }));
-    });
-
-    it('forwards sandboxed persona to launchQuickAgent (no longer blocks)', async () => {
-      const cfg = vi.mocked(getConfigValue);
-      cfg.mockImplementationOnce((key: string) => key === 'workspace' ? '/mock/workspace' : null as any);
-      cfg.mockImplementationOnce((key: string) => key === 'personas' ? [{
-        id: 'p3', handle: 'jail', instructions: 'sandboxed',
-        model: 'gpt-4o', runLocation: 'local', sandboxed: true,
-      }] as any : null as any);
-      const { launchQuickAgent } = await import('./agent-service');
-      vi.mocked(launchQuickAgent).mockClear();
-
-      const result = await invoke('agent:quick-launch', 'do something', 'jail');
-      expect(result).toEqual({ agentId: 'a2', sessionId: 's2' });
-      expect(launchQuickAgent).toHaveBeenCalledOnce();
-      const personaArg = vi.mocked(launchQuickAgent).mock.calls[0][2] as any;
-      expect(personaArg).toMatchObject({ handle: 'jail', sandboxed: true });
-    });
-  });
-
-  describe('agent:list-all', () => {
-    it('returns result from listAllAgents', async () => {
-      const result = await invoke('agent:list-all');
-      expect(result).toEqual([{ agentId: 'a1', status: 'idle' }]);
     });
   });
 
@@ -1001,7 +948,7 @@ describe('IPC handlers', () => {
         'canvas:read', 'canvas:write', 'canvas:close',
         'mcp:list-discovered', 'mcp:list-custom', 'mcp:save-custom',
         'personas:list', 'personas:save',
-        'agent:launch', 'agent:quick-launch', 'agent:list-all',
+        'agent:quick-launch', 'agent:list',
         'skill:create-from-prompt',
       ];
       for (const ch of expected) {

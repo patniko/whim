@@ -34,6 +34,7 @@ const commands: StorageCommands = {
   openRuntimeHistory: (...args) => runtimeHistory.open(...args),
   appendRuntimeHistory: (...args) => runtimeHistory.append(...args),
   queryRuntimeHistory: (...args) => runtimeHistory.page(...args),
+  removeRuntimeHistory: (...args) => runtimeHistory.remove(...args),
   syncCanvasBatch(root, cursor) {
     canvasSearch.start(root);
     return database.syncCanvasBatch(root, cursor);

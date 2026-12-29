@@ -1071,6 +1071,21 @@ describe('replayLog', () => {
       expect(sess.status).toBe('completed');
       expect(sess.summary).toBe('All tests passed');
     });
+
+    it('keeps the model, and where a session that replaced another one runs', () => {
+      const update = (data: object) => fs.appendFileSync(logPath, JSON.stringify({
+        ts: '2024-01-02T00:00:00.000Z', op: 'agent_session.updated', data: { id: 'asu1', ...data },
+      }) + '\n');
+      update({ session_id: 'at-github', run_location: 'cloud' });
+      update({ session_id: 'here', run_location: 'local' });
+      update({ model: 'm1' });
+
+      db.exec('DELETE FROM agent_sessions');
+      replayLog(logRoot, db);
+
+      expect(db.prepare('SELECT session_id, run_location, model, status FROM agent_sessions WHERE id = ?').get('asu1'))
+        .toEqual({ session_id: 'here', run_location: 'local', model: 'm1', status: 'running' });
+    });
   });
 
   describe('agent_chat.appended', () => {

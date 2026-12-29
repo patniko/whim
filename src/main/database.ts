@@ -726,13 +726,14 @@ export function createAgentSession(session: AgentSession): void {
     cca_fallback_json: session.cca_fallback_json ?? null,
     cca_result_json: session.cca_result_json ?? null,
     yolo_mode: session.yolo_mode ?? false,
+    model: session.model ?? null,
     created_at: session.created_at,
     updated_at: session.updated_at,
   });
 
   db.prepare(
-    `INSERT INTO agent_sessions (id, session_id, space_id, prompt, status, summary, working_dir, source, persona_handle, quoted_text, comment_thread_id, run_location, cca_job_id, cca_repository, cca_effective_repository, cca_fallback_json, cca_result_json, yolo_mode, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO agent_sessions (id, session_id, space_id, prompt, status, summary, working_dir, source, persona_handle, quoted_text, comment_thread_id, run_location, cca_job_id, cca_repository, cca_effective_repository, cca_fallback_json, cca_result_json, yolo_mode, model, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     session.id, session.session_id, session.space_id, session.prompt,
     session.status, session.summary, session.working_dir, session.source,
@@ -744,6 +745,7 @@ export function createAgentSession(session: AgentSession): void {
     session.cca_fallback_json ?? null,
     session.cca_result_json ?? null,
     session.yolo_mode ? 1 : 0,
+    session.model ?? null,
     session.created_at, session.updated_at,
   );
   acknowledgeAppliedEvent();
@@ -783,9 +785,18 @@ export function updateAgentSessionYolo(id: string, enabled: boolean): void {
   acknowledgeAppliedEvent();
 }
 
+/** Remember the model an agent runs on, for its chat and for the next time it is resumed. */
+export function updateAgentSessionModel(id: string, model: string): void {
+  requireUpdateTarget('agent_sessions', id);
+  const now = new Date().toISOString();
+  appendEvent(logRoot, 'agent_session.updated', { id, model, updated_at: now });
+  db.prepare('UPDATE agent_sessions SET model = ?, updated_at = ? WHERE id = ?').run(model, now, id);
+  acknowledgeAppliedEvent();
+}
+
 export function getAgentSession(id: string): AgentSession | null {
   const row = db.prepare(
-    `SELECT id, session_id, space_id, prompt, status, summary, working_dir, source, persona_handle, quoted_text, comment_thread_id, run_location, cca_job_id, cca_repository, cca_effective_repository, cca_fallback_json, cca_result_json, yolo_mode, created_at, updated_at
+    `SELECT id, session_id, space_id, prompt, status, summary, working_dir, source, persona_handle, quoted_text, comment_thread_id, run_location, cca_job_id, cca_repository, cca_effective_repository, cca_fallback_json, cca_result_json, yolo_mode, model, created_at, updated_at
      FROM agent_sessions WHERE id = ?`
   ).get(id) as (Omit<AgentSession, 'yolo_mode'> & { yolo_mode: number }) | undefined;
   if (!row) return null;
@@ -794,19 +805,19 @@ export function getAgentSession(id: string): AgentSession | null {
 
 export function listAgentSessions(spaceId?: string): AgentSession[] {
   const rows = db.prepare(
-    `SELECT id, session_id, space_id, prompt, status, summary, working_dir, source, persona_handle, quoted_text, comment_thread_id, run_location, cca_job_id, cca_repository, cca_effective_repository, cca_fallback_json, cca_result_json, yolo_mode, created_at, updated_at
+    `SELECT id, session_id, space_id, prompt, status, summary, working_dir, source, persona_handle, quoted_text, comment_thread_id, run_location, cca_job_id, cca_repository, cca_effective_repository, cca_fallback_json, cca_result_json, yolo_mode, model, created_at, updated_at
      FROM agent_sessions ${spaceId === undefined ? '' : 'WHERE space_id = ?'} ORDER BY created_at DESC`
   ).all(...(spaceId === undefined ? [] : [spaceId])) as Array<Omit<AgentSession, 'yolo_mode'> & { yolo_mode: number }>;
   return rows.map((r) => ({ ...r, yolo_mode: !!r.yolo_mode }));
 }
 
-/** Update the session_id for an agent across both tables (e.g. after session recreation). */
-export function updateAgentSessionId(id: string, newSessionId: string): void {
+/** Point an agent at the runtime session that now carries its conversation, and at where that session runs. */
+export function updateAgentSessionId(id: string, newSessionId: string, runLocation: AgentSession['run_location']): void {
   requireUpdateTarget('agent_sessions', id);
   const now = new Date().toISOString();
-  appendEvent(logRoot, 'agent_session.updated', { id, session_id: newSessionId, updated_at: now });
-  db.prepare('UPDATE agent_sessions SET session_id = ?, updated_at = ? WHERE id = ?')
-    .run(newSessionId, now, id);
+  appendEvent(logRoot, 'agent_session.updated', { id, session_id: newSessionId, run_location: runLocation, updated_at: now });
+  db.prepare('UPDATE agent_sessions SET session_id = ?, run_location = ?, updated_at = ? WHERE id = ?')
+    .run(newSessionId, runLocation, now, id);
   db.prepare('UPDATE canvas_agents SET session_id = ?, updated_at = ? WHERE id = ?')
     .run(newSessionId, now, id);
   acknowledgeAppliedEvent();

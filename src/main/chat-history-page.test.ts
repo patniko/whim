@@ -80,26 +80,52 @@ describe("durable normalized transcript pages", () => {
       { type: "approval", requestId: "request", responded: true, approved: true },
     ]);
   });
-  it("correlates SDK permission completions independently from actionable broker IDs", () => {
-    append("permission.requested", {
-      requestId: "rpc-first", permissionRequest: { toolCallId: "tool-first", kind: "write" },
+  it("shows the prompts a person answered, by the id that answers them, and not what whim allowed by itself", () => {
+    for (const requestId of ["asked", "automatic"]) append("permission.requested", {
+      requestId, permissionRequest: { toolCallId: `call-${requestId}`, kind: "shell", fullCommandText: `run ${requestId}`, intention: "Run it" },
     });
     append("permission.requested", {
-      requestId: "rpc-second", permissionRequest: { toolCallId: "tool-second", kind: "write" },
+      requestId: "outside",
+      permissionRequest: { toolCallId: "call-outside", kind: "read", path: "/etc/hosts", requestSandboxBypass: true },
     });
     expect(queryChatHistoryPage(db, "agent").items).toMatchObject([
-      { requestId: "tool-first", responded: false },
-      { requestId: "tool-second", responded: false },
+      { type: "approval", requestId: "asked", detail: "run asked", responded: false },
+      { type: "approval", requestId: "automatic", responded: false },
+      { type: "sandbox_block", requestId: "outside", target: "/etc/hosts", responded: false },
     ]);
-    append("permission.completed", { requestId: "rpc-first", result: { kind: "approve-once" } });
+    append("permission.completed", { requestId: "asked", result: { kind: "reject" }, decisionSource: "human_response" });
+    append("permission.completed", { requestId: "automatic", result: { kind: "approve-once" }, decisionSource: "host_policy" });
+    append("permission.completed", { requestId: "outside", result: { kind: "reject" }, decisionSource: "human_response" });
     expect(queryChatHistoryPage(db, "agent").items).toMatchObject([
-      { requestId: "tool-first", responded: true, approved: true },
-      { requestId: "tool-second", responded: false },
+      { type: "approval", requestId: "asked", responded: true, approved: false },
+      { type: "sandbox_block", requestId: "outside", responded: true, decision: "deny" },
     ]);
-    append("permission.completed", { requestId: "rpc-second", result: { kind: "reject" } });
+  });
+  it("tells a sub-agent's story in one row, which only its own events finish", () => {
+    for (const [toolCallId, agentId] of [["call-a", "sub-a"], ["call-b", "sub-b"]]) {
+      append("tool.execution_start", { toolCallId, toolName: "task", arguments: { prompt: "look around" } });
+      append("subagent.started", { toolCallId, agentId, agentName: "explore", agentDisplayName: "Explore", agentDescription: "Looks around" });
+      append("tool.execution_complete", { toolCallId, success: true, result: "Started in the background" });
+      append("tool.execution_start", { toolCallId: `own-${agentId}`, toolName: "grep", agentId });
+      append("assistant.message", { messageId: `m-${agentId}`, content: "found it", agentId });
+    }
+    const row = (agentId: string) => ({ type: "tool_call", toolName: "__subagent__", args: { agentId, displayName: "Explore", prompt: "look around" } });
     expect(queryChatHistoryPage(db, "agent").items).toMatchObject([
-      { requestId: "tool-first", responded: true, approved: true },
-      { requestId: "tool-second", responded: true, approved: false },
+      { ...row("sub-a"), completed: false }, { ...row("sub-b"), completed: false },
+    ]);
+    append("subagent.completed", { toolCallId: "call-a", agentId: "sub-a", totalTokens: 12 });
+    append("subagent.completed", { toolCallId: "call-b", agentId: "sub-b", cancelled: true });
+    const [done, stopped] = queryChatHistoryPage(db, "agent").items;
+    expect(done).toMatchObject({ completed: true, success: true, args: { totalTokens: 12 } });
+    expect(stopped).toMatchObject({ completed: true });
+    expect(stopped).not.toHaveProperty("success");
+  });
+  it("keeps a question and its answer, and leaves out text the user never sent", () => {
+    append("user.message", { messageId: "hidden", content: "<system reminder>", source: "agent-1" });
+    append("tool.execution_start", { toolCallId: "q", toolName: "ask_user", arguments: { question: "Which one?", choices: ["a", "b"] } });
+    append("tool.execution_complete", { toolCallId: "q", success: true, result: { content: "User selected: b" } });
+    expect(queryChatHistoryPage(db, "agent").items).toMatchObject([
+      { type: "user_input", requestId: "q", question: "Which one?", responded: true, answer: "b", wasFreeform: false },
     ]);
   });
   it("applies only the suffix after a read and invalidates projections on transcript deletion", () => {

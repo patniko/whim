@@ -61,7 +61,7 @@ export interface AgentListItem {
   selectedText: string;
   quotedText: string;
   anchor: AgentAnchor;
-  /** The model this worker uses; missing when the runtime chose it. */
+  /** The model this worker uses; missing until it is known. */
   model?: string | null;
 }
 
@@ -534,10 +534,6 @@ export interface IpcCommands {
   'dialog:select-folder': { args: [options?: { title?: string }]; result: { path: string } | { canceled: true } };
 
   // ── Agent ────────────────────────────────────────────────
-  'agent:launch': {
-    args: [spaceId: string, selectedText: string, anchor: AgentAnchor, options?: { repo?: string; model?: string }];
-    result: { agentId: string; sessionId: string } | { error: string };
-  };
   'agent:launch-from-comment': {
     args: [spaceId: string, commentBody: string, quotedText: string, anchor: AgentAnchor, personaHandle: string, threadId: string | null];
     result: { agentId: string; sessionId: string } | { error: string };
@@ -552,7 +548,7 @@ export interface IpcCommands {
   'agent:abort': { args: [agentId: string]; result: void };
   'agent:open-cli': { args: [agentId: string]; result: { error?: string } };
   'agent:resolve-sandbox': {
-    args: [agentId: string, requestId: string, decision: 'allow-once' | 'allow-for-session' | 'disable'];
+    args: [agentId: string, requestId: string, decision: 'allow-once' | 'allow-for-session' | 'disable' | 'deny'];
     result: { ok: true } | { error: string };
   };
   'agent:quick-launch': {
@@ -570,18 +566,12 @@ export interface IpcCommands {
     args: [spaceId: string, options?: { personaHandle?: string | null; promptOverride?: string }];
     result: { agentId: string; sessionId: string } | { error: string };
   };
-  'agent:list-all': { args: []; result: AgentListAllItem[] };
   'agent:list-page': { args: [request?: AgentPageRequest]; result: AgentPage };
   'agent:pending-interactions': { args: []; result: AgentPendingInteractions };
   'agent:get': { args: [agentId: string]; result: AgentListAllItem | null };
   'agent:history-page': { args: [agentId: string, request?: PageRequest]; result: ChatHistoryPage };
   'agent:delete-session': { args: [agentId: string]; result: { ok: true } };
-  'agent:launch-cloud': {
-    args: [spaceId: string, prompt: string];
-    result: { agentId: string; sessionId: string; jobId: string } | { error: string };
-  };
   'agent:cloud-status': { args: [agentId: string]; result: CloudJobPollResult };
-  'agent:get-history': { args: [agentId: string]; result: { events: unknown[]; restarted?: boolean } | { error: string } };
   'agent:set-yolo': { args: [agentId: string, enabled: boolean]; result: { ok: true } | { error: string } };
   'agent:enable-remote': { args: [agentId: string]; result: { enabled: boolean; remoteSteerable: boolean; url?: string } | { error: string } };
   'agent:disable-remote': { args: [agentId: string]; result: { ok: true } | { error: string } };
@@ -597,9 +587,6 @@ export interface IpcCommands {
     args: [];
     result: { enabled: boolean; agents: Array<{ agentId: string; url?: string }> };
   };
-
-  // ── CLI session ──────────────────────────────────────────
-  'cli:launch-session': { args: []; result: { agentId: string; sessionId: string } | { error: string } };
 
   // ── Chat ─────────────────────────────────────────────────
   'chat:send-message': {
@@ -749,11 +736,11 @@ export interface IpcEvents {
   };
   'agent:completed': { agentId: string; summary: string };
   'agent:yolo-changed': { agentId: string; enabled: boolean };
-  'agent:remote-changed': { agentId: string; enabled: boolean; remoteSteerable: boolean; url?: string };
+  /** `error` says why sharing a new worker was refused, when nobody was waiting for the answer. */
+  'agent:remote-changed': { agentId: string; enabled: boolean; remoteSteerable: boolean; url?: string; error?: string };
   'app:remote-changed': { enabled: boolean; agents: Array<{ agentId: string; url?: string }> };
   'agent:presence-started': { agentId: string; spaceId: string; persona: { name: string; handle: string }; anchor: AgentAnchor; threadId?: string };
   'agent:presence-ended': { agentId: string; spaceId: string };
-  'agent:reply-ready': { agentId: string; spaceId: string; threadId: string | null; body: string };
   'canvas-artifact:published': { spaceId: string; artifactId: string; title: string };
   'canvas:content-updated': { spaceId: string; content: string };
   'space:processed': { spaceId: string };
