@@ -2,7 +2,8 @@ import { describe, it, expect, afterAll } from 'vitest';
 import * as os from 'os';
 import * as fs from 'fs';
 import * as path from 'path';
-import { parseFrontmatter } from './frontmatter';
+import { parseFrontmatter } from '../shared/frontmatter';
+import { parseSkillFile, type SkillFile } from './skill-file';
 import { renderSkillCanvas, resolveSkillCanvasDefinition } from './canvas/skill-canvas-template';
 
 /**
@@ -43,6 +44,10 @@ function readSkill(slug: string): { frontmatter: Record<string, unknown>; body: 
   return { frontmatter: parsed.frontmatter, body: parsed.body };
 }
 
+function readSettings(slug: string): SkillFile {
+  return parseSkillFile(fs.readFileSync(path.join(EXAMPLES_DIR, slug, 'SKILL.md'), 'utf-8'), slug);
+}
+
 describe('example skills', () => {
   it('ships at least one example', () => {
     expect(exampleSkills().length).toBeGreaterThan(0);
@@ -57,24 +62,8 @@ describe('example skills', () => {
     expect(body.trim()).not.toBe('');
   });
 
-  it.each(exampleSkills())('%s uses a schedule the scheduler understands', (slug) => {
-    const { frontmatter } = readSkill(slug);
-    if (frontmatter.schedule === undefined) return;
-
-    expect(['daily', 'weekdays', 'weekly', 'biweekly', 'monthly']).toContain(frontmatter.schedule);
-    if (frontmatter.schedule_time !== undefined) {
-      expect(String(frontmatter.schedule_time)).toMatch(/^\d{2}:\d{2}$/);
-    }
-  });
-
-  it.each(exampleSkills())('%s uses canvas settings whim recognises', (slug) => {
-    const { frontmatter } = readSkill(slug);
-    if (frontmatter.canvas !== undefined) {
-      expect(['boolean', 'string']).toContain(typeof frontmatter.canvas);
-    }
-    if (frontmatter.space_mode !== undefined) {
-      expect(['reuse', 'new']).toContain(frontmatter.space_mode);
-    }
+  it.each(exampleSkills())('%s has settings whim understands', (slug) => {
+    expect(readSettings(slug).problem).toBeUndefined();
   });
 });
 
@@ -150,11 +139,8 @@ describe('look-for-open-questions', () => {
     expect(html).toContain('Nothing is waiting on you');
   });
 
-  it('runs on a schedule, because a proactive skill nobody triggers is useless', () => {
-    const { frontmatter } = readSkill('look-for-open-questions');
-
-    expect(frontmatter.schedule).toBe('weekdays');
-    expect(frontmatter.schedule_time).toBe('08:30');
+  it('suggests a schedule, because a proactive skill nobody triggers is useless', () => {
+    expect(readSettings('look-for-open-questions').suggestedSchedule).toEqual({ frequency: 'weekdays', time: '08:30', day: null });
   });
 
   it('tells the run what to do when it finds nothing', () => {

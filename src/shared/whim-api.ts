@@ -16,15 +16,13 @@ import type {
   CliToolDefinition,
   CustomMcpServer,
   SandboxPolicy,
-  HotkeyConfig,
-  WebRemoteInterface,
-  WebRemoteBindSelection,
+  WebRemoteConfig,
   WebRemoteState,
-  WebRemoteTlsMode,
+  SettingsTarget,
 } from './ipc-contract';
 import type { ChatEvent } from './chat-types';
 import type { ScheduleOptions } from './skill-schedule';
-import type { AgentAnchor, RecurrenceResult, RecallMatch, Skill, SkillContent, SkillScheduleFrequency, CanvasTarget, UpdateState, CanvasAgentStateSnapshot, ExportFormat, ExportDestination } from './types';
+import type { AgentAnchor, SkillScheduleFrequency, CanvasTarget, UpdateState, ExportFormat, ExportDestination } from './types';
 
 
 /**
@@ -48,8 +46,6 @@ export interface IpcTransport {
 // ---------------------------------------------------------------------------
 
 export interface SubagentAPI {
-  list(parentAgentId: string): Promise<IpcCommandResult<'subagent:list'>>;
-  listPersisted(parentAgentId: string): Promise<any[]>;
   read(parentAgentId: string, agentId: string): Promise<IpcCommandResult<'subagent:read'>>;
   write(parentAgentId: string, agentId: string, message: string): Promise<IpcCommandResult<'subagent:write'>>;
   cancel(parentAgentId: string, agentId: string): Promise<IpcCommandResult<'subagent:cancel'>>;
@@ -64,42 +60,28 @@ export interface WhimAPI {
   respondEditorFlush(result: import('./ipc-contract').EditorFlushResult): void;
   // ── Spaces ──────────────────────────────────────────────
   create(input: IpcCommandArgs<'space:create'>[0]): Promise<IpcCommandResult<'space:create'>>;
-  list(): Promise<IpcCommandResult<'space:list'>>;
   listSpacePage(request?: import('./paging').SpacePageRequest): Promise<IpcCommandResult<'space:list-page'>>;
   getSpace(id: string): Promise<IpcCommandResult<'space:get'>>;
-  listEventPage(request?: import('./paging').PageRequest): Promise<IpcCommandResult<'space:events-page'>>;
   listActivityPage(request?: import('./paging').ActivityPageRequest): Promise<IpcCommandResult<'activity:list-page'>>;
   update(id: string, updates: IpcCommandArgs<'space:update'>[1]): Promise<IpcCommandResult<'space:update'>>;
   delete(id: string): Promise<IpcCommandResult<'space:delete'>>;
   dismissRecurrence(id: string): Promise<IpcCommandResult<'space:dismiss-recurrence'>>;
-  listEvents(limit?: number): Promise<IpcCommandResult<'space:events'>>;
   activityStats(windowDays?: number): Promise<IpcCommandResult<'activity:stats'>>;
   resolveDate(dateText: string): Promise<IpcCommandResult<'space:resolve-date'>>;
-  classifyInput(text: string): Promise<IpcCommandResult<'space:classify'>>;
-  searchSpaces(query: string): Promise<IpcCommandResult<'space:search'>>;
   unarchive(id: string): Promise<IpcCommandResult<'space:unarchive'>>;
-  summarizeTitle(canvasContent: string): Promise<IpcCommandResult<'space:summarize-title'>>;
 
   // ── Voice ────────────────────────────────────────────────
   transcribe(audioData: number[]): Promise<IpcCommandResult<'voice:transcribe'>>;
 
   // ── Settings ─────────────────────────────────────────────
-  getSetting(key: string): Promise<IpcCommandResult<'settings:get'>>;
+  getSetting(key: string): Promise<any>;
   listInstalledFonts(): Promise<IpcCommandResult<'fonts:list'>>;
   setSetting(key: string, value: string): Promise<IpcCommandResult<'settings:set'>>;
   getWebRemoteState(): Promise<WebRemoteState>;
   setWebRemoteEnabled(enabled: boolean): Promise<WebRemoteState>;
-  setWebRemoteConfig(config: {
-    port?: number;
-    selections?: WebRemoteBindSelection[];
-    tlsMode?: WebRemoteTlsMode;
-    tlsCertPath?: string;
-    tlsKeyPath?: string;
-    allowedHosts?: string[];
-  }): Promise<WebRemoteState | { error: string }>;
+  setWebRemoteConfig(config: WebRemoteConfig): Promise<IpcCommandResult<'web-remote:set-config'>>;
   regenerateWebRemoteToken(): Promise<WebRemoteState>;
   revokeWebRemoteDevice(deviceId: string): Promise<WebRemoteState>;
-  listWebRemoteInterfaces(): Promise<WebRemoteInterface[]>;
 
   // ── Hotkeys ──────────────────────────────────────────────
   getHotkeys(): Promise<IpcCommandResult<'hotkeys:get'>>;
@@ -134,14 +116,10 @@ export interface WhimAPI {
   saveSandboxDefaultPolicy(policy: SandboxPolicy): Promise<IpcCommandResult<'sandbox:save-default'>>;
   openSandboxConfigPreview(policy: SandboxPolicy): Promise<IpcCommandResult<'sandbox:open-config-preview'>>;
 
-  // ── Sessions ─────────────────────────────────────────────
-  launchSession(spaceId: string): Promise<IpcCommandResult<'session:launch'>>;
-  getActiveSessions(): Promise<IpcCommandResult<'session:active-spaces'>>;
-
   // ── Workspace / Shell ────────────────────────────────────
   selectWorkspace(): Promise<IpcCommandResult<'workspace:select'>>;
   clearWorkspace(): Promise<IpcCommandResult<'workspace:clear'>>;
-  openPath(folderPath: string): Promise<IpcCommandResult<'shell:openPath'>>;
+  openPath(folder: string): Promise<IpcCommandResult<'shell:openPath'>>;
   openExternal(url: string): Promise<IpcCommandResult<'shell:openExternal'>>;
 
   // ── Workspace profiles ───────────────────────────────────
@@ -151,31 +129,30 @@ export interface WhimAPI {
   cycleProfile(): Promise<IpcCommandResult<'profiles:cycle'>>;
   updateProfile(id: string, patch: { name?: string | null; tint?: string | null }): Promise<IpcCommandResult<'profiles:update'>>;
   removeProfile(id: string): Promise<IpcCommandResult<'profiles:remove'>>;
-  onProfilesChanged(callback: (state: IpcEventPayload<'profiles:changed'>) => void): void;
+  onProfilesChanged(callback: (state: IpcEventPayload<'profiles:changed'>) => void): () => void;
 
   // ── Git sync ────────────────────────────────────────────
   gitSyncStatus(): Promise<IpcCommandResult<'workspace:git-status'>>;
   gitPush(): Promise<IpcCommandResult<'workspace:git-push'>>;
   gitPull(): Promise<IpcCommandResult<'workspace:git-pull'>>;
-  onGitSyncChanged(callback: (status: IpcEventPayload<'workspace:git-sync-changed'>) => void): void;
+  startHistory(): Promise<IpcCommandResult<'workspace:git-init'>>;
+  onGitSyncChanged(callback: (status: IpcEventPayload<'workspace:git-sync-changed'>) => void): () => void;
 
   // ── Canvas ───────────────────────────────────────────────
   readCanvas(spaceId: string): Promise<IpcCommandResult<'canvas:read'>>;
   canvasHasContent(spaceId: string): Promise<IpcCommandResult<'canvas:has-content'>>;
-  writeCanvas(spaceId: string, content: string): Promise<IpcCommandResult<'canvas:write'>>;
-  closeCanvas(spaceId: string, content: string): Promise<IpcCommandResult<'canvas:close'>>;
+  writeCanvas(...args: IpcCommandArgs<'canvas:write'>): Promise<IpcCommandResult<'canvas:write'>>;
+  closeCanvas(...args: IpcCommandArgs<'canvas:close'>): Promise<IpcCommandResult<'canvas:close'>>;
   canvasHistory(spaceId: string): Promise<IpcCommandResult<'canvas:history'>>;
   canvasRestore(spaceId: string, sha: string): Promise<IpcCommandResult<'canvas:restore'>>;
   canvasPreviewVersion(spaceId: string, sha: string): Promise<IpcCommandResult<'canvas:preview-version'>>;
-  readActivityLog(spaceId: string): Promise<{ events: any[]; error?: string }>;
   pasteFile(spaceId: string, filename: string, dataArray: number[]): Promise<IpcCommandResult<'canvas:paste-file'>>;
   readFile(spaceId: string, relativePath: string): Promise<{ data?: number[]; mimeType?: string; error?: string }>;
-  openSpaceFolder(spaceId: string): Promise<void>;
+  openSpaceFolder(spaceId: string): Promise<IpcCommandResult<'canvas:open-folder'>>;
   /** Live state of comment-thread agents in a space, for rehydrating a (re)mounted canvas. */
-  getCanvasAgentState(spaceId: string): Promise<CanvasAgentStateSnapshot[]>;
+  getCanvasAgentState(spaceId: string): Promise<IpcCommandResult<'canvas:get-agent-state'>>;
 
   // ── Canvas export / sharing ──────────────────────────────
-  exportCanvas(spaceId: string, format: ExportFormat): Promise<IpcCommandResult<'canvas:export'>>;
   shareCanvas(spaceId: string, format: ExportFormat): Promise<IpcCommandResult<'canvas:share'>>;
   exportCanvasToDestination(spaceId: string, destinationId: string, format?: ExportFormat): Promise<IpcCommandResult<'canvas:export-to-destination'>>;
   /** Published canvas artifacts for a space. */
@@ -189,27 +166,25 @@ export interface WhimAPI {
   selectFolder(options?: { title?: string }): Promise<IpcCommandResult<'dialog:select-folder'>>;
 
   // ── Agent ────────────────────────────────────────────────
-  launchAgent(spaceId: string, selectedText: string, anchor: AgentAnchor, options?: { repo?: string; model?: string }): Promise<IpcCommandResult<'agent:launch'>>;
   launchDocumentAgent(spaceId: string, options?: { personaHandle?: string | null; promptOverride?: string }): Promise<IpcCommandResult<'agent:launch-document'>>;
   launchCommentAgent(spaceId: string, commentBody: string, quotedText: string, anchor: AgentAnchor, personaHandle: string, threadId: string | null): Promise<IpcCommandResult<'agent:launch-from-comment'>>;
   listAgents(spaceId: string): Promise<IpcCommandResult<'agent:list'>>;
   approveAgent(agentId: string, requestId: string, approved: boolean): Promise<IpcCommandResult<'agent:approve'>>;
   respondToUserInput(agentId: string, requestId: string, answer: string, wasFreeform: boolean): Promise<IpcCommandResult<'agent:respond-user-input'>>;
   respondToElicitation(agentId: string, requestId: string, action: 'accept' | 'decline' | 'cancel', content?: Record<string, unknown>): Promise<IpcCommandResult<'agent:respond-elicitation'>>;
-  resolveSandboxBlock(agentId: string, requestId: string, decision: 'allow-once' | 'allow-for-session' | 'disable'): Promise<IpcCommandResult<'agent:resolve-sandbox'>>;
-  disableSandbox(agentId: string): Promise<{ ok?: boolean; error?: string }>;
+  resolveSandboxBlock(...args: IpcCommandArgs<'agent:resolve-sandbox'>): Promise<IpcCommandResult<'agent:resolve-sandbox'>>;
+  disableSandbox(agentId: string): Promise<IpcCommandResult<'agent:disable-sandbox'>>;
   abortAgent(agentId: string): Promise<IpcCommandResult<'agent:abort'>>;
   openAgentCli(agentId: string): Promise<IpcCommandResult<'agent:open-cli'>>;
-  quickLaunchAgent(prompt: string, personaHandle?: string): Promise<IpcCommandResult<'agent:quick-launch'>>;
-  listAllAgents(): Promise<IpcCommandResult<'agent:list-all'>>;
+  quickLaunchAgent(...args: IpcCommandArgs<'agent:quick-launch'>): Promise<IpcCommandResult<'agent:quick-launch'>>;
   listAgentPage(request?: import('./paging').AgentPageRequest): Promise<IpcCommandResult<'agent:list-page'>>;
+  /** Every prompt still waiting for the user, across all agents. */
+  getPendingInteractions(): Promise<IpcCommandResult<'agent:pending-interactions'>>;
   getAgent(agentId: string): Promise<IpcCommandResult<'agent:get'>>;
   getAgentHistoryPage(agentId: string, request?: import('./paging').PageRequest): Promise<IpcCommandResult<'agent:history-page'>>;
   deleteAgentSession(agentId: string): Promise<IpcCommandResult<'agent:delete-session'>>;
-  launchCloudAgent(spaceId: string, prompt: string): Promise<IpcCommandResult<'agent:launch-cloud'>>;
   getCloudJobStatus(agentId: string): Promise<IpcCommandResult<'agent:cloud-status'>>;
-  getAgentHistory(agentId: string): Promise<IpcCommandResult<'agent:get-history'>>;
-  getAgentWorkingDir(agentId: string): Promise<string | null>;
+  getAgentWorkingDir(agentId: string): Promise<IpcCommandResult<'agent:get-working-dir'>>;
   setAgentYolo(agentId: string, enabled: boolean): Promise<IpcCommandResult<'agent:set-yolo'>>;
   enableRemote(agentId: string): Promise<IpcCommandResult<'agent:enable-remote'>>;
   disableRemote(agentId: string): Promise<IpcCommandResult<'agent:disable-remote'>>;
@@ -219,13 +194,10 @@ export interface WhimAPI {
   // ── App-level remote ────────────────────────────────────
   setAppRemote(enabled: boolean): Promise<IpcCommandResult<'app:set-remote'>>;
   getAppRemoteStatus(): Promise<IpcCommandResult<'app:get-remote-status'>>;
-  onAppRemoteChanged(callback: (data: { enabled: boolean; agents: Array<{ agentId: string; url?: string }> }) => void): void;
-
-  // ── CLI session ──────────────────────────────────────────
-  launchCliSession(): Promise<IpcCommandResult<'cli:launch-session'>>;
+  onAppRemoteChanged(callback: (data: { enabled: boolean; agents: Array<{ agentId: string; url?: string }> }) => void): () => void;
 
   // ── Chat ─────────────────────────────────────────────────
-  sendChatMessage(agentId: string, prompt: string, attachments?: Array<{ type: 'file'; path: string }>): Promise<IpcCommandResult<'chat:send-message'>>;
+  sendChatMessage(...args: IpcCommandArgs<'chat:send-message'>): Promise<IpcCommandResult<'chat:send-message'>>;
   setChatModel(agentId: string, model: string): Promise<IpcCommandResult<'chat:set-model'>>;
   onChatEvent(agentId: string, callback: (event: ChatEvent) => void): () => void;
 
@@ -234,106 +206,91 @@ export interface WhimAPI {
 
   // ── Window (fire-and-forget) ─────────────────────────────
   hideWindow(): void;
-  expandWindow(): void;
-  collapseWindow(): void;
+  /** Answer `onRequestHide` by keeping the window open, e.g. over a draft. */
+  keepWindowOpen(): void;
   getPinned(): Promise<IpcCommandResult<'window:get-pinned'>>;
   setPinned(pinned: boolean): void;
-  onPinnedChanged(callback: (pinned: boolean) => void): void;
+  onPinnedChanged(callback: (pinned: IpcEventPayload<'window:pinned-changed'>) => void): () => void;
 
   // ── Canvas popout window ─────────────────────────────────
   openCanvasWindow(target: CanvasTarget): void;
   openNewCanvasWindow(target: CanvasTarget): void;
-  onLoadCanvasTarget(callback: (target: CanvasTarget) => void): void;
-  onCanvasWindowClosed(callback: () => void): void;
+  onLoadCanvasTarget(callback: (target: CanvasTarget) => void): () => void;
+  onCanvasWindowClosed(callback: () => void): () => void;
   updateCanvasWindowTitle(title: string): void;
   setCanvasAlwaysOnTop(pinned: boolean): void;
-  getCanvasAlwaysOnTop(): Promise<boolean>;
+  getCanvasAlwaysOnTop(): Promise<IpcCommandResult<'canvas-window:get-always-on-top'>>;
   notifyCanvasThemeChanged(theme: string): void;
-  onCanvasThemeChanged(callback: (theme: string) => void): void;
-  onFontChanged(callback: (font: string) => void): void;
-  onCanvasRequestHide(callback: () => void): void;
+  onCanvasThemeChanged(callback: (theme: IpcEventPayload<'canvas-window:theme-changed'>) => void): () => void;
+  onFontChanged(callback: (font: string) => void): () => void;
+  onCanvasRequestHide(callback: () => void): () => void;
   canvasHideReady(): void;
-  openAgentChatInPanel(data: { agentId: string; agentPrompt: string; agentStatus: string; agentSource?: 'sdk' | 'cli'; spaceId?: string }): void;
-  onOpenAgentChatInPanel(callback: (data: { agentId: string; agentPrompt: string; agentStatus: string; agentSource?: 'sdk' | 'cli'; spaceId?: string }) => void): void;
+  onOpenAgentChatInPanel(callback: (data: IpcEventPayload<'main-window:open-agent-chat'>) => void): () => void;
 
-  /** Cross-window: ask the main window to focus its Agents tab and open the
-   *  sandbox section of the persona editor for the given personaHandle.
-   *  Used by canvas worker-tile sandbox blocks so the user can edit the
-   *  sandbox config without context-switching out of the demo flow. */
+  /** Open Settings at the agent with this handle, to change its sandbox rules. */
   openPersonaSandboxEditor(personaHandle: string): void;
-  onOpenPersonaSandboxEditor(callback: (data: { personaHandle: string }) => void): void;
 
   // ── Canvas child pages ──────────────────────────────────
   createPage(spaceId: string, pageName: string): Promise<{ success: boolean; page: string; error?: string }>;
-  readPage(spaceId: string, pageName: string): Promise<{ content: string; error?: string }>;
-  writePage(spaceId: string, pageName: string, content: string): Promise<{ success?: boolean; error?: string }>;
-  closePage(spaceId: string, pageName: string, content: string): Promise<{ success?: boolean; error?: string }>;
   listPages(spaceId: string): Promise<{ pages: string[]; error?: string }>;
   openPageWindow(target: { kind: 'page'; spaceId: string; page: string; title: string }): void;
   openLink(spaceId: string, url: string): Promise<{ action: string; error?: string }>;
   resolveLink(spaceId: string, url: string): Promise<IpcCommandResult<'canvas:resolve-link'>>;
 
   // ── Settings popout window ──────────────────────────────
-  openSettingsWindow(): void;
-  /** Fired on the settings window when it's re-shown, so it can reload
-   *  every setting instead of displaying state cached at app start. */
-  onSettingsRefresh(callback: () => void): void;
+  openSettingsWindow(target?: SettingsTarget): void;
+  /** Fired on the settings window when it's re-shown, so it can reload every
+   *  setting instead of displaying old values, and go where it was asked to. */
+  onSettingsRefresh(callback: (target: SettingsTarget) => void): () => void;
   /** Fired on every window when the hotkey config changes. */
-  onHotkeysChanged(callback: () => void): void;
+  onHotkeysChanged(callback: () => void): () => void;
 
   // ── Window / workspace events ────────────────────────────
-  onWindowShown(callback: (data: IpcEventPayload<'window:shown'>) => void): void;
-  onWindowToggle(callback: (data: IpcEventPayload<'window:toggle'>) => void): void;
-  onRequestHide(callback: () => void): void;
-  onWorkspaceCommitted(callback: () => void): void;
-  onWorkspaceChanged(callback: (path: string | null) => void): void;
-  onSpaceTitleUpdated(callback: (data: IpcEventPayload<'space:title-updated'>) => void): void;
-  onSpaceDeleted(callback: (data: IpcEventPayload<'space:deleted'>) => void): void;
-  onSpaceIndexChanged(callback: (data: IpcEventPayload<'space:index-changed'>) => void): void;
+  onWindowShown(callback: (data: IpcEventPayload<'window:shown'>) => void): () => void;
+  onWindowToggle(callback: (data: IpcEventPayload<'window:toggle'>) => void): () => void;
+  onRequestHide(callback: () => void): () => void;
+  onWorkspaceCommitted(callback: () => void): () => void;
+  onWorkspaceChanged(callback: (path: IpcEventPayload<'workspace:changed'>) => void): () => void;
+  onSpaceTitleUpdated(callback: (data: IpcEventPayload<'space:title-updated'>) => void): () => void;
+  onSpaceDeleted(callback: (data: IpcEventPayload<'space:deleted'>) => void): () => void;
+  onSpaceIndexChanged(callback: (data: IpcEventPayload<'space:index-changed'>) => void): () => void;
 
   // ── Agent events ─────────────────────────────────────────
-  onAgentStatusChanged(callback: (data: IpcEventPayload<'agent:status-changed'>) => void): void;
-  onAgentApprovalNeeded(callback: (data: IpcEventPayload<'agent:approval-needed'>) => void): void;
-  onAgentApprovalResolved(callback: (data: IpcEventPayload<'agent:approval-resolved'>) => void): void;
-  onAgentUserInputRequested(callback: (data: IpcEventPayload<'agent:user-input-requested'>) => void): void;
-  onAgentUserInputResolved(callback: (data: IpcEventPayload<'agent:user-input-resolved'>) => void): void;
-  onAgentElicitationRequested(callback: (data: IpcEventPayload<'agent:elicitation-requested'>) => void): void;
-  onAgentElicitationResolved(callback: (data: IpcEventPayload<'agent:elicitation-resolved'>) => void): void;
-  onAgentSandboxBlocked(callback: (data: IpcEventPayload<'agent:sandbox-blocked'>) => void): void;
-  onAgentSandboxResolved(callback: (data: IpcEventPayload<'agent:sandbox-resolved'>) => void): void;
-  onAgentCompleted(callback: (data: IpcEventPayload<'agent:completed'>) => void): void;
-  onAgentYoloChanged(callback: (data: IpcEventPayload<'agent:yolo-changed'>) => void): void;
-  onAgentRemoteChanged(callback: (data: IpcEventPayload<'agent:remote-changed'>) => void): void;
-  onNotificationApprovalClicked(callback: (data: IpcEventPayload<'notification:approval-clicked'>) => void): void;
-  onAgentPresenceStarted(callback: (data: IpcEventPayload<'agent:presence-started'>) => void): void;
-  onAgentPresenceEnded(callback: (data: IpcEventPayload<'agent:presence-ended'>) => void): void;
-  onAgentReplyReady(callback: (data: IpcEventPayload<'agent:reply-ready'>) => void): void;
+  onAgentStatusChanged(callback: (data: IpcEventPayload<'agent:status-changed'>) => void): () => void;
+  onAgentApprovalNeeded(callback: (data: IpcEventPayload<'agent:approval-needed'>) => void): () => void;
+  onAgentApprovalResolved(callback: (data: IpcEventPayload<'agent:approval-resolved'>) => void): () => void;
+  onAgentUserInputRequested(callback: (data: IpcEventPayload<'agent:user-input-requested'>) => void): () => void;
+  onAgentUserInputResolved(callback: (data: IpcEventPayload<'agent:user-input-resolved'>) => void): () => void;
+  onAgentElicitationRequested(callback: (data: IpcEventPayload<'agent:elicitation-requested'>) => void): () => void;
+  onAgentElicitationResolved(callback: (data: IpcEventPayload<'agent:elicitation-resolved'>) => void): () => void;
+  onAgentSandboxBlocked(callback: (data: IpcEventPayload<'agent:sandbox-blocked'>) => void): () => void;
+  onAgentSandboxResolved(callback: (data: IpcEventPayload<'agent:sandbox-resolved'>) => void): () => void;
+  onAgentCompleted(callback: (data: IpcEventPayload<'agent:completed'>) => void): () => void;
+  onAgentYoloChanged(callback: (data: IpcEventPayload<'agent:yolo-changed'>) => void): () => void;
+  onAgentRemoteChanged(callback: (data: IpcEventPayload<'agent:remote-changed'>) => void): () => void;
+  onAgentPresenceStarted(callback: (data: IpcEventPayload<'agent:presence-started'>) => void): () => void;
+  onAgentPresenceEnded(callback: (data: IpcEventPayload<'agent:presence-ended'>) => void): () => void;
   onCanvasContentUpdated(callback: (data: IpcEventPayload<'canvas:content-updated'>) => void): () => void;
   /** Fires when a run publishes or updates an artifact. */
   onCanvasArtifactPublished(callback: (data: IpcEventPayload<'canvas-artifact:published'>) => void): () => void;
 
   // ── Space events ────────────────────────────────────────
-  onSpaceProcessed(callback: (id: string) => void): void;
-  onRecurrenceResult(callback: (spaceId: string, result: RecurrenceResult) => void): void;
-  onRecurrenceApplied(callback: (spaceId: string) => void): void;
-  onRecallHint(callback: (spaceId: string, match: RecallMatch) => void): void;
+  onSpaceProcessed(callback: (data: IpcEventPayload<'space:processed'>) => void): () => void;
+  onRecurrenceResult(callback: (data: IpcEventPayload<'space:recurrence'>) => void): () => void;
+  onRecurrenceApplied(callback: (data: IpcEventPayload<'space:recurrence-applied'>) => void): () => void;
+  onRecallHint(callback: (data: IpcEventPayload<'space:recall'>) => void): () => void;
 
   // ── Skills ──────────────────────────────────────────────
   listSkills(): Promise<IpcCommandResult<'skill:list'>>;
-  readSkill(skillId: string): Promise<IpcCommandResult<'skill:read'>>;
-  writeSkill(skillId: string, frontmatter: Record<string, unknown>, body: string): Promise<IpcCommandResult<'skill:write'>>;
   createSkill(name: string): Promise<IpcCommandResult<'skill:create'>>;
   createSkillFromPrompt(description: string): Promise<IpcCommandResult<'skill:create-from-prompt'>>;
   deleteSkill(skillId: string): Promise<IpcCommandResult<'skill:delete'>>;
   openSkillFolder(skillId: string): Promise<IpcCommandResult<'skill:open-folder'>>;
-  createSpaceFromSkill(skillId: string): Promise<IpcCommandResult<'skill:create-space'>>;
-  launchSkill(skillId: string): Promise<IpcCommandResult<'skill:launch'>>;
   invokeSkill(input: IpcCommandArgs<'skill:invoke'>[0]): Promise<IpcCommandResult<'skill:invoke'>>;
   setSkillSchedule(skillId: string, frequency: SkillScheduleFrequency, time: string, day: number | null, options?: ScheduleOptions): Promise<IpcCommandResult<'skill:set-schedule'>>;
   listSkillScheduleSources(): Promise<IpcCommandResult<'skill:schedule-sources'>>;
   clearSkillSchedule(skillId: string): Promise<IpcCommandResult<'skill:clear-schedule'>>;
-  setSkillCanvas(skillId: string, canvas: string | null, spaceMode: 'new' | 'reuse' | null): Promise<IpcCommandResult<'skill:set-canvas'>>;
-  onSkillsChanged(callback: () => void): void;
+  onSkillsChanged(callback: () => void): () => void;
 
   // ── Updates ──────────────────────────────────────────────
   onUpdateStateChanged(callback: (state: UpdateState) => void): () => void;
@@ -343,8 +300,8 @@ export interface WhimAPI {
   getUpdateState(): Promise<UpdateState>;
   openUpdateLog(): Promise<{ ok: true } | { error: string }>;
 
-  // ── Platform ─────────────────────────────────────────────
-  getPlatform(): string;
+  /** Absolute path of a file the user picked or dropped. Missing in a browser, which never learns it. */
+  getPathForFile?(file: File): string;
 }
 
 // ---------------------------------------------------------------------------
@@ -369,39 +326,31 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
     removeListener: (channel: string, listener: (event: unknown, ...args: any[]) => void) =>
       transport.removeListener(channel, listener),
   };
+  /** Listen for an event until the returned function is called. */
+  function subscribe<Args extends unknown[]>(channel: string, callback: (...args: Args) => void): () => void {
+    const listener = (_event: unknown, ...args: any[]) => callback(...(args as Args));
+    ipcRenderer.on(channel, listener);
+    return () => { ipcRenderer.removeListener(channel, listener); };
+  }
   const api: WhimAPI = {
     getStorageStatus: () => ipcRenderer.invoke('storage:status'),
     rendererReady: () => ipcRenderer.send('window:renderer-ready'),
-    onEditorFlushRequest: callback => {
-      const listener = (_event: unknown, request: import('./ipc-contract').EditorFlushRequest) => callback(request);
-      ipcRenderer.on('lifecycle:flush-request', listener);
-      return () => ipcRenderer.removeListener('lifecycle:flush-request', listener);
-    },
+    onEditorFlushRequest: callback => subscribe('lifecycle:flush-request', callback),
     respondEditorFlush: result => ipcRenderer.send('lifecycle:flush-result', result),
-    onEditorFlushReleased: callback => {
-      const listener = (_event: unknown, token: string) => callback(token);
-      ipcRenderer.on('lifecycle:flush-released', listener);
-      return () => ipcRenderer.removeListener('lifecycle:flush-released', listener);
-    },
+    onEditorFlushReleased: callback => subscribe('lifecycle:flush-released', callback),
     // ── Spaces ──────────────────────────────────────────────
     create: (input) =>
       ipcRenderer.invoke('space:create', input),
-    list: () => ipcRenderer.invoke('space:list'),
     listSpacePage: (request) => ipcRenderer.invoke('space:list-page', request),
     getSpace: (id) => ipcRenderer.invoke('space:get', id),
-    listEventPage: (request) => ipcRenderer.invoke('space:events-page', request),
     listActivityPage: (request) => ipcRenderer.invoke('activity:list-page', request),
     update: (id, updates) =>
       ipcRenderer.invoke('space:update', id, updates),
     delete: (id) => ipcRenderer.invoke('space:delete', id),
     dismissRecurrence: (id) => ipcRenderer.invoke('space:dismiss-recurrence', id),
-    listEvents: (limit?) => ipcRenderer.invoke('space:events', limit),
     activityStats: (windowDays?) => ipcRenderer.invoke('activity:stats', windowDays),
     resolveDate: (dateText) => ipcRenderer.invoke('space:resolve-date', dateText),
-    classifyInput: (text) => ipcRenderer.invoke('space:classify', text),
-    searchSpaces: (query) => ipcRenderer.invoke('space:search', query),
     unarchive: (id) => ipcRenderer.invoke('space:unarchive', id),
-    summarizeTitle: (canvasContent) => ipcRenderer.invoke('space:summarize-title', canvasContent),
 
     // ── Voice ────────────────────────────────────────────────
     transcribe: (audioData) => ipcRenderer.invoke('voice:transcribe', audioData),
@@ -415,7 +364,6 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
     setWebRemoteConfig: (config) => ipcRenderer.invoke('web-remote:set-config', config),
     regenerateWebRemoteToken: () => ipcRenderer.invoke('web-remote:regenerate-token'),
     revokeWebRemoteDevice: (deviceId) => ipcRenderer.invoke('web-remote:revoke-device', deviceId),
-    listWebRemoteInterfaces: () => ipcRenderer.invoke('web-remote:list-interfaces'),
 
     // ── Hotkeys ──────────────────────────────────────────────
     getHotkeys: () => ipcRenderer.invoke('hotkeys:get'),
@@ -428,16 +376,8 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
     signInToGitHub: (method) => ipcRenderer.invoke('auth:sign-in', method),
     cancelGitHubSignIn: () => ipcRenderer.invoke('auth:cancel-sign-in'),
     signOutOfGitHub: () => ipcRenderer.invoke('auth:sign-out'),
-    onAuthChanged: (callback) => {
-      const handler = (_event: unknown, state: IpcEventPayload<'auth:changed'>) => callback(state);
-      ipcRenderer.on('auth:changed', handler);
-      return () => { ipcRenderer.removeListener('auth:changed', handler); };
-    },
-    onSignInProgress: (callback) => {
-      const handler = (_event: unknown, progress: IpcEventPayload<'auth:sign-in-progress'>) => callback(progress);
-      ipcRenderer.on('auth:sign-in-progress', handler);
-      return () => { ipcRenderer.removeListener('auth:sign-in-progress', handler); };
-    },
+    onAuthChanged: (callback) => subscribe('auth:changed', callback),
+    onSignInProgress: (callback) => subscribe('auth:sign-in-progress', callback),
     listModels: () => ipcRenderer.invoke('models:list'),
     listModelsDetailed: () => ipcRenderer.invoke('models:list-detailed'),
 
@@ -457,10 +397,6 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
     saveSandboxDefaultPolicy: (policy) => ipcRenderer.invoke('sandbox:save-default', policy),
     openSandboxConfigPreview: (policy) => ipcRenderer.invoke('sandbox:open-config-preview', policy),
 
-    // ── Sessions ─────────────────────────────────────────────
-    launchSession: (spaceId) => ipcRenderer.invoke('session:launch', spaceId),
-    getActiveSessions: () => ipcRenderer.invoke('session:active-spaces'),
-
     // ── Workspace / Shell ────────────────────────────────────
     selectWorkspace: () => ipcRenderer.invoke('workspace:select'),
     clearWorkspace: () => ipcRenderer.invoke('workspace:clear'),
@@ -474,27 +410,23 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
     cycleProfile: () => ipcRenderer.invoke('profiles:cycle'),
     updateProfile: (id, patch) => ipcRenderer.invoke('profiles:update', id, patch),
     removeProfile: (id) => ipcRenderer.invoke('profiles:remove', id),
-    onProfilesChanged: (callback) => {
-      ipcRenderer.on('profiles:changed', (_event: unknown, state: any) => callback(state));
-    },
+    onProfilesChanged: (callback) => subscribe('profiles:changed', callback),
 
     // ── Git sync ────────────────────────────────────────────
     gitSyncStatus: () => ipcRenderer.invoke('workspace:git-status'),
     gitPush: () => ipcRenderer.invoke('workspace:git-push'),
     gitPull: () => ipcRenderer.invoke('workspace:git-pull'),
-    onGitSyncChanged: (callback) => {
-      ipcRenderer.on('workspace:git-sync-changed', (_event: unknown, status: any) => callback(status));
-    },
+    startHistory: () => ipcRenderer.invoke('workspace:git-init'),
+    onGitSyncChanged: (callback) => subscribe('workspace:git-sync-changed', callback),
 
     // ── Canvas ───────────────────────────────────────────────
     readCanvas: (spaceId) => ipcRenderer.invoke('canvas:read', spaceId),
     canvasHasContent: (spaceId) => ipcRenderer.invoke('canvas:has-content', spaceId),
-    writeCanvas: (spaceId, content) => ipcRenderer.invoke('canvas:write', spaceId, content),
-    closeCanvas: (spaceId, content) => ipcRenderer.invoke('canvas:close', spaceId, content),
+    writeCanvas: (...args) => ipcRenderer.invoke('canvas:write', ...args),
+    closeCanvas: (...args) => ipcRenderer.invoke('canvas:close', ...args),
     canvasHistory: (spaceId) => ipcRenderer.invoke('canvas:history', spaceId),
     canvasRestore: (spaceId, sha) => ipcRenderer.invoke('canvas:restore', spaceId, sha),
     canvasPreviewVersion: (spaceId, sha) => ipcRenderer.invoke('canvas:preview-version', spaceId, sha),
-    readActivityLog: (spaceId) => ipcRenderer.invoke('canvas:read-activity-log', spaceId),
     pasteFile: (spaceId, filename, dataArray) =>
       ipcRenderer.invoke('canvas:paste-file', spaceId, filename, dataArray),
     readFile: (spaceId, relativePath) =>
@@ -505,7 +437,6 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
       ipcRenderer.invoke('canvas:get-agent-state', spaceId),
 
     // ── Canvas export / sharing ──────────────────────────────
-    exportCanvas: (spaceId, format) => ipcRenderer.invoke('canvas:export', spaceId, format),
     shareCanvas: (spaceId, format) => ipcRenderer.invoke('canvas:share', spaceId, format),
     exportCanvasToDestination: (spaceId, destinationId, format) =>
       ipcRenderer.invoke('canvas:export-to-destination', spaceId, destinationId, format),
@@ -519,8 +450,6 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
     selectFolder: (options) => ipcRenderer.invoke('dialog:select-folder', options),
 
     // ── Agent ────────────────────────────────────────────────
-    launchAgent: (spaceId, selectedText, anchor, options?) =>
-      ipcRenderer.invoke('agent:launch', spaceId, selectedText, anchor, options),
     launchDocumentAgent: (spaceId, options?) =>
       ipcRenderer.invoke('agent:launch-document', spaceId, options),
     launchCommentAgent: (spaceId, commentBody, quotedText, anchor, personaHandle, threadId) =>
@@ -541,21 +470,16 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
       ipcRenderer.invoke('agent:abort', agentId),
     openAgentCli: (agentId) =>
       ipcRenderer.invoke('agent:open-cli', agentId),
-    quickLaunchAgent: (prompt, personaHandle) =>
-      ipcRenderer.invoke('agent:quick-launch', prompt, personaHandle),
+    quickLaunchAgent: (prompt, personaHandle, options) =>
+      ipcRenderer.invoke('agent:quick-launch', prompt, personaHandle, options),
     listAgentPage: (request) => ipcRenderer.invoke('agent:list-page', request),
+    getPendingInteractions: () => ipcRenderer.invoke('agent:pending-interactions'),
     getAgent: (agentId) => ipcRenderer.invoke('agent:get', agentId),
     getAgentHistoryPage: (agentId, request) => ipcRenderer.invoke('agent:history-page', agentId, request),
-    listAllAgents: () =>
-      ipcRenderer.invoke('agent:list-all'),
     deleteAgentSession: (agentId) =>
       ipcRenderer.invoke('agent:delete-session', agentId),
-    launchCloudAgent: (spaceId, prompt) =>
-      ipcRenderer.invoke('agent:launch-cloud', spaceId, prompt),
     getCloudJobStatus: (agentId) =>
       ipcRenderer.invoke('agent:cloud-status', agentId),
-    getAgentHistory: (agentId) =>
-      ipcRenderer.invoke('agent:get-history', agentId),
     getAgentWorkingDir: (agentId) =>
       ipcRenderer.invoke('agent:get-working-dir', agentId),
     setAgentYolo: (agentId, enabled) =>
@@ -574,248 +498,115 @@ export function createWhimAPI(transport: IpcTransport): WhimAPI {
       ipcRenderer.invoke('app:set-remote', enabled),
     getAppRemoteStatus: () =>
       ipcRenderer.invoke('app:get-remote-status'),
-    onAppRemoteChanged: (callback) => {
-      ipcRenderer.on('app:remote-changed', (_event: unknown, data: any) => callback(data));
-    },
-
-    // ── CLI session ──────────────────────────────────────────
-    launchCliSession: () =>
-      ipcRenderer.invoke('cli:launch-session'),
+    onAppRemoteChanged: (callback) => subscribe('app:remote-changed', callback),
 
     // ── Chat ─────────────────────────────────────────────────
     sendChatMessage: (agentId, prompt, attachments?) =>
       ipcRenderer.invoke('chat:send-message', agentId, prompt, attachments),
     setChatModel: (agentId, model) =>
       ipcRenderer.invoke('chat:set-model', agentId, model),
-    onChatEvent: (agentId, callback) => {
-      const channel = `chat:event:${agentId}`;
-      const handler = (_event: unknown, data: ChatEvent) => callback(data);
-      ipcRenderer.on(channel, handler);
-      return () => { ipcRenderer.removeListener(channel, handler); };
-    },
+    onChatEvent: (agentId, callback) => subscribe(`chat:event:${agentId}`, callback),
 
     // ── Sub-agents ───────────────────────────────────────────
     subagentAPI: {
-      list: (parentAgentId) =>
-        ipcRenderer.invoke('subagent:list', parentAgentId),
-      listPersisted: (parentAgentId) =>
-        ipcRenderer.invoke('subagent:list-persisted', parentAgentId),
       read: (parentAgentId, agentId) =>
         ipcRenderer.invoke('subagent:read', parentAgentId, agentId),
       write: (parentAgentId, agentId, message) =>
         ipcRenderer.invoke('subagent:write', parentAgentId, agentId, message),
       cancel: (parentAgentId, agentId) =>
         ipcRenderer.invoke('subagent:cancel', parentAgentId, agentId),
-      onChanged: (parentAgentId, callback) => {
-        const channel = `subagent:changed:${parentAgentId}`;
-        const handler = () => callback();
-        ipcRenderer.on(channel, handler);
-        return () => { ipcRenderer.removeListener(channel, handler); };
-      },
+      onChanged: (parentAgentId, callback) => subscribe(`subagent:changed:${parentAgentId}`, callback),
     },
 
     // ── Window (fire-and-forget) ─────────────────────────────
     hideWindow: () => ipcRenderer.send('window:hide'),
-    expandWindow: () => ipcRenderer.send('window:expand'),
-    collapseWindow: () => ipcRenderer.send('window:collapse'),
+    keepWindowOpen: () => ipcRenderer.send('window:keep-open'),
     getPinned: () => ipcRenderer.invoke('window:get-pinned'),
     setPinned: (pinned) => ipcRenderer.send('window:set-pinned', pinned),
-    onPinnedChanged: (callback) => {
-      ipcRenderer.on('window:pinned-changed', (_event: unknown, pinned: boolean) => callback(pinned));
-    },
+    onPinnedChanged: (callback) => subscribe('window:pinned-changed', callback),
 
     // ── Canvas popout window ─────────────────────────────────
     openCanvasWindow: (target) => ipcRenderer.send('canvas-window:open', target),
     openNewCanvasWindow: (target) => ipcRenderer.send('canvas-window:open-new', target),
-    onLoadCanvasTarget: (callback) => {
-      ipcRenderer.on('canvas-window:load-target', (_event: unknown, target: CanvasTarget) => callback(target));
-    },
-    onCanvasWindowClosed: (callback) => {
-      ipcRenderer.on('canvas-window:closed', callback);
-    },
+    onLoadCanvasTarget: (callback) => subscribe('canvas-window:load-target', callback),
+    onCanvasWindowClosed: (callback) => subscribe('canvas-window:closed', callback),
     updateCanvasWindowTitle: (title) => ipcRenderer.send('canvas-window:update-title', title),
     setCanvasAlwaysOnTop: (pinned) => ipcRenderer.send('canvas-window:set-always-on-top', pinned),
     getCanvasAlwaysOnTop: () => ipcRenderer.invoke('canvas-window:get-always-on-top'),
     notifyCanvasThemeChanged: (theme) => ipcRenderer.send('canvas-window:theme-changed', theme),
-    onCanvasThemeChanged: (callback) => {
-      ipcRenderer.on('canvas-window:theme-changed', (_event: unknown, theme: string) => callback(theme));
-    },
-    onFontChanged: (callback) => {
-      ipcRenderer.on('settings:font-changed', (_event: unknown, payload: IpcEventPayload<'settings:font-changed'>) => callback(payload.font));
-    },
-    onCanvasRequestHide: (callback) => {
-      ipcRenderer.on('canvas-window:request-hide', () => callback());
-    },
+    onCanvasThemeChanged: (callback) => subscribe('canvas-window:theme-changed', callback),
+    onFontChanged: (callback) => subscribe<[IpcEventPayload<'settings:font-changed'>]>('settings:font-changed', (payload) => callback(payload.font)),
+    onCanvasRequestHide: (callback) => subscribe('canvas-window:request-hide', callback),
     canvasHideReady: () => ipcRenderer.send('canvas-window:hide-ready'),
-    openAgentChatInPanel: (data) => ipcRenderer.send('main-window:open-agent-chat', data),
-    onOpenAgentChatInPanel: (callback) => {
-      ipcRenderer.on('main-window:open-agent-chat', (_event: unknown, data: { agentId: string; agentPrompt: string; agentStatus: string; agentSource?: 'sdk' | 'cli'; spaceId?: string }) => callback(data));
-    },
-    openPersonaSandboxEditor: (personaHandle) =>
-      ipcRenderer.send('main-window:open-persona-sandbox-editor', { personaHandle }),
-    onOpenPersonaSandboxEditor: (callback) => {
-      ipcRenderer.on(
-        'main-window:open-persona-sandbox-editor',
-        (_event: unknown, data: { personaHandle: string }) => callback(data),
-      );
-    },
+    onOpenAgentChatInPanel: (callback) => subscribe('main-window:open-agent-chat', callback),
+    openPersonaSandboxEditor: (personaHandle) => ipcRenderer.send('settings-window:open', { agent: personaHandle }),
 
     // ── Canvas child pages ──────────────────────────────────
     createPage: (spaceId, pageName) => ipcRenderer.invoke('canvas:create-page', spaceId, pageName),
-    readPage: (spaceId, pageName) => ipcRenderer.invoke('canvas:read-page', spaceId, pageName),
-    writePage: (spaceId, pageName, content) => ipcRenderer.invoke('canvas:write-page', spaceId, pageName, content),
-    closePage: (spaceId, pageName, content) => ipcRenderer.invoke('canvas:close-page', spaceId, pageName, content),
     listPages: (spaceId) => ipcRenderer.invoke('canvas:list-pages', spaceId),
     openPageWindow: (target) => ipcRenderer.send('canvas-window:open-page', target),
     openLink: (spaceId, url) => ipcRenderer.invoke('canvas:open-link', spaceId, url),
     resolveLink: (spaceId, url) => ipcRenderer.invoke('canvas:resolve-link', spaceId, url),
 
     // ── Settings popout window ──────────────────────────────
-    openSettingsWindow: () => ipcRenderer.send('settings-window:open'),
-    onSettingsRefresh: (callback) => {
-      ipcRenderer.on('settings-window:refresh', () => callback());
-    },
-    onHotkeysChanged: (callback) => {
-      ipcRenderer.on('hotkeys:changed', () => callback());
-    },
+    openSettingsWindow: (target) => ipcRenderer.send('settings-window:open', target),
+    onSettingsRefresh: (callback) => subscribe('settings-window:refresh', callback),
+    onHotkeysChanged: (callback) => subscribe('hotkeys:changed', callback),
 
     // ── Window / workspace events ────────────────────────────
-    onWindowShown: (callback) => {
-      ipcRenderer.on('window:shown', (_event: unknown, data: IpcEventPayload<'window:shown'>) => callback(data));
-    },
-    onWindowToggle: (callback) => {
-      ipcRenderer.on('window:toggle', (_event: unknown, data: IpcEventPayload<'window:toggle'>) => callback(data));
-    },
-    onRequestHide: (callback) => {
-      ipcRenderer.on('window:request-hide', callback);
-    },
-    onWorkspaceCommitted: (callback) => {
-      ipcRenderer.on('workspace:committed', callback);
-    },
-    onWorkspaceChanged: (callback) => {
-      ipcRenderer.on('workspace:changed', (_event: unknown, path: string | null) => callback(path));
-    },
-    onSpaceTitleUpdated: (callback) => {
-      ipcRenderer.on('space:title-updated', (_event: unknown, data: IpcEventPayload<'space:title-updated'>) => callback(data));
-    },
-    onSpaceDeleted: (callback) => {
-      ipcRenderer.on('space:deleted', (_event: unknown, data: IpcEventPayload<'space:deleted'>) => callback(data));
-    },
-    onSpaceIndexChanged: (callback) => {
-      ipcRenderer.on('space:index-changed', (_event: unknown, data: IpcEventPayload<'space:index-changed'>) => callback(data));
-    },
+    onWindowShown: (callback) => subscribe('window:shown', callback),
+    onWindowToggle: (callback) => subscribe('window:toggle', callback),
+    onRequestHide: (callback) => subscribe('window:request-hide', callback),
+    onWorkspaceCommitted: (callback) => subscribe('workspace:committed', callback),
+    onWorkspaceChanged: (callback) => subscribe('workspace:changed', callback),
+    onSpaceTitleUpdated: (callback) => subscribe('space:title-updated', callback),
+    onSpaceDeleted: (callback) => subscribe('space:deleted', callback),
+    onSpaceIndexChanged: (callback) => subscribe('space:index-changed', callback),
 
     // ── Agent events ─────────────────────────────────────────
-    onAgentStatusChanged: (callback) => {
-      ipcRenderer.on('agent:status-changed', (_event: unknown, data: IpcEventPayload<'agent:status-changed'>) => callback(data));
-    },
-    onAgentApprovalNeeded: (callback) => {
-      ipcRenderer.on('agent:approval-needed', (_event: unknown, data: IpcEventPayload<'agent:approval-needed'>) => callback(data));
-    },
-    onAgentApprovalResolved: (callback) => {
-      ipcRenderer.on('agent:approval-resolved', (_event: unknown, data: IpcEventPayload<'agent:approval-resolved'>) => callback(data));
-    },
-    onAgentUserInputRequested: (callback) => {
-      ipcRenderer.on('agent:user-input-requested', (_event: unknown, data: IpcEventPayload<'agent:user-input-requested'>) => callback(data));
-    },
-    onAgentUserInputResolved: (callback) => {
-      ipcRenderer.on('agent:user-input-resolved', (_event: unknown, data: IpcEventPayload<'agent:user-input-resolved'>) => callback(data));
-    },
-    onAgentElicitationRequested: (callback) => {
-      ipcRenderer.on('agent:elicitation-requested', (_event: unknown, data: IpcEventPayload<'agent:elicitation-requested'>) => callback(data));
-    },
-    onAgentElicitationResolved: (callback) => {
-      ipcRenderer.on('agent:elicitation-resolved', (_event: unknown, data: IpcEventPayload<'agent:elicitation-resolved'>) => callback(data));
-    },
-    onAgentSandboxBlocked: (callback) => {
-      ipcRenderer.on('agent:sandbox-blocked', (_event: unknown, data: IpcEventPayload<'agent:sandbox-blocked'>) => callback(data));
-    },
-    onAgentSandboxResolved: (callback) => {
-      ipcRenderer.on('agent:sandbox-resolved', (_event: unknown, data: IpcEventPayload<'agent:sandbox-resolved'>) => callback(data));
-    },
-    onAgentCompleted: (callback) => {
-      ipcRenderer.on('agent:completed', (_event: unknown, data: IpcEventPayload<'agent:completed'>) => callback(data));
-    },
-    onAgentYoloChanged: (callback) => {
-      ipcRenderer.on('agent:yolo-changed', (_event: unknown, data: IpcEventPayload<'agent:yolo-changed'>) => callback(data));
-    },
-    onAgentRemoteChanged: (callback) => {
-      ipcRenderer.on('agent:remote-changed', (_event: unknown, data: IpcEventPayload<'agent:remote-changed'>) => callback(data));
-    },
-    onNotificationApprovalClicked: (callback) => {
-      ipcRenderer.on('notification:approval-clicked', (_event: unknown, data: IpcEventPayload<'notification:approval-clicked'>) => callback(data));
-    },
-    onAgentPresenceStarted: (callback) => {
-      ipcRenderer.on('agent:presence-started', (_event: unknown, data: IpcEventPayload<'agent:presence-started'>) => callback(data));
-    },
-    onAgentPresenceEnded: (callback) => {
-      ipcRenderer.on('agent:presence-ended', (_event: unknown, data: IpcEventPayload<'agent:presence-ended'>) => callback(data));
-    },
-    onAgentReplyReady: (callback) => {
-      ipcRenderer.on('agent:reply-ready', (_event: unknown, data: IpcEventPayload<'agent:reply-ready'>) => callback(data));
-    },
-    onCanvasContentUpdated: (callback) => {
-      const channel = 'canvas:content-updated';
-      const handler = (_event: unknown, data: IpcEventPayload<'canvas:content-updated'>) => callback(data);
-      ipcRenderer.on(channel, handler);
-      return () => { ipcRenderer.removeListener(channel, handler); };
-    },
-    onCanvasArtifactPublished: (callback) => {
-      const channel = 'canvas-artifact:published';
-      const handler = (_event: unknown, data: IpcEventPayload<'canvas-artifact:published'>) => callback(data);
-      ipcRenderer.on(channel, handler);
-      return () => { ipcRenderer.removeListener(channel, handler); };
-    },
+    onAgentStatusChanged: (callback) => subscribe('agent:status-changed', callback),
+    onAgentApprovalNeeded: (callback) => subscribe('agent:approval-needed', callback),
+    onAgentApprovalResolved: (callback) => subscribe('agent:approval-resolved', callback),
+    onAgentUserInputRequested: (callback) => subscribe('agent:user-input-requested', callback),
+    onAgentUserInputResolved: (callback) => subscribe('agent:user-input-resolved', callback),
+    onAgentElicitationRequested: (callback) => subscribe('agent:elicitation-requested', callback),
+    onAgentElicitationResolved: (callback) => subscribe('agent:elicitation-resolved', callback),
+    onAgentSandboxBlocked: (callback) => subscribe('agent:sandbox-blocked', callback),
+    onAgentSandboxResolved: (callback) => subscribe('agent:sandbox-resolved', callback),
+    onAgentCompleted: (callback) => subscribe('agent:completed', callback),
+    onAgentYoloChanged: (callback) => subscribe('agent:yolo-changed', callback),
+    onAgentRemoteChanged: (callback) => subscribe('agent:remote-changed', callback),
+    onAgentPresenceStarted: (callback) => subscribe('agent:presence-started', callback),
+    onAgentPresenceEnded: (callback) => subscribe('agent:presence-ended', callback),
+    onCanvasContentUpdated: (callback) => subscribe('canvas:content-updated', callback),
+    onCanvasArtifactPublished: (callback) => subscribe('canvas-artifact:published', callback),
 
     // ── Space events ────────────────────────────────────────
-    onSpaceProcessed: (callback) => {
-      ipcRenderer.on('space:processed', (_event: unknown, id: string) => callback(id));
-    },
-    onRecurrenceResult: (callback) => {
-      ipcRenderer.on('space:recurrence', (_event: unknown, spaceId: string, result: RecurrenceResult) => callback(spaceId, result));
-    },
-    onRecurrenceApplied: (callback) => {
-      ipcRenderer.on('space:recurrence-applied', (_event: unknown, spaceId: string) => callback(spaceId));
-    },
-    onRecallHint: (callback) => {
-      ipcRenderer.on('space:recall', (_event: unknown, spaceId: string, match: RecallMatch) => callback(spaceId, match));
-    },
+    onSpaceProcessed: (callback) => subscribe('space:processed', callback),
+    onRecurrenceResult: (callback) => subscribe('space:recurrence', callback),
+    onRecurrenceApplied: (callback) => subscribe('space:recurrence-applied', callback),
+    onRecallHint: (callback) => subscribe('space:recall', callback),
 
     // ── Skills ──────────────────────────────────────────────
     listSkills: () => ipcRenderer.invoke('skill:list'),
-    readSkill: (skillId) => ipcRenderer.invoke('skill:read', skillId),
-    writeSkill: (skillId, frontmatter, body) => ipcRenderer.invoke('skill:write', skillId, frontmatter, body),
     createSkill: (name) => ipcRenderer.invoke('skill:create', name),
     createSkillFromPrompt: (description) => ipcRenderer.invoke('skill:create-from-prompt', description),
     deleteSkill: (skillId) => ipcRenderer.invoke('skill:delete', skillId),
     openSkillFolder: (skillId) => ipcRenderer.invoke('skill:open-folder', skillId),
-    createSpaceFromSkill: (skillId) => ipcRenderer.invoke('skill:create-space', skillId),
-    launchSkill: (skillId) => ipcRenderer.invoke('skill:launch', skillId),
     invokeSkill: (input) => ipcRenderer.invoke('skill:invoke', input),
     setSkillSchedule: (skillId, frequency, time, day, options) => ipcRenderer.invoke('skill:set-schedule', skillId, frequency, time, day, options),
     listSkillScheduleSources: () => ipcRenderer.invoke('skill:schedule-sources'),
     clearSkillSchedule: (skillId) => ipcRenderer.invoke('skill:clear-schedule', skillId),
-    setSkillCanvas: (skillId, canvas, spaceMode) => ipcRenderer.invoke('skill:set-canvas', skillId, canvas, spaceMode),
-    onSkillsChanged: (callback) => {
-      ipcRenderer.on('skills:changed', callback);
-    },
+    onSkillsChanged: (callback) => subscribe('skills:changed', callback),
 
     // ── Updates ──────────────────────────────────────────────
-    onUpdateStateChanged: (callback) => {
-      const handler = (_event: unknown, state: UpdateState) => callback(state);
-      ipcRenderer.on('update:state-changed', handler);
-      return () => { ipcRenderer.removeListener('update:state-changed', handler); };
-    },
+    onUpdateStateChanged: (callback) => subscribe('update:state-changed', callback),
     installUpdate: () => ipcRenderer.invoke('update:install'),
     checkForUpdate: () => ipcRenderer.invoke('update:check'),
     downloadUpdate: () => ipcRenderer.invoke('update:download'),
     getUpdateState: () => ipcRenderer.invoke('update:get-state'),
     openUpdateLog: () => ipcRenderer.invoke('update:open-log'),
-
-    // ── Platform ─────────────────────────────────────────────
-    getPlatform: () => transport.platform,
   };
-
 
   return api;
 }

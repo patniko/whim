@@ -1,3 +1,15 @@
+import type { Transaction } from '@milkdown/kit/prose/state';
+
+/**
+ * Whether the user made this change to the text. Outside changes and Milkdown's
+ * own upkeep, such as renumbering a list, stay out of the undo history. What a
+ * plugin appends counts for the transaction it was appended to.
+ */
+export function isUserEdit(tr: Transaction): boolean {
+  const root = (tr.getMeta('appendedTransaction') as Transaction | undefined) ?? tr;
+  return tr.docChanged && root.docChanged && root.getMeta('addToHistory') !== false;
+}
+
 /**
  * Run a ProseMirror plugin `apply` body with error isolation.
  *

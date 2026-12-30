@@ -11,6 +11,13 @@ const buildDir = buildDirIndex === -1
   : path.resolve(args[buildDirIndex + 1]);
 const { getCopilotPlatformEntrypoints, getBundledSdkRuntimePaths } = require('../dist/main/copilot-runtime-path');
 
+function sqliteBinary(resourcesDirectory, targetPlatform) {
+  return path.join(
+    resourcesDirectory, 'app.asar.unpacked', 'node_modules', 'better-sqlite3', 'prebuilds',
+    `${targetPlatform}-${process.arch}.node`,
+  );
+}
+
 const macDirectory = fs.existsSync(buildDir)
   ? fs.readdirSync(buildDir, { withFileTypes: true })
       .filter((entry) => entry.isDirectory() && entry.name.startsWith('mac'))
@@ -36,7 +43,7 @@ const checks = {
     macDirectory && path.join(macDirectory, 'Contents', 'MacOS', 'whim'),
     macResources && path.join(macResources, 'app.asar'),
     macResources && path.join(macResources, 'assets'),
-    macResources && path.join(macResources, 'app.asar.unpacked', 'node_modules', 'better-sqlite3', 'build', 'Release', 'better_sqlite3.node'),
+    macResources && sqliteBinary(macResources, 'darwin'),
     macCopilotCli,
     macSdkRuntime && macSdkRuntime.executable,
     macSdkRuntime && macSdkRuntime.library,
@@ -45,7 +52,7 @@ const checks = {
     path.join(buildDir, 'win-unpacked', 'whim.exe'),
     path.join(winResources, 'app.asar'),
     path.join(winResources, 'assets'),
-    path.join(winResources, 'app.asar.unpacked', 'node_modules', 'better-sqlite3', 'build', 'Release', 'better_sqlite3.node'),
+    sqliteBinary(winResources, 'win32'),
     winCopilotCli,
     winSdkRuntime.executable,
     winSdkRuntime.library,
@@ -72,37 +79,24 @@ if (cliCheck.status !== 0) {
 }
 
 const appArchive = path.join(platform === 'mac' ? macResources : winResources, 'app.asar');
-const storageCheck = spawnSync(appExecutable, [
-  path.join(__dirname, 'smoke-storage-worker.js'), appArchive,
-], {
-  encoding: 'utf8',
-  env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-  timeout: 30_000,
-});
-if (storageCheck.status !== 0) {
-  throw new Error(`Packaged storage worker failed to start:\n${storageCheck.stderr || storageCheck.error}\n${storageCheck.stdout}`);
-}
-console.log(storageCheck.stdout.trim());
 
-const rendererCheck = spawnSync(appExecutable, [
-  path.join(__dirname, 'verify-renderer-assets.js'), path.join(appArchive, 'dist'),
-], {
-  encoding: 'utf8',
-  env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-});
-if (rendererCheck.status !== 0) {
-  throw new Error(`Packaged renderer graph is incomplete:\n${rendererCheck.stderr || rendererCheck.error}`);
+/** Run a script with the packaged app's own runtime, as the app itself would. */
+function smoke(description, script, target, timeout = 30_000) {
+  const result = spawnSync(appExecutable, [path.join(__dirname, script), target], {
+    encoding: 'utf8',
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    timeout,
+  });
+  if (result.status !== 0) {
+    throw new Error(`Packaged ${description} failed:\n${result.stderr || result.error}\n${result.stdout}`);
+  }
+  console.log(result.stdout.trim());
 }
-console.log(rendererCheck.stdout.trim());
-const sdkCheck = spawnSync(appExecutable, [path.join(__dirname, 'smoke-sdk-runtime.js'), appArchive], {
-  encoding: 'utf8',
-  env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-  timeout: 45_000,
-});
-if (sdkCheck.status !== 0) {
-  throw new Error(`Packaged in-process SDK runtime failed:\n${sdkCheck.stderr || sdkCheck.error}\n${sdkCheck.stdout}`);
-}
-console.log(sdkCheck.stdout.trim());
+
+smoke('dependency loading', 'smoke-dependencies.js', appArchive);
+smoke('storage worker', 'smoke-storage-worker.js', appArchive);
+smoke('renderer graph', 'verify-renderer-assets.js', path.join(appArchive, 'dist'));
+smoke('in-process SDK runtime', 'smoke-sdk-runtime.js', appArchive, 45_000);
 
 console.log(`Packaged ${platform} application contains its executable, app.asar, assets, native database module, Copilot CLI, and SDK runtime`);
 console.log(cliCheck.stdout.trim());

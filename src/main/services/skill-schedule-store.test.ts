@@ -4,17 +4,30 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Skill } from '../../shared/types';
 import {
-  claimScheduledRun, clearSkillSchedule, completeScheduledRun, computeNextRunAt, failScheduledRun,
-  getSkillSchedule, listScheduledRuns, listSkillSchedules, migrateLegacySkillSchedule,
-  recordScheduledRunLaunch, saveSkillSchedule,
+  claimScheduledRun, clearSkillSchedule, completeScheduledRun, computeNextRunAt, deleteSkillSchedule, failScheduledRun,
+  getSkillSchedule, importSkillSchedules, listSkillSchedules, recordScheduledRunLaunch, saveSkillSchedule,
 } from './skill-schedule-store';
 
 vi.mock('../notify', () => ({ notifyAllWindows: vi.fn() }));
 vi.mock('fs', async importOriginal => ({ ...await importOriginal<typeof import('fs')>() }));
 let workspace: string;
+let ownFile: string;
+let sharedFile: string;
 const options = { timeZone: 'America/New_York', intent: 'Find follow-ups', readOnlyServers: ['github'] };
+const claim = (scheduleId: string) => claimScheduledRun(workspace, scheduleId)?.run;
+const runsOf = (scheduleId: string) => listSkillSchedules(workspace).find(({ id }) => id === scheduleId)?.runs;
+/** A skill the way 0.0.19 left it in the database, running from settings in SKILL.md. */
+const oldSkill = {
+  id: 'old', schedule: 'daily', schedule_time: '09:00', schedule_day: null, next_run_at: '2024-02-01T14:00:00.000Z',
+} as Skill;
+const importOld = () => {
+  importSkillSchedules(workspace, [oldSkill]);
+  return getSkillSchedule(workspace, 'old')!;
+};
 beforeEach(() => {
   workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'whim-schedules-'));
+  ownFile = path.join(workspace, '.whim', 'local', 'skill-schedules.json');
+  sharedFile = path.join(workspace, '.whim', 'skill-schedules.json');
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2024-01-31T18:00:00Z'));
 });
@@ -29,158 +42,207 @@ describe('durable skill schedules', () => {
     const schedule = saveSkillSchedule(workspace, 'triage', 'daily', '09:00', null, options);
     expect(schedule.output).toBe('canvas');
     vi.setSystemTime(new Date(schedule.nextRunAt!));
-    const run = claimScheduledRun(workspace, schedule.id)!;
+    const run = claim(schedule.id)!;
     completeScheduledRun(workspace, schedule.id, run.id, { status: 'ready', summary: 'Two issues', spaceId: 'space' });
     vi.resetModules();
     const reloaded = await import('./skill-schedule-store');
     expect(reloaded.getSkillSchedule(workspace, 'triage')?.lastSuccessfulRun?.id).toBe(run.id);
-    expect(reloaded.listScheduledRuns(workspace, schedule.id)).toHaveLength(1);
+    expect(reloaded.listSkillSchedules(workspace)[0].runs).toHaveLength(1);
     expect(reloaded.claimScheduledRun(workspace, schedule.id)).toBeNull();
   });
 
   it('catches up one overdue occurrence and skips the backlog', () => {
     const schedule = saveSkillSchedule(workspace, 'triage', 'daily', '09:00', null, options);
     vi.setSystemTime(new Date('2024-03-10T18:00:00Z'));
-    const run = claimScheduledRun(workspace, schedule.id)!;
+    const run = claim(schedule.id)!;
     expect(run.scheduledAt).toBe(schedule.nextRunAt);
     expect(getSkillSchedule(workspace, 'triage')?.nextRunAt).toBe('2024-03-11T13:00:00.000Z');
-    expect(claimScheduledRun(workspace, schedule.id)).toBeNull();
+    expect(claim(schedule.id)).toBeUndefined();
     completeScheduledRun(workspace, schedule.id, run.id, { status: 'empty', summary: 'Nothing new' });
-    expect(claimScheduledRun(workspace, schedule.id)).toBeNull();
+    expect(claim(schedule.id)).toBeUndefined();
   });
 
-  it('keeps last success separate and does not overwrite early completion at launch return', () => {
+  it('does not repeat a run when the clock is set back and the schedule is edited', () => {
     const schedule = saveSkillSchedule(workspace, 'triage', 'daily', '09:00', null, options);
-    vi.setSystemTime(new Date(schedule.nextRunAt!));
-    const run = claimScheduledRun(workspace, schedule.id)!;
-    completeScheduledRun(workspace, schedule.id, run.id, { status: 'ready', summary: 'Done' });
-    recordScheduledRunLaunch(workspace, schedule.id, run.id, { spaceId: 's', agentId: 'a' });
-    expect(getSkillSchedule(workspace, 'triage')?.lastRun).toMatchObject({ status: 'ready', spaceId: 's', agentId: 'a' });
-    vi.setSystemTime(new Date(getSkillSchedule(workspace, 'triage')!.nextRunAt!));
-    const second = claimScheduledRun(workspace, schedule.id)!;
-    completeScheduledRun(workspace, schedule.id, second.id, { status: 'failed', summary: 'Connection failed' });
-    expect(getSkillSchedule(workspace, 'triage')?.lastSuccessfulRun?.id).toBe(run.id);
-    expect(getSkillSchedule(workspace, 'triage')?.lastRun?.id).toBe(second.id);
+    const other = saveSkillSchedule(workspace, 'other', 'daily', '09:00', null, options);
+    vi.setSystemTime(new Date('2024-02-01T14:00:20Z'));
+    completeScheduledRun(workspace, schedule.id, claim(schedule.id)!.id, { status: 'ready', summary: 'Done' });
+    vi.setSystemTime(new Date('2024-02-01T13:30:00Z'));
+    saveSkillSchedule(workspace, 'triage', 'daily', '09:00', null, { ...options, intent: 'Edited' });
+    vi.setSystemTime(new Date('2024-02-01T14:00:30Z'));
+    expect(claim(schedule.id)).toBeUndefined();
+    expect(claim(other.id)).toMatchObject({ status: 'running' });
+    vi.setSystemTime(new Date('2024-02-02T14:00:00Z'));
+    expect(claim(schedule.id)).toMatchObject({ scheduledAt: '2024-02-02T14:00:00.000Z' });
   });
 
-  it('bounds launch retries to three attempts at the same occurrence', () => {
+  it('keeps running after a clock that was a year ahead is corrected', () => {
+    const schedule = saveSkillSchedule(workspace, 'triage', 'daily', '09:00', null, options);
+    vi.setSystemTime(new Date('2025-02-01T15:00:00Z'));
+    failScheduledRun(workspace, schedule.id, claim(schedule.id)!.id, 'Interrupted', 3);
+    vi.setSystemTime(new Date('2024-02-01T15:00:00Z'));
+    completeScheduledRun(workspace, schedule.id, claim(schedule.id)!.id, { status: 'ready', summary: 'Retried' });
+    expect(claim(schedule.id)).toBeUndefined();
+    expect(getSkillSchedule(workspace, 'triage')?.nextRunAt).toBe('2024-02-02T14:00:00.000Z');
+  });
+
+  it('tells complete, partial and failed runs apart without overwriting an early completion', () => {
+    const schedule = saveSkillSchedule(workspace, 'triage', 'daily', '09:00', null, options);
+    const finish = (status: 'ready' | 'partial' | 'failed') => {
+      vi.setSystemTime(new Date(getSkillSchedule(workspace, 'triage')!.nextRunAt!));
+      const run = claim(schedule.id)!;
+      completeScheduledRun(workspace, schedule.id, run.id, { status, summary: status });
+      recordScheduledRunLaunch(workspace, schedule.id, run.id, { spaceId: `${status}-space`, agentId: 'a' });
+    };
+    (['ready', 'partial', 'failed'] as const).forEach(finish);
+    expect(getSkillSchedule(workspace, 'triage')).toMatchObject({
+      lastSuccessfulRun: { status: 'ready', spaceId: 'ready-space' },
+      lastResultRun: { status: 'partial', spaceId: 'partial-space' },
+      lastRun: { status: 'failed', spaceId: 'failed-space' },
+    });
+  });
+
+  it('tries the same occurrence again in the same space, up to the given number of attempts', () => {
     const schedule = saveSkillSchedule(workspace, 'triage', 'daily', '09:00', null, options);
     vi.setSystemTime(new Date(schedule.nextRunAt!));
     for (let attempt = 1; attempt <= 3; attempt++) {
-      const run = claimScheduledRun(workspace, schedule.id)!;
-      expect(run.attempt).toBe(attempt);
-      expect(run.scheduledAt).toBe(schedule.nextRunAt);
-      failScheduledRun(workspace, schedule.id, run.id, 'Could not launch', true);
-      expect(claimScheduledRun(workspace, schedule.id)).toBeNull();
+      const run = claim(schedule.id)!;
+      expect(run).toMatchObject({ attempt, scheduledAt: schedule.nextRunAt });
+      expect(run.spaceId).toBe(attempt === 1 ? undefined : 'first-space');
+      recordScheduledRunLaunch(workspace, schedule.id, run.id, { spaceId: 'first-space' });
+      expect(failScheduledRun(workspace, schedule.id, run.id, 'Could not launch', 3)).toBe(attempt < 3 ? 'retry' : 'failed');
+      expect(claim(schedule.id)).toBeUndefined();
       vi.advanceTimersByTime(attempt * 60_000);
     }
-    expect(claimScheduledRun(workspace, schedule.id)).toBeNull();
-    expect(listScheduledRuns(workspace, schedule.id)).toHaveLength(3);
+    expect(claim(schedule.id)).toBeUndefined();
+    expect(runsOf(schedule.id)).toHaveLength(3);
   });
 
-  it('does not retry completed execution failures', () => {
+  it('leaves a settled run alone', () => {
     const schedule = saveSkillSchedule(workspace, 'triage', 'daily', '09:00', null, options);
     vi.setSystemTime(new Date(schedule.nextRunAt!));
-    const run = claimScheduledRun(workspace, schedule.id)!;
+    const run = claim(schedule.id)!;
     completeScheduledRun(workspace, schedule.id, run.id, { status: 'failed', summary: 'Execution failed' });
-    failScheduledRun(workspace, schedule.id, run.id, 'Late launch failure', true);
+    expect(failScheduledRun(workspace, schedule.id, run.id, 'Late launch failure', 3)).toBeUndefined();
     vi.advanceTimersByTime(300_000);
-    expect(claimScheduledRun(workspace, schedule.id)).toBeNull();
+    expect(claim(schedule.id)).toBeUndefined();
   });
 
   it('advances to the future when a pending retry is recovered days later', () => {
     const schedule = saveSkillSchedule(workspace, 'triage', 'daily', '09:00', null, options);
     vi.setSystemTime(new Date(schedule.nextRunAt!));
-    const first = claimScheduledRun(workspace, schedule.id)!;
-    failScheduledRun(workspace, schedule.id, first.id, 'Interrupted', true);
+    const first = claim(schedule.id)!;
+    failScheduledRun(workspace, schedule.id, first.id, 'Interrupted', 2);
     vi.advanceTimersByTime(7 * 86_400_000);
-    const retry = claimScheduledRun(workspace, schedule.id)!;
+    const retry = claim(schedule.id)!;
     expect(retry.scheduledAt).toBe(first.scheduledAt);
     completeScheduledRun(workspace, schedule.id, retry.id, { status: 'ready', summary: 'Caught up' });
-    expect(claimScheduledRun(workspace, schedule.id)).toBeNull();
+    expect(claim(schedule.id)).toBeUndefined();
     expect(Date.parse(getSkillSchedule(workspace, 'triage')!.nextRunAt!)).toBeGreaterThan(Date.now());
   });
 
-  it('preserves legacy output on timing edits and keeps clear tombstones', () => {
-    const skill = {
-      id: 'old', schedule: 'daily', schedule_time: '09:00', schedule_day: null, next_run_at: null,
-    } as Skill;
-    expect(migrateLegacySkillSchedule(workspace, skill)?.output).toBe('legacy');
+  it('keeps the old output through timing edits, and starts over on the canvas once removed', () => {
+    const legacy = importOld();
+    expect(legacy).toMatchObject({ enabled: true, output: 'legacy', nextRunAt: oldSkill.next_run_at });
     expect(saveSkillSchedule(workspace, 'old', 'weekly', '11:00', 2, options).output).toBe('legacy');
+    vi.setSystemTime(new Date(getSkillSchedule(workspace, 'old')!.nextRunAt!));
+    const run = claim(legacy.id)!;
     clearSkillSchedule(workspace, 'old');
-    expect(migrateLegacySkillSchedule(workspace, skill)).toMatchObject({ enabled: false, nextRunAt: null, output: 'legacy' });
-    expect(listSkillSchedules(workspace)).toHaveLength(1);
-    expect(saveSkillSchedule(workspace, 'old', 'daily', '11:00', null, options).output).toBe('canvas');
+    expect(() => saveSkillSchedule(workspace, 'old', 'daily', '12:00', null, options)).toThrow('run_in_progress');
+    completeScheduledRun(workspace, legacy.id, run.id, { status: 'ready', summary: 'Old report', spaceId: 'old-space' });
+    expect(saveSkillSchedule(workspace, 'old', 'daily', '12:00', null, options)).toMatchObject({ enabled: true, output: 'canvas' });
+    expect(runsOf(legacy.id)).toMatchObject([{ id: run.id, spaceId: 'old-space', status: 'ready' }]);
   });
 
   it('explicitly migrates an enabled legacy schedule one-way without persisting the command flag', () => {
-    migrateLegacySkillSchedule(workspace, {
-      id: 'old', schedule: 'daily', schedule_time: '09:00', schedule_day: null, next_run_at: null,
-    } as Skill);
-    const migrated = saveSkillSchedule(workspace, 'old', 'daily', '11:00', null, { ...options, migrateToCanvas: true });
-    expect(migrated.output).toBe('canvas');
-    expect(migrated).not.toHaveProperty('migrateToCanvas');
+    importOld();
+    expect(saveSkillSchedule(workspace, 'old', 'daily', '11:00', null, { ...options, migrateToCanvas: true }).output).toBe('canvas');
     expect(saveSkillSchedule(workspace, 'old', 'daily', '12:00', null, { ...options, migrateToCanvas: false }).output).toBe('canvas');
-    expect(fs.readFileSync(path.join(workspace, '.whim', 'skill-schedules.json'), 'utf8')).not.toContain('migrateToCanvas');
+    expect(fs.readFileSync(ownFile, 'utf8')).not.toContain('migrateToCanvas');
   });
 
-  it('retains old occurrence history while recreating a cleared legacy schedule as canvas', () => {
-    const legacy = migrateLegacySkillSchedule(workspace, {
-      id: 'old', schedule: 'daily', schedule_time: '09:00', schedule_day: null, next_run_at: null,
-    } as Skill)!;
-    vi.setSystemTime(new Date(legacy.nextRunAt!));
-    const run = claimScheduledRun(workspace, legacy.id)!;
-    completeScheduledRun(workspace, legacy.id, run.id, { status: 'ready', summary: 'Old report', spaceId: 'old-space' });
-    clearSkillSchedule(workspace, 'old');
-    const recreated = saveSkillSchedule(workspace, 'old', 'daily', '12:00', null, options);
-    expect(recreated).toMatchObject({ enabled: true, output: 'canvas' });
-    expect(listScheduledRuns(workspace, legacy.id)).toMatchObject([{ id: run.id, spaceId: 'old-space', status: 'ready' }]);
+  it('forgets a deleted skill, even while its run is still finishing', () => {
+    const schedule = saveSkillSchedule(workspace, 'triage', 'daily', '09:00', null, options);
+    vi.setSystemTime(new Date(schedule.nextRunAt!));
+    const run = claim(schedule.id)!;
+    deleteSkillSchedule(workspace, 'triage');
+    expect(() => completeScheduledRun(workspace, schedule.id, run.id, { status: 'ready', summary: 'Done' })).not.toThrow();
+    expect(listSkillSchedules(workspace)).toEqual([]);
   });
 
-  it('does not relabel an in-flight legacy run when recreating its cleared schedule', () => {
-    const legacy = migrateLegacySkillSchedule(workspace, {
-      id: 'old', schedule: 'daily', schedule_time: '09:00', schedule_day: null, next_run_at: null,
-    } as Skill)!;
-    vi.setSystemTime(new Date(legacy.nextRunAt!));
-    claimScheduledRun(workspace, legacy.id);
-    clearSkillSchedule(workspace, 'old');
-    expect(() => saveSkillSchedule(workspace, 'old', 'daily', '12:00', null, options))
-      .toThrow('Wait for the current scheduled run');
-    expect(getSkillSchedule(workspace, 'old')).toMatchObject({ enabled: false, output: 'legacy' });
-  });
-
-  it('writes a tombstone even when no durable schedule existed', () => {
-    clearSkillSchedule(workspace, 'old');
-    expect(getSkillSchedule(workspace, 'old')).toMatchObject({ enabled: false, nextRunAt: null });
-  });
-
-  it('surfaces corrupted state instead of replacing it with an empty state', () => {
+  it('drops a damaged schedule without stopping the others', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
     saveSkillSchedule(workspace, 'triage', 'daily', '09:00', null, options);
-    const file = path.join(workspace, '.whim', 'skill-schedules.json');
-    fs.writeFileSync(file, '{broken');
-    expect(() => listSkillSchedules(workspace)).toThrow();
-    expect(() => saveSkillSchedule(workspace, 'triage', 'daily', '09:00', null, options)).toThrow();
-    expect(fs.readFileSync(file, 'utf8')).toBe('{broken');
-    fs.writeFileSync(file, '{"version":1,"records":[{}]}');
-    expect(() => getSkillSchedule(workspace, 'triage')).toThrow('Invalid skill schedule record');
+    saveSkillSchedule(workspace, 'other', 'daily', '09:00', null, options);
+    const state = JSON.parse(fs.readFileSync(ownFile, 'utf8'));
+    state.records[0].schedule.time = '24:00';
+    fs.writeFileSync(ownFile, JSON.stringify(state));
+    expect(listSkillSchedules(workspace)).toMatchObject([{ skillId: 'other' }]);
+  });
+
+  it('sets an unreadable file aside and says where it is', () => {
+    importOld();
+    fs.writeFileSync(ownFile, '{broken');
+    expect(listSkillSchedules(workspace)).toEqual([]);
+    const copy = importSkillSchedules(workspace, [oldSkill])!;
+    expect(fs.readFileSync(copy, 'utf8')).toBe('{broken');
+    expect(listSkillSchedules(workspace)).toEqual([]);
+    expect(importSkillSchedules(workspace, [oldSkill])).toBeNull();
   });
 
   it('preserves the previous snapshot if atomic publication fails', () => {
     saveSkillSchedule(workspace, 'triage', 'daily', '09:00', null, options);
-    const original = fs.readFileSync(path.join(workspace, '.whim', 'skill-schedules.json'), 'utf8');
+    const original = fs.readFileSync(ownFile, 'utf8');
     vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw new Error('publication failed'); });
     expect(() => clearSkillSchedule(workspace, 'triage')).toThrow('publication failed');
-    expect(fs.readFileSync(path.join(workspace, '.whim', 'skill-schedules.json'), 'utf8')).toBe(original);
-    expect(fs.readdirSync(path.join(workspace, '.whim'))).toEqual(['skill-schedules.json']);
+    expect(fs.readFileSync(ownFile, 'utf8')).toBe(original);
+    expect(fs.readdirSync(path.dirname(ownFile))).toEqual(['skill-schedules.json']);
   });
 
   it('does not accept extra option properties as schedule identity or secret state', () => {
     const schedule = saveSkillSchedule(workspace, 'triage', 'daily', '09:00', null, {
-      ...options, ...{ skillId: 'other', id: 'injected', secret: 'not schedule data' },
-    });
+      ...options, skillId: 'other', id: 'injected', secret: 'not schedule data',
+    } as never);
     expect(schedule.skillId).toBe('triage');
     expect(schedule.id).not.toBe('injected');
     expect(JSON.stringify(schedule)).not.toContain('not schedule data');
+  });
+});
+
+describe('schedules from before they were kept per computer', () => {
+  /** What 0.0.20 wrote to the file that synced with the workspace. */
+  const shared = (...skillIds: string[]) => {
+    for (const id of skillIds) saveSkillSchedule(workspace, id, 'daily', '09:00', null, options);
+    const { records } = JSON.parse(fs.readFileSync(ownFile, 'utf8'));
+    fs.rmSync(path.dirname(ownFile), { recursive: true });
+    return JSON.stringify({ version: 1, records });
+  };
+
+  it('moves them out of the synced file, once', () => {
+    const [mine, synced] = [shared('triage'), shared('triage', 'other')];
+    fs.writeFileSync(sharedFile, mine);
+    expect(getSkillSchedule(workspace, 'triage')).toMatchObject({ enabled: true, ...options });
+    importSkillSchedules(workspace, []);
+    expect(fs.existsSync(sharedFile)).toBe(false);
+    clearSkillSchedule(workspace, 'triage');
+
+    fs.writeFileSync(sharedFile, synced);
+    importSkillSchedules(workspace, []);
+    expect(listSkillSchedules(workspace)).toMatchObject([{ skillId: 'triage', enabled: false }]);
+  });
+
+  it('reads a synced file that still has conflict markers in it', () => {
+    const [ours, theirs] = [shared('triage'), shared('triage', 'other')];
+    fs.writeFileSync(sharedFile, `<<<<<<< HEAD\n${ours}\n=======\n${theirs}\n>>>>>>> origin/master\n`);
+    importSkillSchedules(workspace, []);
+    expect(listSkillSchedules(workspace)).toMatchObject([{ skillId: 'triage', enabled: true }]);
+  });
+
+  it('never starts a schedule because a skill file asks for one', () => {
+    importSkillSchedules(workspace, [{ ...oldSkill, next_run_at: null }]);
+    expect(listSkillSchedules(workspace)).toEqual([]);
+    importSkillSchedules(workspace, [oldSkill]);
+    expect(listSkillSchedules(workspace)).toEqual([]);
   });
 });
 

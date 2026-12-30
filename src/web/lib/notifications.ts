@@ -1,101 +1,53 @@
 /**
- * Notifications for the whim remote.
+ * Alerts for the phone client.
  *
- * Real Web Push needs a VAPID key pair and a reachable push service. The whole
- * point of this server is that it lives on a network you control and may have
- * no route to Google/Apple's push endpoints at all, so push subscriptions
- * would fail exactly where the feature matters most.
- *
- * Instead we use the Notification API from the running page. The WebSocket is
- * already open and already delivers `agent:approval-needed`, so as long as the
- * app is open — including backgrounded, which is the normal state for an
- * installed PWA on a phone — the alert fires. That covers the case that
- * actually matters: an agent asking permission while you're doing something
- * else.
+ * Real Web Push needs a push service on the internet, which a computer on a
+ * home network or VPN may not reach. So the page shows alerts itself, from the
+ * events it already receives. That works while whim is open in the background,
+ * for as long as the phone keeps the page running.
  */
+import { promptDetail, promptFromEvent, promptTitle } from './interactions';
 
-export type NotificationPermissionState = 'unsupported' | 'default' | 'granted' | 'denied';
+type AlertState = 'on' | 'off' | 'unavailable';
 
-export function notificationState(): NotificationPermissionState {
-  if (typeof Notification === 'undefined') return 'unsupported';
-  return Notification.permission as NotificationPermissionState;
+export function alertState(): AlertState {
+  if (typeof Notification === 'undefined') return 'unavailable';
+  return Notification.permission === 'granted' ? 'on' : 'off';
 }
 
-export async function requestNotificationPermission(): Promise<NotificationPermissionState> {
-  if (typeof Notification === 'undefined') return 'unsupported';
-  if (Notification.permission !== 'default') return Notification.permission as NotificationPermissionState;
+/** Ask for permission and show a first alert as proof. Returns why it didn't work, or null. */
+export async function turnOnAlerts(): Promise<string | null> {
+  if (typeof Notification === 'undefined') {
+    return 'This browser can\'t show alerts here. On an iPhone or iPad, add whim to your Home Screen and open it from there.';
+  }
+  const permission = await Notification.requestPermission();
+  if (permission === 'denied') return 'Alerts are blocked. Allow notifications for this site in your browser\'s settings.';
+  if (permission !== 'granted') return 'Alerts stay off until you allow them.';
+  const shown = await showAlert('Alerts are on', 'whim tells you here when a worker needs you.', 'alerts-on');
+  return shown ? null : 'This browser only shows alerts for sites it fully trusts. Add a trusted certificate in Settings on your computer.';
+}
+
+/** Alert the user when a worker needs an answer and nobody is looking. */
+export function alertForEvent(channel: string, payload: unknown): void {
+  if (alertState() !== 'on' || document.visibilityState === 'visible') return;
+  const prompt = promptFromEvent(channel, payload);
+  // The same tag replaces an alert for the same request instead of adding one.
+  if (prompt) void showAlert(promptTitle(prompt), promptDetail(prompt), prompt.requestId);
+}
+
+async function showAlert(title: string, body: string, tag: string): Promise<boolean> {
+  const options = { body, tag, icon: '/icon-256.png' };
   try {
-    return (await Notification.requestPermission()) as NotificationPermissionState;
-  } catch {
-    return 'denied';
+    // Android only shows alerts from a service worker. Browsers refuse to run
+    // one on a page whose certificate they don't trust, so there may be none.
+    const registration = await navigator.serviceWorker?.getRegistration();
+    if (registration?.active) await registration.showNotification(title, options);
+    else new Notification(title, options).onclick = () => window.focus();
+    return true;
+  } catch (error) {
+    console.warn('[web] Alert could not be shown:', error);
+    return false;
   }
-}
-
-/** Human-readable alert for one mirrored agent event, or null if it isn't worth interrupting for. */
-export function describeNotifiableEvent(channel: string, payload: unknown): { title: string; body: string; tag: string } | null {
-  const data = (payload ?? {}) as Record<string, unknown>;
-  const agentId = typeof data.agentId === 'string' ? data.agentId : '';
-  const requestId = typeof data.requestId === 'string' ? data.requestId : '';
-
-  switch (channel) {
-    case 'agent:approval-needed':
-      return {
-        title: 'Approval needed',
-        body: typeof data.intention === 'string' && data.intention
-          ? data.intention
-          : `An agent wants to ${String(data.permissionKind || 'run a tool')}.`,
-        tag: `approval:${agentId}:${requestId}`,
-      };
-    case 'agent:user-input-requested':
-      return {
-        title: 'Agent has a question',
-        body: typeof data.question === 'string' ? data.question : 'An agent is waiting for your answer.',
-        tag: `input:${agentId}:${requestId}`,
-      };
-    case 'agent:sandbox-blocked':
-      return {
-        title: 'Sandbox blocked an action',
-        body: typeof data.target === 'string' ? data.target : 'An agent hit a sandbox restriction.',
-        tag: `sandbox:${agentId}:${requestId}`,
-      };
-    case 'agent:elicitation-requested':
-      return {
-        title: 'A tool needs input',
-        body: typeof data.message === 'string' ? data.message : 'An agent is waiting for your input.',
-        tag: `elicit:${agentId}:${requestId}`,
-      };
-    default:
-      return null;
-  }
-}
-
-/**
- * Fire a notification for an event if it's one we alert on, permission is
- * granted, and the user isn't already looking at the app.
- */
-export function notifyForEvent(channel: string, payload: unknown): void {
-  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
-  if (typeof document !== 'undefined' && document.visibilityState === 'visible') return;
-
-  const alert = describeNotifiableEvent(channel, payload);
-  if (!alert) return;
-
-  // Prefer the service worker so the notification survives the page being
-  // frozen, which is what a backgrounded mobile tab actually is.
-  void navigator.serviceWorker?.ready
-    .then((registration) => registration.showNotification(alert.title, {
-      body: alert.body,
-      tag: alert.tag,
-      icon: '/icon-192.png',
-      badge: '/icon-192.png',
-    }))
-    .catch(() => {
-      try {
-        new Notification(alert.title, { body: alert.body, tag: alert.tag, icon: '/icon-192.png' });
-      } catch {
-        /* notification failed; the in-app tile still shows the request */
-      }
-    });
 }
 
 /** Module evaluation/React effects may run after the navigation load event. */

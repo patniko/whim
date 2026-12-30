@@ -58,7 +58,7 @@ function refine(raw) {
     .slice(0, 6);
 
   return {
-    title: compactWords.length ? titleCase(compactWords) : 'Captured Space',
+    title: compactWords.length ? titleCase(compactWords) : 'New space',
     client: clientMatch ? titleCase(clientMatch[1].split(' ')) : '',
     due: dueMatch ? titleCase([dueMatch[1].slice(0, 3)]) : ''
   };
@@ -100,20 +100,20 @@ export function init(el) {
           <div class="capture-head">
             <div>
               <div class="field-label">Quick capture</div>
-              <div style="font-size:12px;color:var(--whim-text-faint);">Turn a raw thought into a clean Space.</div>
+              <div style="font-size:12px;color:var(--whim-text-faint);">Turn a quick thought into a tidy space.</div>
             </div>
             <span class="badge waiting">tray app</span>
           </div>
           <div class="capture-row">
-            <input class="field capture-input" data-input placeholder="What's on your mind?" value="${EXAMPLE_TEXT}">
+            <input class="field capture-input" data-input placeholder="What needs to get done?" value="${EXAMPLE_TEXT}">
             <button class="btn btn-primary" data-capture>Capture ⏎</button>
           </div>
-          <div class="refine-note" data-note>✨ Refining intent into title, client, and due date…</div>
+          <div class="refine-note" data-note>✨ Finding a title, client and due date…</div>
         </div>
       </div>
 
       <div class="spaces-title"><span>Spaces</span><span data-count>0 captured</span></div>
-      <div class="spaces-list" data-list><div class="empty" data-empty>No Spaces yet — capture a thought above.</div></div>
+      <div class="spaces-list" data-list><div class="empty" data-empty>No spaces yet. Capture something above.</div></div>
       <div class="mockup-toolbar"><span class="spacer"></span><button class="btn btn-ghost btn-sm" data-reset>↻ Reset</button></div>
     </div>
   `;
@@ -163,8 +163,8 @@ export function init(el) {
     setBusy(false);
     captured = 0;
     input.value = EXAMPLE_TEXT;
-    input.placeholder = "What's on your mind?";
-    list.innerHTML = '<div class="empty" data-empty>No Spaces yet — capture a thought above.</div>';
+    input.placeholder = "What needs to get done?";
+    list.innerHTML = '<div class="empty" data-empty>No spaces yet. Capture something above.</div>';
     updateCount();
   }
 

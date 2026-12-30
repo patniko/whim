@@ -22,11 +22,13 @@ import {
 } from './sdk-canvas-provider';
 
 export interface CanvasSessionHooks {
-  /** Delivered for changed content, retried until acknowledged. Must be idempotent. */
-  onArtifactPublished?: (artifact: CanvasArtifact, ctx: { run: CanvasRunContext; instanceId?: string }) => void | Promise<void>;
+  /** Fired for every publish. Changed content is delivered until acknowledged, so this must be idempotent. */
+  onArtifactPublished?: (
+    artifact: CanvasArtifact, ctx: { run: CanvasRunContext; instanceId?: string; changed: boolean },
+  ) => void | Promise<void>;
   /** Fired when an instance is bound to an artifact, including on reconnect. */
   onArtifactBound?: (artifact: CanvasArtifact, ctx: { run: CanvasRunContext; instanceId: string }) => void | Promise<void>;
-  /** Fired when an artifact is bound, published again unchanged, or restyled. */
+  /** Fired when an artifact is bound, published or restyled. */
   onArtifactChanged?: (artifact: CanvasArtifact, ctx: { run: CanvasRunContext }) => void | Promise<void>;
   /** Fired when an instance is closed by the agent, user or runtime. */
   onInstanceClosed?: (ctx: { instanceId: string; run: CanvasRunContext }) => void | Promise<void>;
@@ -110,10 +112,11 @@ export function buildCanvasSessionConfig(
       },
       onPublished: async (artifact, ctx) => {
         await hooks.onArtifactChanged?.(artifact, { run });
-        if (ctx.changed || artifact.pendingPublicationId) {
-          await deliverPublication(artifact, run, current =>
-            hooks.onArtifactPublished?.(current, { run, instanceId: ctx.instanceId }));
-        }
+        const changed = ctx.changed || !!artifact.pendingPublicationId;
+        const publish = (current: CanvasArtifact) =>
+          hooks.onArtifactPublished?.(current, { run, instanceId: ctx.instanceId, changed });
+        if (changed) await deliverPublication(artifact, run, publish);
+        else await publish(artifact);
       },
       onStatusChanged: (artifact) => hooks.onArtifactChanged?.(artifact, { run }),
       onClosed: (ctx) => hooks.onInstanceClosed?.({ instanceId: ctx.instanceId, run }),

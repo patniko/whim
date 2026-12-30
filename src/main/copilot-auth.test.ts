@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { shell, dialog, ai, sendToAllWindows, login, accounts, client } = vi.hoisted(() => {
+const { shell, dialog, ai, notifyAllWindows, login, accounts, client } = vi.hoisted(() => {
   const login = { begin: vi.fn(), advance: vi.fn(), cancel: vi.fn(async () => {}) };
   const accounts = { login, set: vi.fn(async () => ({ ok: true })) };
   const session = { sessionId: 'auth-session', rpc: { accounts }, disconnect: vi.fn(async () => {}) };
@@ -18,16 +18,18 @@ const { shell, dialog, ai, sendToAllWindows, login, accounts, client } = vi.hois
       initCopilot: vi.fn(async () => {}),
       resetAfterAuthChange: vi.fn(async () => {}),
     },
-    sendToAllWindows: vi.fn(),
+    notifyAllWindows: vi.fn(),
     login, accounts, client,
   };
 });
 
 vi.mock('electron', () => ({ shell, dialog, BrowserWindow: { getFocusedWindow: () => null } }));
 vi.mock('./ai', () => ai);
-vi.mock('./ipc/typed-handler', () => ({ sendToAllWindows }));
+vi.mock('./notify', () => ({ notifyAllWindows }));
+vi.mock('./services/space-reading', () => ({ readWaitingSpaces: vi.fn() }));
 
 import { cancelGitHubSignIn, getCopilotAuthState, signInToGitHub, signOutOfGitHub } from './copilot-auth';
+import { readWaitingSpaces } from './services/space-reading';
 
 const signedOut = { isAuthenticated: false, statusMessage: 'Not authenticated' };
 const octocat = { isAuthenticated: true, authType: 'user', login: 'octocat', host: 'https://github.com' };
@@ -63,7 +65,8 @@ describe('copilot-auth', () => {
     const state = { signedIn: true, login: 'octocat', host: 'https://github.com', source: 'sign-in' };
     expect(result).toEqual({ ok: true, state });
     expect(ai.resetAfterAuthChange).toHaveBeenCalled();
-    expect(sendToAllWindows).toHaveBeenCalledWith('auth:changed', state);
+    expect(notifyAllWindows).toHaveBeenCalledWith('auth:changed', state);
+    expect(readWaitingSpaces).toHaveBeenCalled();
     expect(login.cancel).not.toHaveBeenCalled();
     // The session that hosted the flow must not linger in the CLI's session list.
     expect(client.deleteSession).toHaveBeenCalledWith('auth-session');
@@ -107,7 +110,7 @@ describe('copilot-auth', () => {
 
     await expect(signInToGitHub('web', vi.fn())).resolves.toEqual({ ok: false, error: 'The authorization request was denied.' });
     expect(login.cancel).toHaveBeenCalledWith({ flowId: 'f4' });
-    expect(sendToAllWindows).not.toHaveBeenCalled();
+    expect(notifyAllWindows).not.toHaveBeenCalled();
   });
 
   it('resolves as cancelled when the user cancels while waiting on the browser', async () => {
@@ -124,17 +127,22 @@ describe('copilot-auth', () => {
     expect(ai.resetAfterAuthChange).not.toHaveBeenCalled();
   });
 
-  it('allows only one sign-in at a time', async () => {
-    login.begin.mockResolvedValue({ flowId: 'f6', step: { kind: 'open-url', url: 'https://github.com/login' } });
-    let finish!: (step: unknown) => void;
-    login.advance.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  it('starting again replaces an unfinished attempt', async () => {
+    login.begin
+      .mockResolvedValueOnce({ flowId: 'abandoned', step: { kind: 'open-url', url: 'https://github.com/login' } })
+      .mockResolvedValueOnce({ flowId: 'f6', step: { kind: 'open-url', url: 'https://github.com/login' } });
+    login.advance.mockImplementation(({ flowId }) => new Promise((resolve, reject) => {
+      if (flowId === 'abandoned') login.cancel.mockImplementation(async () => reject(new Error('Login flow cancelled')));
+      else {
+        client.getAuthStatus.mockResolvedValue(octocat);
+        resolve(completed);
+      }
+    }));
 
-    const first = signInToGitHub('web', vi.fn());
+    const abandoned = signInToGitHub('web', vi.fn());
     await vi.waitFor(() => expect(login.advance).toHaveBeenCalled());
-    await expect(signInToGitHub('web', vi.fn())).resolves.toEqual({ ok: false, error: 'A sign-in is already in progress.' });
-    client.getAuthStatus.mockResolvedValue(octocat);
-    finish(completed);
-    await expect(first).resolves.toMatchObject({ ok: true });
+    await expect(signInToGitHub('web', vi.fn())).resolves.toMatchObject({ ok: true });
+    await expect(abandoned).resolves.toEqual({ ok: false, cancelled: true });
   });
 
   it('leaves a GitHub CLI login for gh to remove', async () => {
@@ -155,6 +163,6 @@ describe('copilot-auth', () => {
     expect(accounts.set).toHaveBeenCalledWith({ command: { kind: 'logout' } });
     expect(state).toEqual({ signedIn: false, login: null, host: null, source: null });
     expect(ai.resetAfterAuthChange).toHaveBeenCalled();
-    expect(sendToAllWindows).toHaveBeenCalledWith('auth:changed', state);
+    expect(notifyAllWindows).toHaveBeenCalledWith('auth:changed', state);
   });
 });

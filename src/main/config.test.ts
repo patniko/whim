@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { syncBuiltinESMExports } from 'module';
+import * as os from 'os';
 import * as path from 'path';
-import * as fs from 'fs';
+import fsModule, * as fs from 'fs';
 
 // Mock electron before importing config
 vi.mock('electron', () => ({
@@ -9,7 +11,7 @@ vi.mock('electron', () => ({
   },
 }));
 
-import { loadConfig, getConfig, getConfigValue, setConfigValue, getSessionId, setSessionId, removeSession, saveConfig, DEFAULT_WEB_REMOTE_PORT, DEFAULT_HOTKEYS, getProfiles, getActiveProfile, getActiveProfileId, getProfileById, upsertProfileForPath, updateProfile, removeProfileById, setActiveProfile, getNextProfile, generateProfileId, getExportDestinations, setExportDestinations, validateExportDestinations, getExportDestinationById, generateExportDestinationId } from './config';
+import { loadConfig, getConfig, getConfigValue, setConfigValue, saveConfig, storeConfig, takeSettingsWarning, getFocusedSpaceId, setFocusedSpaceId, DEFAULT_WEB_REMOTE_PORT, getProfiles, getActiveProfile, getActiveProfileId, getProfileById, upsertProfileForPath, updateProfile, removeProfileById, setActiveProfile, getNextProfile, generateProfileId, getExportDestinations, setExportDestinations, validateExportDestinations, getExportDestinationById, generateExportDestinationId } from './config';
 
 const CONFIG_PATH = path.join('/tmp/space-test-config', 'config.json');
 
@@ -117,10 +119,69 @@ describe('config', () => {
       expect(JSON.parse(saved).theme).toBe('dark');
     });
 
-    it('handles malformed JSON gracefully', () => {
-      fs.writeFileSync(CONFIG_PATH, 'not json');
+    it('sets a damaged config aside before defaults replace it', () => {
+      const truncated = '{"personas":[{"id":"mine","handle":"mi';
+      fs.writeFileSync(CONFIG_PATH, truncated);
+      expect(loadConfig().theme).toBe('system');
+      const aside = fs.readdirSync(path.dirname(CONFIG_PATH)).filter(name => name.includes('.damaged-'))
+        .map(name => path.join(path.dirname(CONFIG_PATH), name));
+      expect(aside).toHaveLength(1);
+      expect(fs.readFileSync(aside[0], 'utf-8')).toBe(truncated);
+      expect(takeSettingsWarning()?.detail).toContain(aside[0]);
+      expect(JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8')).theme).toBe('system');
+      fs.unlinkSync(aside[0]);
+    });
+
+    it('never overwrites a config it can neither read nor set aside', () => {
+      const damaged = '{"personas":[{"id":"mine"';
+      fs.writeFileSync(CONFIG_PATH, damaged);
+      const locked = () => { throw Object.assign(new Error('locked'), { code: 'EBUSY' }); };
+      vi.spyOn(fsModule, 'renameSync').mockImplementation(locked);
+      vi.spyOn(fsModule, 'copyFileSync').mockImplementation(locked);
+      syncBuiltinESMExports();
+      try {
+        loadConfig();
+        storeConfig({ theme: 'dark' });
+      } finally {
+        vi.restoreAllMocks();
+        syncBuiltinESMExports();
+      }
+      expect(getConfigValue('theme')).toBe('dark');
+      setConfigValue('pinned', true);
+      expect(fs.readFileSync(CONFIG_PATH, 'utf-8')).toBe(damaged);
+      expect(takeSettingsWarning()?.detail).toContain('until you quit');
+    });
+
+    it('accepts a byte-order mark', () => {
+      fs.writeFileSync(CONFIG_PATH, `\uFEFF${JSON.stringify({ theme: 'dark' })}`);
+      expect(loadConfig().theme).toBe('dark');
+      expect(takeSettingsWarning()).toBeNull();
+    });
+
+    it('repairs folders saved with "~" and the removed "off" encryption mode', () => {
+      const policy = { extraReadwritePaths: ['~/work'], extraReadonlyPaths: [], extraDeniedPaths: ['~/.ssh', '/srv'] };
+      fs.writeFileSync(CONFIG_PATH, JSON.stringify({
+        sandboxDefaultPolicy: policy,
+        personas: [{ id: 'p', handle: 'dev', instructions: 'x', model: '', runLocation: 'local', sandboxPolicyOverride: policy }],
+        exportDestinations: [{ id: 'd', label: 'Shared', path: '~/Shared', defaultFormat: 'pdf' }],
+        webRemoteTlsMode: 'off',
+      }));
       const config = loadConfig();
-      expect(config.theme).toBe('system');      expect(config.cliTools).toEqual([]);
+      const denied = [path.join(os.homedir(), '.ssh'), '/srv'];
+      expect(config.sandboxDefaultPolicy.extraDeniedPaths).toEqual(denied);
+      expect(config.personas[0].sandboxPolicyOverride?.extraDeniedPaths).toEqual(denied);
+      expect(config.exportDestinations[0].path).toBe(path.join(os.homedir(), 'Shared'));
+      expect(config.webRemoteTlsMode).toBe('auto');
+    });
+
+    it('stops @cloud from hiding what it finished, once', () => {
+      const agent = (id: string) => ({ id, handle: id, instructions: 'x', model: '', runLocation: 'cloud', ephemeral: true });
+      fs.writeFileSync(CONFIG_PATH, JSON.stringify({ personasSeeded: true, personas: [agent('default-cloud'), agent('mine')] }));
+      const ephemeral = () => loadConfig().personas.map(persona => !!persona.ephemeral);
+      expect(ephemeral()).toEqual([false, true]);
+      // From then on it is the user's choice.
+      setConfigValue('personas', getConfig().personas.map(persona => ({ ...persona, ephemeral: true })));
+      expect(ephemeral()).toEqual([true, true]);
     });
   });
 
@@ -162,44 +223,6 @@ describe('config', () => {
     });
   });
 
-  describe('getSessionId / setSessionId / removeSession', () => {
-    it('stores and retrieves a session ID', () => {
-      loadConfig();
-      setSessionId('space-1', 'session-abc');
-      expect(getSessionId('space-1')).toBe('session-abc');
-    });
-
-    it('returns null for an unknown space ID', () => {
-      loadConfig();
-      expect(getSessionId('nonexistent')).toBeNull();
-    });
-
-    it('removes a stored session ID', () => {
-      loadConfig();
-      setSessionId('space-2', 'session-xyz');
-      expect(getSessionId('space-2')).toBe('session-xyz');
-      removeSession('space-2');
-      expect(getSessionId('space-2')).toBeNull();
-    });
-
-    it('persists session IDs to disk', () => {
-      loadConfig();
-      setSessionId('space-3', 'session-disk');
-
-      const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8'));
-      expect(raw.sessions['space-3']).toBe('session-disk');
-    });
-
-    it('removes session ID from disk after removeSession', () => {
-      loadConfig();
-      setSessionId('space-4', 'session-temp');
-      removeSession('space-4');
-
-      const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8'));
-      expect(raw.sessions['space-4']).toBeUndefined();
-    });
-  });
-
   describe('saveConfig failure handling', () => {
     it('handles write errors gracefully', () => {
       loadConfig();
@@ -212,10 +235,16 @@ describe('config', () => {
         '[config] Failed to save config:',
         expect.any(Error),
       );
+      // An edit reported as failed must not linger and be saved later.
+      expect(() => storeConfig({ theme: 'dark', model: 'gpt-4' })).toThrow('Settings could not be saved');
+      expect(getConfigValue('theme')).toBe('system');
 
       consoleSpy.mockRestore();
       // Recreate directory for afterEach cleanup
       fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
+      storeConfig({ theme: 'dark' });
+      expect(JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8'))).toMatchObject({ theme: 'dark', model: null });
+      expect(fs.readdirSync(path.dirname(CONFIG_PATH)).filter(name => name.endsWith('.tmp'))).toEqual([]);
     });
   });
 
@@ -242,31 +271,9 @@ describe('config', () => {
       expect(config.theme).toBe('dark');
       expect((config as unknown as Record<string, unknown>)['unknownField']).toBe('hello');
     });
-
-    it('setConfigValue for sessions persists the full sessions map', () => {
-      loadConfig();
-      const sessions: Record<string, string> = {
-        'space-a': 'sess-1',
-        'space-b': 'sess-2',
-      };
-      setConfigValue('sessions', sessions);
-
-      const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8'));
-      expect(raw.sessions).toEqual(sessions);
-    });
-  });
-
-  describe('hotkeys', () => {
-    it('includes a switchProfile default accelerator', () => {
-      expect(DEFAULT_HOTKEYS.switchProfile).toBe('CommandOrControl+Shift+P');
-    });
   });
 
   describe('quick start onboarding flags', () => {
-    beforeEach(() => {
-      fs.writeFileSync(CONFIG_PATH, '{}');
-    });
-
     it('treats a fresh install as not having seen the quick start', () => {
       const config = loadConfig();
       expect(config.quickStartCompleted).toBe(false);
@@ -284,12 +291,6 @@ describe('config', () => {
   });
 
   describe('workspace profiles', () => {
-    beforeEach(() => {
-      // loadConfig() only resets in-memory state when a file exists; write an
-      // empty one so each profile test starts from clean defaults.
-      fs.writeFileSync(CONFIG_PATH, '{}');
-    });
-
     it('defaults to an empty profile list with no active profile', () => {
       const config = loadConfig();
       expect(config.profiles).toEqual([]);
@@ -375,6 +376,21 @@ describe('config', () => {
       expect(getActiveProfileId()).toBe(p.id);
       expect(getActiveProfile()?.id).toBe(p.id);
       expect(getConfigValue('workspace')).toBe('/repo/active');
+    });
+
+    it('remembers the focused space of each workspace', () => {
+      loadConfig();
+      const a = upsertProfileForPath('/repo/a');
+      const b = upsertProfileForPath('/repo/b');
+      setActiveProfile(a.id);
+      setFocusedSpaceId('space-a');
+      setActiveProfile(b.id);
+      expect(getFocusedSpaceId()).toBeNull();
+      setActiveProfile(a.id);
+      loadConfig();
+      expect(getFocusedSpaceId()).toBe('space-a');
+      setFocusedSpaceId(null);
+      expect(getFocusedSpaceId()).toBeNull();
     });
 
     it('clears the active profile when passed null', () => {
@@ -470,14 +486,22 @@ describe('config', () => {
     });
 
     it('persists destinations and looks them up by id', () => {
-      const saved = setExportDestinations([{ id: 'work', label: 'Work', path: '/sync/work', defaultFormat: 'pdf' }]);
-      expect(saved).toHaveLength(1);
-      expect(getExportDestinationById('work')?.path).toBe('/sync/work');
+      const folder = path.dirname(CONFIG_PATH);
+      setExportDestinations([{ id: 'work', label: 'Work', path: folder, defaultFormat: 'pdf' }]);
+      expect(getExportDestinationById('work')?.path).toBe(folder);
       expect(getExportDestinationById('missing')).toBeNull();
+      expect(JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8')).exportDestinations[0].label).toBe('Work');
+    });
 
-      const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8'));
-      expect(raw.exportDestinations).toHaveLength(1);
-      expect(raw.exportDestinations[0].label).toBe('Work');
+    it('refuses a folder that does not exist, but keeps one whose drive is unplugged', () => {
+      const unplugged = { id: 'usb', label: 'USB', path: '/Volumes/not-mounted', defaultFormat: 'pdf' };
+      expect(() => setExportDestinations([unplugged])).toThrow('There is no folder at /Volumes/not-mounted');
+      expect(getExportDestinations()).toEqual([]);
+
+      fs.writeFileSync(CONFIG_PATH, JSON.stringify({ exportDestinations: [unplugged] }));
+      loadConfig();
+      const home = { id: 'home', label: 'Home', path: '~', defaultFormat: 'md' };
+      expect(setExportDestinations([unplugged, home])).toEqual([unplugged, { ...home, path: os.homedir() }]);
     });
 
     it('generates unique destination ids', () => {

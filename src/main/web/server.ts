@@ -3,16 +3,21 @@ import * as http from 'http';
 import * as https from 'https';
 import * as path from 'path';
 import * as zlib from 'zlib';
-import type { Duplex } from 'stream';
+import { createHash } from 'crypto';
+import type { Socket } from 'net';
+import { pipeline, type Duplex } from 'stream';
 import { app } from 'electron';
 import * as QRCode from 'qrcode';
 import { WebSocket, WebSocketServer } from 'ws';
 import type {
   WebRemoteBindingStatus,
   WebRemoteBindSelection,
+  WebRemoteDevice,
   WebRemoteState,
   WebRemoteTlsState,
 } from '../../shared/ipc-contract';
+import { MAX_UPLOAD_BYTES, UPLOAD_CHANNELS } from '../../shared/web-access';
+import { PAGE_POLICY } from '../page-policy';
 import {
   ensureWebRemoteToken,
   getConfig,
@@ -28,8 +33,14 @@ import {
 } from './auth';
 import { normalizeAddress, redactPath, WebRemoteAuditLog, WebRemoteRateLimiter } from './audit';
 import { WebRemoteBinder, type BoundListener } from './binder';
-import { createHostPolicy, type HostPolicy } from './hosts';
-import { listWebRemoteInterfaces, normalizeBindSelections, resolveBindSelections } from './interfaces';
+import { createHostPolicy, parseHostHeader, type HostPolicy } from './hosts';
+import {
+  listWebRemoteInterfaces,
+  normalizeBindSelections,
+  pickPhoneAddress,
+  reachableAddresses,
+  resolveBindSelections,
+} from './interfaces';
 import { resolveTls, type TlsMaterial } from './tls';
 import {
   buildClearedSessionCookie,
@@ -39,7 +50,6 @@ import {
 } from './sessions';
 import { GatewayError, invokeWebRemoteCommand } from './gateway';
 import { currentEventSequence, replayEventsSince, subscribeWebRemoteEvents } from './event-hub';
-import { getWorkspaceEpoch } from '../workspace-context';
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -54,18 +64,20 @@ const MIME_TYPES: Record<string, string> = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
-const MAX_BODY_BYTES = 1_000_000;
-
 /**
  * Slowloris / half-open socket protection. Without these a stalled client can
- * hold a connection open indefinitely.
+ * hold a connection open indefinitely. Requests get longer than headers so a
+ * large picture can finish on a slow phone connection.
  */
 const HEADERS_TIMEOUT_MS = 20_000;
-const REQUEST_TIMEOUT_MS = 60_000;
+const REQUEST_TIMEOUT_MS = 5 * 60_000;
 const KEEP_ALIVE_TIMEOUT_MS = 30_000;
-const WS_PING_INTERVAL_MS = 30_000;
+const HEARTBEAT_INTERVAL_MS = 30_000;
 
-const clients = new Set<WebSocket>();
+/** Open event streams, with the paired device each one belongs to. */
+const clients = new Map<WebSocket, WebRemoteDevice | undefined>();
+// Browsers only listen, so anything they send stays tiny.
+const webSockets = new WebSocketServer({ noServer: true, maxPayload: 1024 });
 let lastError: string | null = null;
 let tlsMaterial: TlsMaterial | null = null;
 let tlsState: WebRemoteTlsState = {
@@ -76,6 +88,11 @@ let hostPolicy: HostPolicy = createHostPolicy({ boundAddresses: [], allowedHosts
 export const sessionStore = new DeviceSessionStore({
   load: () => (getConfigValue('webRemoteDevices') as WebRemoteDeviceRecord[] | undefined) ?? [],
   save: (records) => setConfigValue('webRemoteDevices', records),
+  onRemoved: (deviceIds) => {
+    for (const [client, device] of clients) {
+      if (device && deviceIds.includes(device.id)) client.terminate();
+    }
+  },
 });
 
 const authenticator = new WebRemoteAuthenticator(
@@ -106,45 +123,59 @@ const binder = new WebRemoteBinder({
     // The Host allowlist is derived from what we are actually listening on, so
     // it has to be rebuilt whenever the set of bindings changes.
     updateHostPolicy();
-    const failed = binder.status().filter((entry) => entry.state === 'failed');
-    lastError = failed.length > 0
-      ? failed.map((entry) => `${entry.label}: ${entry.detail}`).join('; ')
-      : null;
+    lastError = describeBindingProblems();
   },
 });
 
-export async function syncWebRemoteServer(): Promise<WebRemoteState> {
+/**
+ * Starting takes a moment, so turning remote access off meanwhile must wait for
+ * it. Otherwise the server would come up after the user had switched it off.
+ */
+let transition: Promise<unknown> = Promise.resolve();
+function afterTransition<T>(run: () => Promise<T>): Promise<T> {
+  const result = transition.then(run);
+  transition = result.catch(() => { /* reported to whoever asked */ });
+  return result;
+}
+
+export function syncWebRemoteServer(): Promise<WebRemoteState> {
+  return afterTransition(applyConfig);
+}
+
+export function restartWebRemoteServer(): Promise<WebRemoteState> {
+  return afterTransition(async () => {
+    await stop();
+    return applyConfig();
+  });
+}
+
+export function stopWebRemoteServer(): Promise<void> {
+  return afterTransition(stop);
+}
+
+async function applyConfig(): Promise<WebRemoteState> {
   if (getConfigValue('webRemoteEnabled')) {
     try {
       await startWebRemoteServer();
     } catch (err) {
-      lastError = err instanceof Error ? err.message : String(err);
-      console.warn('[web-remote] Failed to start:', lastError);
-      await stopWebRemoteServer();
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn('[web-remote] Failed to start:', message);
+      await stop();
+      lastError = message;
     }
   } else {
-    await stopWebRemoteServer();
+    await stop();
   }
   return getWebRemoteState();
 }
 
-export async function restartWebRemoteServer(): Promise<WebRemoteState> {
-  await stopWebRemoteServer();
-  return syncWebRemoteServer();
-}
-
 export async function startWebRemoteServer(): Promise<void> {
-  const workspace = getConfigValue('workspace');
-  if (!workspace) {
-    throw new Error('Select a workspace before enabling web remote access.');
+  if (!getConfigValue('workspace')) {
+    throw new Error('Choose a workspace before turning on remote web access.');
   }
 
   authenticator.hydrate(getConfigValue('webRemoteLockouts'));
-
-  const token = ensureWebRemoteToken();
-  if (!token) {
-    throw new Error('Web remote token is not configured.');
-  }
+  ensureWebRemoteToken();
 
   const config = getConfig();
   const port = normalizeWebRemotePort(config.webRemotePort);
@@ -152,7 +183,7 @@ export async function startWebRemoteServer(): Promise<void> {
 
   // TLS material has to exist before the first listener is created, since the
   // listener type (http vs https) depends on it.
-  applyTls(selections);
+  await applyTls(selections);
 
   // Refuse to listen in the clear on anything routable. `applyTls` records the
   // reason; binding anyway would put the pairing token and the session cookie
@@ -163,47 +194,30 @@ export async function startWebRemoteServer(): Promise<void> {
 
   updateHostPolicy();
 
-  lastError = null;
   if (binder.isActive()) {
     await binder.update(selections, port);
   } else {
     await binder.start(selections, port);
   }
 
-  // A *partially* bound state is not a failure: the remaining interfaces may
-  // simply not be up yet, and the binder will attach to them as soon as they
-  // appear. That case is reported through per-selection status rather than by
-  // refusing to run.
-  if (binder.boundAddresses().length === 0) {
-    const unbound = binder.status().filter((entry) => entry.state !== 'listening');
-    const detail = unbound.length > 0
-      ? unbound.map((entry) => `${entry.label}: ${entry.detail}`).join('; ')
-      : 'No bind addresses are available.';
-
-    // Binding nothing *yet* is the whole case durable intent exists to serve.
-    // Throwing here made `syncWebRemoteServer` stop the binder, which tore
-    // down the polling that would have bound the interface once it appeared —
-    // so selecting a disconnected VPN never recovered when it connected, which
-    // is precisely the bug this design was meant to fix. Stay up and let
-    // reconciliation do its job; the state is reported as an error either way.
-    if (unbound.some((entry) => entry.state === 'pending')) {
-      lastError = detail;
-      return;
-    }
-
-    throw new Error(detail);
-  }
+  // A missing network or a busy port isn't final, so this doesn't fail: the
+  // binder keeps trying, and Settings shows what it is waiting for.
+  lastError = describeBindingProblems();
 }
 
-export async function stopWebRemoteServer(): Promise<void> {
-  authenticator.reset();
-  for (const client of clients) {
-    client.terminate();
-  }
-  clients.clear();
+/** Why remote access isn't fully working, or null. A missing network only counts when nothing else works. */
+function describeBindingProblems(): string | null {
+  const nothingBound = binder.boundAddresses().length === 0;
+  const problems = binder.status()
+    .filter((entry) => entry.state === 'failed' || (nothingBound && entry.state === 'pending'));
+  return problems.map((entry) => `${entry.label}: ${entry.detail}`).join('; ') || null;
+}
+
+async function stop(): Promise<void> {
+  await binder.stop();
+  lastError = null;
   tlsMaterial = null;
   tlsState = { mode: getConfigValue('webRemoteTlsMode') ?? 'auto', active: false, fingerprint: null, expiresAt: null, error: null };
-  await binder.stop();
   updateHostPolicy();
 }
 
@@ -225,15 +239,16 @@ export async function getWebRemoteState(): Promise<WebRemoteState> {
   const config = getConfig();
   const token = ensureWebRemoteToken();
   const selections = normalizeBindSelections(config.webRemoteBindSelections);
-  const bindings = binder.isActive() ? binder.status() : previewStatus(selections);
+  const interfaces = listWebRemoteInterfaces();
 
-  const urls = buildRemoteUrls(bindings, config.webRemotePort, token);
-  const qrUrl = urls.find((url) => !url.includes('127.0.0.1') && !url.includes('[::1]')) ?? urls[0] ?? null;
+  const addresses = reachableAddresses(binder.boundAddresses(), interfaces);
+  // A code for an address only this computer can open would be a dead end.
+  const phoneAddress = pickPhoneAddress(addresses, interfaces);
 
   let qrDataUrl: string | null = null;
-  if (qrUrl) {
+  if (phoneAddress) {
     try {
-      qrDataUrl = await QRCode.toDataURL(qrUrl, { margin: 1, width: 192 });
+      qrDataUrl = await QRCode.toDataURL(remoteUrl(phoneAddress, config.webRemotePort, token), { margin: 1, width: 192 });
     } catch (err) {
       console.warn('[web-remote] Failed to render QR code:', err);
     }
@@ -246,12 +261,14 @@ export async function getWebRemoteState(): Promise<WebRemoteState> {
     port: config.webRemotePort,
     token,
     selections,
-    bindings,
-    interfaces: listWebRemoteInterfaces(),
-    urls,
+    bindings: binder.isActive() ? binder.status() : previewStatus(selections),
+    interfaces,
+    urls: addresses.map((address) => remoteUrl(address, config.webRemotePort, token)),
     qrDataUrl,
     error: lastError,
     tls: tlsState,
+    tlsCertPath: config.webRemoteTlsCertPath,
+    tlsKeyPath: config.webRemoteTlsKeyPath,
     allowedHosts: config.webRemoteAllowedHosts,
     devices: sessionStore.list(),
     activity: auditLog.recent(30),
@@ -268,17 +285,23 @@ function previewStatus(selections: WebRemoteBindSelection[]): WebRemoteBindingSt
     addresses: entry.addresses,
     detail: entry.addresses.length > 0
       ? 'Not started.'
-      : 'Interface is not currently available.',
+      : 'Not connected right now.',
   }));
 }
 
 function startListener(address: string, port: number): Promise<BoundListener> {
-  const wss = new WebSocketServer({ noServer: true });
   const handler = (req: http.IncomingMessage, res: http.ServerResponse) => {
     void handleHttp(req, res).catch((err) => {
-      const status = err instanceof GatewayError ? err.status : 500;
-      const message = err instanceof Error ? err.message : 'Internal server error';
-      sendJson(res, status, { ok: false, error: { code: err instanceof GatewayError ? err.code : 'request_failed', message } });
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
+      const message = err instanceof Error ? err.message : 'Something went wrong in whim.';
+      if (err instanceof GatewayError) sendError(res, err.status, err.code, message);
+      else sendError(res, 500, 'request_failed', message);
+      // Read what is left of a refused body, or the browser reports a broken
+      // connection instead of the answer.
+      req.resume();
     });
   };
 
@@ -290,65 +313,21 @@ function startListener(address: string, port: number): Promise<BoundListener> {
   server.requestTimeout = REQUEST_TIMEOUT_MS;
   server.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS;
 
-  server.on('upgrade', (req, socket, head) => {
-    void handleUpgrade(req, socket, head, wss);
-  });
+  server.on('upgrade', handleUpgrade);
 
-  wss.on('connection', (ws, req: http.IncomingMessage) => {
-    clients.add(ws);
-
-    // Replay anything the client missed while it was disconnected. Mobile
-    // browsers suspend sockets aggressively, and without this the UI silently
-    // shows stale state after every backgrounding.
-    const replay = replayEventsSince(Number(requestUrl(req).searchParams.get('lastSeq')));
-
-    ws.send(JSON.stringify({
-      type: 'hello',
-      timestamp: new Date().toISOString(),
-      seq: currentEventSequence(),
-      resyncRequired: replay.kind === 'resync-required',
-    }));
-
-    if (replay.kind === 'events') {
-      for (const event of replay.events) {
-        ws.send(JSON.stringify({ type: 'event', event }));
-      }
-    }
-
-    const unsubscribe = subscribeWebRemoteEvents((event) => {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'event', event }));
-      }
-    });
-
-    // Liveness: a NAT or mobile radio can drop a connection without either
-    // side seeing a FIN, leaving a half-open socket that looks "live" while
-    // delivering nothing.
-    let awaitingPong = false;
-    const heartbeat = setInterval(() => {
-      if (awaitingPong) {
-        ws.terminate();
-        return;
-      }
-      awaitingPong = true;
-      ws.ping();
-    }, WS_PING_INTERVAL_MS);
-    heartbeat.unref?.();
-    ws.on('pong', () => { awaitingPong = false; });
-
-    const cleanup = () => {
-      clearInterval(heartbeat);
-      unsubscribe();
-      clients.delete(ws);
-    };
-    ws.on('close', cleanup);
-    ws.on('error', cleanup);
+  // Every connection, including event streams and unfinished TLS handshakes,
+  // which the server doesn't track itself.
+  const sockets = new Set<Socket>();
+  server.on('connection', (socket: Socket) => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
   });
 
   return new Promise((resolve, reject) => {
-    const onError = (err: Error) => {
+    const onError = (err: NodeJS.ErrnoException) => {
       server.off('listening', onListening);
-      reject(err);
+      console.warn(`[web-remote] Could not listen on ${address}:${port}:`, err);
+      reject(new Error(describeListenError(err, port)));
     };
     const onListening = () => {
       server.off('error', onError);
@@ -358,9 +337,10 @@ function startListener(address: string, port: number): Promise<BoundListener> {
         port,
         server,
         close: () => new Promise<void>((resolveClose) => {
-          wss.close(() => {
-            server.close(() => resolveClose());
-          });
+          server.close(() => resolveClose());
+          // Quitting and saving settings wait for this, and a browser may stay
+          // connected for hours.
+          for (const socket of sockets) socket.destroy();
         }),
       });
     };
@@ -370,220 +350,310 @@ function startListener(address: string, port: number): Promise<BoundListener> {
   });
 }
 
-async function handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-  const startedAt = Date.now();
-  let channel: string | null = null;
-  let identity = 'anonymous';
+function describeListenError(err: NodeJS.ErrnoException, port: number): string {
+  if (err.code === 'EADDRINUSE') return `Port ${port} is used by another app. Choose another port, or close that app.`;
+  if (err.code === 'EACCES') return `whim is not allowed to use port ${port}. Choose another port.`;
+  return 'whim could not listen on this address.';
+}
 
-  res.on('finish', () => {
-    auditLog.record({
-      at: startedAt,
-      method: req.method ?? 'GET',
-      path: redactPath(req.url ?? '/'),
-      channel,
-      status: res.statusCode,
-      outcome: res.statusCode === 429 ? 'rate-limited'
-        : res.statusCode === 401 || res.statusCode === 403 ? 'denied'
-        : res.statusCode >= 400 ? 'error'
-        : 'ok',
-      identity,
-      remoteAddress: normalizeAddress(getRemoteAddress(req)),
-      durationMs: Date.now() - startedAt,
-    });
-  });
+function openEventStream(ws: WebSocket, device: WebRemoteDevice | undefined, lastSeq: number): void {
+  clients.set(ws, device);
 
-  const url = requestUrl(req);
-  if (!hostPolicy.allows(req.headers.host)) {
-    sendJson(res, 403, { ok: false, error: { code: 'host_not_allowed', message: 'Host header is not allowed.' } });
-    return;
+  // Replay anything the client missed while it was disconnected. Mobile
+  // browsers suspend sockets aggressively, and without this the UI silently
+  // shows stale state after every backgrounding.
+  const replay = replayEventsSince(lastSeq);
+
+  ws.send(JSON.stringify({
+    type: 'hello',
+    seq: currentEventSequence(),
+    resyncRequired: replay.kind === 'resync-required',
+  }));
+
+  if (replay.kind === 'events') {
+    for (const event of replay.events) {
+      ws.send(toBrowserJson({ type: 'event', event }));
+    }
   }
 
-  if (url.pathname.startsWith('/api/')) {
-    const auth = authenticator.authenticateRequest({ headers: req.headers, url, remoteAddress: getRemoteAddress(req) });
-    if (!auth.ok) {
-      sendJson(res, auth.status, { ok: false, error: { code: 'auth_failed', message: auth.message } });
+  const unsubscribe = subscribeWebRemoteEvents((event) => {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(toBrowserJson({ type: 'event', event }));
+    }
+  });
+
+  // Liveness: a NAT or mobile radio can drop a connection without either
+  // side seeing a FIN, leaving a half-open socket that looks "live" while
+  // delivering nothing.
+  let awaitingPong = false;
+  const heartbeat = setInterval(() => {
+    if (awaitingPong) {
+      ws.terminate();
       return;
     }
-    identity = auth.device ? `${auth.device.label} (${auth.device.id.slice(0, 8)})` : 'token';
+    awaitingPong = true;
+    ws.ping();
+    // Browsers don't tell the page about pings, so it gets a message as well.
+    ws.send(JSON.stringify({ type: 'ping' }));
+  }, HEARTBEAT_INTERVAL_MS);
+  heartbeat.unref?.();
+  ws.on('pong', () => { awaitingPong = false; });
 
-    if (req.method === 'POST' && url.pathname === '/api/session') {
-      // Exchange the bootstrap token for a per-device session cookie so the
-      // token stops travelling in the URL (and therefore in history/Referer).
-      //
-      // Only the bootstrap token may mint a session. Accepting an existing
-      // cookie here let a stolen one clone itself into a second, separately
-      // named device, so revoking the device you knew about left the attacker
-      // holding a credential you never saw — which defeats the point of making
-      // sessions individually revocable.
-      //
-      // That rule is about what the caller *presented*, which is why the token
-      // is re-checked here rather than reusing the result above. The shared
-      // authenticator prefers a session cookie when it finds one, so a browser
-      // that was already paired and then opened the QR link again arrived with
-      // both credentials and was reported as `via: 'session'` — and refused,
-      // despite having supplied the very token pairing asks for. Re-pairing a
-      // known device is a thing people do (a new token, a cookie they are not
-      // sure about, a shared machine), and it failed with a 403 they could do
-      // nothing about. Requiring the token directly keeps the property the
-      // comment above describes: a stolen cookie on its own still cannot mint
-      // a session, because with no valid token this call now fails outright.
-      const presentedToken = extractHttpToken(req.headers, url);
-      // No token at all is refused without being counted as a failed attempt:
-      // the lockout exists to blunt token guessing, and a client that never
-      // offered a token has not guessed at one. A *wrong* token below is a
-      // different matter and is counted.
-      const pairing = presentedToken
-        ? authenticator.authenticate(presentedToken, getRemoteAddress(req))
-        : null;
-      if (!pairing?.ok) {
-        sendJson(res, 403, {
-          ok: false,
-          error: { code: 'pairing_required', message: 'Pairing token required to create a session.' },
-        });
-        return;
-      }
-      const issued = sessionStore.issue(req.headers['user-agent'], getRemoteAddress(req));
-      res.setHeader('X-Whim-Workspace-Epoch', getWorkspaceEpoch());
-      res.setHeader('Set-Cookie', buildSessionCookie(issued.cookieValue, { secure: tlsState.active }));
-      sendJson(res, 200, { ok: true, result: { device: { id: issued.record.id, label: issued.record.label } } });
+  const cleanup = () => {
+    clearInterval(heartbeat);
+    unsubscribe();
+    clients.delete(ws);
+  };
+  ws.on('close', cleanup);
+  ws.on('error', cleanup);
+}
+
+/** What a request turned out to be, for the activity list in Settings. */
+interface RequestInfo {
+  identity: string;
+  channel: string | null;
+}
+
+function recordActivity(req: http.IncomingMessage, info: RequestInfo, status: number, startedAt: number): void {
+  auditLog.record({
+    at: startedAt,
+    method: req.method ?? 'GET',
+    path: redactPath(req.url ?? '/'),
+    channel: info.channel,
+    status,
+    outcome: status === 429 ? 'rate-limited'
+      : status === 401 || status === 403 ? 'denied'
+      : status >= 400 ? 'error'
+      : 'ok',
+    identity: info.identity,
+    remoteAddress: normalizeAddress(getRemoteAddress(req)),
+    durationMs: Date.now() - startedAt,
+  });
+}
+
+function describeIdentity(device: WebRemoteDevice | undefined): string {
+  return device ? `${device.label} (${device.id.slice(0, 8)})` : 'token';
+}
+
+async function handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  const startedAt = Date.now();
+  const info: RequestInfo = { identity: 'anonymous', channel: null };
+  const url = requestUrl(req);
+  const isApi = url?.pathname.startsWith('/api/') ?? false;
+
+  res.on('finish', () => {
+    // Loading the app takes dozens of files, which would push everything worth
+    // reading off the list.
+    if (isApi || res.statusCode >= 400) recordActivity(req, info, res.statusCode, startedAt);
+  });
+
+  if (!url) {
+    sendError(res, 400, 'invalid_request', 'That address is not valid.');
+  } else if (!hostPolicy.allows(req.headers.host)) {
+    sendError(res, 403, 'host_not_allowed', 'whim does not know this hostname. Add it in Settings to use it.');
+  } else if (isApi) {
+    await handleApi(req, res, url, info);
+  } else {
+    serveStatic(req, res, url);
+  }
+}
+
+async function handleApi(
+  req: http.IncomingMessage, res: http.ServerResponse, url: URL, info: RequestInfo,
+): Promise<void> {
+  const auth = authenticator.authenticateRequest({ headers: req.headers, url, remoteAddress: getRemoteAddress(req) });
+  if (!auth.ok) {
+    sendError(res, auth.status, 'auth_failed', auth.message);
+    return;
+  }
+  info.identity = describeIdentity(auth.device);
+
+  switch (`${req.method} ${url.pathname}`) {
+    case 'POST /api/session':
+      pairBrowser(req, res, url, auth.device);
       return;
-    }
-
-    if (req.method === 'DELETE' && url.pathname === '/api/session') {
+    case 'DELETE /api/session':
       if (auth.device) sessionStore.revoke(auth.device.id);
       res.setHeader('Set-Cookie', buildClearedSessionCookie());
       sendJson(res, 200, { ok: true, result: { signedOut: true } });
       return;
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/health') {
-      res.setHeader('X-Whim-Workspace-Epoch', getWorkspaceEpoch());
+    case 'GET /api/health':
+      res.setHeader(WORKSPACE_HEADER, workspaceId());
       sendJson(res, 200, { ok: true, result: { running: true } });
       return;
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/attachment') {
-      await serveAttachment(res, url);
+    case 'GET /api/attachment':
+      await serveAttachment(req, res, url);
       return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/invoke') {
-      // The session cookie is sent by the browser automatically, so the
-      // request being authenticated says nothing about who *initiated* it.
-      // SameSite=Strict stops another site, but not another origin on the same
-      // site — a different port on this machine is same-site, and whim is
-      // exactly the kind of thing that runs alongside other local services.
-      // Requiring JSON also costs an attacker the simple-request exemption:
-      // a cross-origin POST that avoids preflight cannot set this header.
-      if (!isAllowedOrigin(req.headers.origin)) {
-        sendJson(res, 403, {
-          ok: false,
-          error: { code: 'origin_not_allowed', message: 'Origin is not allowed.' },
-        });
-        return;
-      }
-      const contentType = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
-      if (contentType !== 'application/json') {
-        sendJson(res, 415, {
-          ok: false,
-          error: { code: 'unsupported_media_type', message: 'Content-Type must be application/json.' },
-        });
-        return;
-      }
-      const body = await readJsonBody(req);
-      if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        throw new GatewayError('invalid_body', 400, 'Request body must be an object.');
-      }
-      const payload = body as Record<string, unknown>;
-      if (typeof payload.channel !== 'string') {
-        throw new GatewayError('invalid_body', 400, 'channel must be a string.');
-      }
-      channel = payload.channel;
-
-      // Failed logins are throttled by the authenticator, but every successful
-      // invoke does real work — spawning agents, touching the filesystem — so
-      // an authenticated caller needs a ceiling too.
-      const limit = rateLimiter.check(identity);
-      if (!limit.allowed) {
-        res.setHeader('Retry-After', String(limit.retryAfterSeconds));
-        sendJson(res, 429, { ok: false, error: { code: 'rate_limited', message: 'Too many requests. Slow down.' } });
-        return;
-      }
-
-      if (payload.workspaceEpoch !== getWorkspaceEpoch()) {
-        throw new GatewayError('workspace_changed', 409, 'The desktop workspace changed. Preserve your draft and reload before continuing.');
-      }
-      const result = await invokeWebRemoteCommand(payload.channel, Array.isArray(payload.args) ? payload.args : []);
-      sendJson(res, 200, { ok: true, result });
+    case 'POST /api/invoke':
+    case 'POST /api/upload':
+      await runCommand(req, res, url, info);
       return;
-    }
-
-    sendJson(res, 404, { ok: false, error: { code: 'not_found', message: 'API endpoint not found.' } });
-    return;
+    default:
+      sendError(res, 404, 'not_found', 'Not found.');
   }
-
-  serveStatic(req, res, url);
 }
 
-async function handleUpgrade(
-  req: http.IncomingMessage,
-  socket: Duplex,
-  head: Buffer,
-  wss: WebSocketServer,
-): Promise<void> {
-  const url = requestUrl(req);
-  if (url.pathname !== '/api/events' || !hostPolicy.allows(req.headers.host)) {
-    socket.destroy();
+/**
+ * Exchange the pairing token for a session cookie, so the token stops travelling
+ * in the address and each browser can be signed out on its own.
+ *
+ * Only the token can do this. If a session could create another one, a stolen
+ * cookie could add a browser the owner never notices, and signing out the known
+ * one would not help. A browser that opens the link again sends both, and its
+ * cookie is what let the request in, so the token is checked here itself.
+ */
+function pairBrowser(
+  req: http.IncomingMessage, res: http.ServerResponse, url: URL, current: WebRemoteDevice | undefined,
+): void {
+  const pairing = authenticator.authenticate(extractHttpToken(req.headers, url), getRemoteAddress(req));
+  if (!pairing.ok) {
+    sendError(res, 403, 'pairing_required', pairing.message);
     return;
   }
+  const issued = sessionStore.issue(req.headers['user-agent'], getRemoteAddress(req));
+  // Pairing again replaces this browser's entry. Its other tabs lose their
+  // connection, so that waits until the browser has the new cookie.
+  if (current) res.on('finish', () => sessionStore.revoke(current.id));
+  res.setHeader(WORKSPACE_HEADER, workspaceId());
+  res.setHeader('Set-Cookie', buildSessionCookie(issued.cookieValue, { secure: tlsState.active }));
+  sendJson(res, 200, { ok: true, result: { device: { id: issued.record.id, label: issued.record.label } } });
+}
 
+const WORKSPACE_HEADER = 'X-Whim-Workspace';
+const SEQUENCE_HEADER = 'X-Whim-Sequence';
+
+/**
+ * Tells a page which workspace it was loaded for, and stays the same when whim
+ * restarts. A page that still belongs to another workspace is refused, so a
+ * late save can't land in the wrong one.
+ */
+function workspaceId(): string {
+  return createHash('sha256').update(getConfigValue('workspace') ?? '').digest('hex').slice(0, 16);
+}
+
+/** `/api/invoke` takes a JSON call. `/api/upload` has the call in its address and a file as its body. */
+async function runCommand(
+  req: http.IncomingMessage, res: http.ServerResponse, url: URL, info: RequestInfo,
+): Promise<void> {
+  // The session cookie is sent by the browser automatically, so the request
+  // being authenticated says nothing about who *initiated* it. SameSite=Strict
+  // stops another site, but not another port on this machine. The content type
+  // matters for the same reason: a page can only send these two to us after
+  // asking permission, which it never gets.
+  if (!hostPolicy.allowsOrigin(req.headers.origin, req.headers.host)) {
+    throw new GatewayError('origin_not_allowed', 403, 'This page is not part of whim.');
+  }
+  const upload = url.pathname === '/api/upload';
+  const expectedType = upload ? 'application/octet-stream' : 'application/json';
+  const contentType = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+  if (contentType !== expectedType) {
+    throw new GatewayError('unsupported_media_type', 415, `Content-Type must be ${expectedType}.`);
+  }
+
+  const body = await readBody(req);
+  const call = upload ? parseUpload(url, body) : parseJson(body.toString('utf-8'));
+  if (!call || typeof call !== 'object' || Array.isArray(call)) {
+    throw new GatewayError('invalid_body', 400, 'Request body must be an object.');
+  }
+  const { channel, args, workspace } = call as Record<string, unknown>;
+  if (typeof channel !== 'string') {
+    throw new GatewayError('invalid_body', 400, 'channel must be a string.');
+  }
+  info.channel = channel;
+
+  // Failed logins are throttled by the authenticator, but every successful
+  // call does real work — spawning agents, touching the filesystem — so an
+  // authenticated caller needs a ceiling too. It is checked before the command
+  // runs, which is what makes a browser's retry safe.
+  const limit = rateLimiter.check(info.identity);
+  if (!limit.allowed) {
+    res.setHeader('Retry-After', String(limit.retryAfterSeconds));
+    throw new GatewayError('rate_limited', 429, 'Too many requests. Wait a moment, then try again.');
+  }
+
+  if (workspace !== workspaceId()) {
+    throw new GatewayError('workspace_changed', 409, 'whim switched to another workspace. Reload this page to continue.');
+  }
+  const result = await invokeWebRemoteCommand(channel, Array.isArray(args) ? args : []);
+  // Answers and events travel separately. This lets the page tell which events
+  // the answer already includes.
+  res.setHeader(SEQUENCE_HEADER, String(currentEventSequence()));
+  sendJson(res, 200, { ok: true, result: result ?? null });
+}
+
+function parseUpload(url: URL, body: Buffer): unknown {
+  const channel = url.searchParams.get('channel') ?? '';
+  if (!UPLOAD_CHANNELS.includes(channel)) {
+    throw new GatewayError('invalid_body', 400, 'This command does not take a file.');
+  }
+  const args = parseJson(url.searchParams.get('args') ?? '');
+  // Sound is a list of 32-bit samples, which have to start at a multiple of four bytes.
+  const data = channel === 'voice:transcribe'
+    ? new Float32Array(new Uint8Array(body.subarray(0, body.length - (body.length % 4))).buffer)
+    : body;
+  return {
+    channel,
+    args: [...(Array.isArray(args) ? args : []), data],
+    workspace: url.searchParams.get('workspace'),
+  };
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return text ? JSON.parse(text) : {};
+  } catch {
+    throw new GatewayError('invalid_json', 400, 'Request body must be valid JSON.');
+  }
+}
+
+function readBody(req: http.IncomingMessage): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const onData = (chunk: Buffer) => {
+      total += chunk.length;
+      if (total <= MAX_UPLOAD_BYTES) {
+        chunks.push(chunk);
+        return;
+      }
+      req.off('data', onData);
+      reject(new GatewayError('body_too_large', 413, `Too large. The limit is ${MAX_UPLOAD_BYTES / 1024 / 1024} MB.`));
+    };
+    req.on('data', onData);
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+function handleUpgrade(req: http.IncomingMessage, socket: Duplex, head: Buffer): void {
+  // Node hands the socket over without an error handler, and an error nobody
+  // handles would end the whole app.
+  socket.on('error', () => socket.destroy());
+
+  const startedAt = Date.now();
+  const refuse = (status: number) => {
+    recordActivity(req, { identity: 'anonymous', channel: null }, status, startedAt);
+    socket.end(`HTTP/1.1 ${status} ${http.STATUS_CODES[status]}\r\nConnection: close\r\n\r\n`, () => socket.destroy());
+  };
+
+  const url = requestUrl(req);
+  if (url?.pathname !== '/api/events') return refuse(404);
   // WebSocket upgrades are not subject to CORS, so without an explicit Origin
   // check any page the user visits could open an authenticated socket using
   // their session cookie.
-  if (!isAllowedOrigin(req.headers.origin)) {
-    socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
-    socket.destroy();
-    return;
+  if (!hostPolicy.allows(req.headers.host) || !hostPolicy.allowsOrigin(req.headers.origin, req.headers.host)) {
+    return refuse(403);
   }
 
   const protocolToken = extractWebSocketProtocolToken(req.headers['sec-websocket-protocol']);
   const auth = protocolToken
     ? authenticator.authenticate(protocolToken, getRemoteAddress(req))
     : authenticator.authenticateRequest({ headers: req.headers, url, remoteAddress: getRemoteAddress(req) });
-  if (!auth.ok) {
-    socket.write(`HTTP/1.1 ${auth.status} ${auth.message}\r\nConnection: close\r\n\r\n`);
-    socket.destroy();
-    return;
-  }
+  if (!auth.ok) return refuse(auth.status);
 
-  wss.handleUpgrade(req, socket, head, (ws) => {
-    wss.emit('connection', ws, req);
-  });
-}
-
-function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let total = 0;
-
-    req.on('data', (chunk: Buffer) => {
-      total += chunk.length;
-      if (total > MAX_BODY_BYTES) {
-        reject(new GatewayError('body_too_large', 413, 'Request body is too large.'));
-        req.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on('end', () => {
-      try {
-        const raw = Buffer.concat(chunks).toString('utf-8');
-        resolve(raw ? JSON.parse(raw) : {});
-      } catch {
-        reject(new GatewayError('invalid_json', 400, 'Request body must be valid JSON.'));
-      }
-    });
-    req.on('error', reject);
+  webSockets.handleUpgrade(req, socket, head, (ws) => {
+    recordActivity(req, { identity: describeIdentity(auth.device), channel: null }, 101, startedAt);
+    openEventStream(ws, auth.device, Number(url.searchParams.get('lastSeq')));
   });
 }
 
@@ -596,7 +666,7 @@ function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
  * TypeScript rather than a built page. WHIM_WEB_ROOT lets a test point at the
  * actual build output so route wiring is verified against what ships.
  */
-export function webRootDirectory(): string {
+function webRootDirectory(): string {
   return process.env.WHIM_WEB_ROOT
     ? path.resolve(process.env.WHIM_WEB_ROOT)
     : path.resolve(__dirname, '..', '..', 'web');
@@ -604,90 +674,126 @@ export function webRootDirectory(): string {
 
 function serveStatic(req: http.IncomingMessage, res: http.ServerResponse, url: URL): void {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
-    res.writeHead(405, securityHeaders());
-    res.end('Method not allowed');
+    sendText(res, 405, 'Method not allowed');
     return;
   }
 
   const root = webRootDirectory();
-  const decodedPath = decodeURIComponent(url.pathname);
-  const relativePath = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
-  const resolved = path.resolve(root, relativePath);
-
-  if (!resolved.startsWith(root + path.sep)) {
-    res.writeHead(403, securityHeaders());
-    res.end('Forbidden');
+  const resolved = path.resolve(root, `.${safeDecode(url.pathname)}`);
+  if (resolved !== root && !resolved.startsWith(root + path.sep)) {
+    sendText(res, 403, 'Forbidden');
     return;
   }
 
-  const filePath = fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()
-    ? path.join(resolved, 'index.html')
-    : resolved;
-  if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
-    res.writeHead(404, securityHeaders());
-    res.end('Not found');
+  const filePath = statFile(resolved)?.isDirectory() ? path.join(resolved, 'index.html') : resolved;
+  const stats = statFile(filePath);
+  if (!stats?.isFile()) {
+    sendText(res, 404, 'Not found');
     return;
   }
 
-  const stats = fs.statSync(filePath);
-  const etag = `W/"${stats.size.toString(16)}-${stats.mtimeMs.toString(16)}"`;
+  const type = MIME_TYPES[path.extname(filePath)] || 'application/octet-stream';
   const headers: Record<string, string> = {
     ...securityHeaders(),
     'Content-Security-Policy': CONTENT_SECURITY_POLICY,
-    'Content-Type': MIME_TYPES[path.extname(filePath)] || 'application/octet-stream',
+    'Content-Type': type,
     'Cache-Control': cacheControlFor(filePath),
-    ETag: etag,
   };
 
-  if (req.headers['if-none-match'] === etag) {
+  // Text assets over a phone connection are worth compressing; images and
+  // fonts are already compressed and would only burn CPU.
+  const encoding = negotiateEncoding(req.headers['accept-encoding']);
+  sendFile(req, res, filePath, stats, headers,
+    encoding && /^(text\/|application\/(javascript|json|svg))/.test(type) ? encoding : null);
+}
+
+function safeDecode(pathname: string): string {
+  try {
+    return decodeURIComponent(pathname);
+  } catch {
+    return pathname;
+  }
+}
+
+function statFile(filePath: string): fs.Stats | null {
+  try {
+    return fs.statSync(filePath);
+  } catch {
+    return null;
+  }
+}
+
+/** Answers a conditional or partial request where possible, and streams the file otherwise. */
+function sendFile(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  filePath: string,
+  stats: fs.Stats,
+  headers: Record<string, string>,
+  encoding: 'br' | 'gzip' | null = null,
+): void {
+  headers.ETag = `W/"${stats.size.toString(16)}-${stats.mtimeMs.toString(16)}"`;
+  if (req.headers['if-none-match'] === headers.ETag) {
     res.writeHead(304, headers);
     res.end();
     return;
   }
 
-  if (req.method === 'HEAD') {
-    res.writeHead(200, headers);
+  let start = 0;
+  let end = stats.size - 1;
+  let status = 200;
+  if (encoding) {
+    headers['Content-Encoding'] = encoding;
+    headers.Vary = 'Accept-Encoding';
+  } else {
+    // Safari plays sound and video only from a server that can send parts of a file.
+    headers['Accept-Ranges'] = 'bytes';
+    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? '');
+    if (range && (range[1] || range[2])) {
+      if (!range[1]) start = Math.max(0, stats.size - Number(range[2]));
+      else {
+        start = Number(range[1]);
+        if (range[2]) end = Math.min(end, Number(range[2]));
+      }
+      if (start > end) {
+        res.writeHead(416, { ...headers, 'Content-Range': `bytes */${stats.size}` });
+        res.end();
+        return;
+      }
+      status = 206;
+      headers['Content-Range'] = `bytes ${start}-${end}/${stats.size}`;
+    }
+    headers['Content-Length'] = String(end - start + 1);
+  }
+
+  res.writeHead(status, headers);
+  if (req.method === 'HEAD' || stats.size === 0) {
     res.end();
     return;
   }
 
-  // Text assets over a phone connection are worth compressing; images and
-  // fonts are already compressed and would only burn CPU.
-  const encoding = negotiateEncoding(req.headers['accept-encoding']);
-  const compressible = /^(text\/|application\/(javascript|json|svg))/.test(headers['Content-Type']);
-
-  if (encoding && compressible) {
-    headers['Content-Encoding'] = encoding;
-    headers.Vary = 'Accept-Encoding';
-    res.writeHead(200, headers);
-    const compressor = encoding === 'br' ? zlib.createBrotliCompress() : zlib.createGzip();
-    fs.createReadStream(filePath).pipe(compressor).pipe(res);
-    return;
-  }
-
-  headers['Content-Length'] = String(stats.size);
-  res.writeHead(200, headers);
-  fs.createReadStream(filePath).pipe(res);
+  // `pipeline` also closes the file when the browser stops the download.
+  const file = fs.createReadStream(filePath, { start, end });
+  const done = (err: NodeJS.ErrnoException | null) => {
+    if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') console.warn('[web-remote] File could not be sent:', err);
+  };
+  if (encoding) pipeline(file, encoding === 'br' ? zlib.createBrotliCompress() : zlib.createGzip(), res, done);
+  else pipeline(file, res, done);
 }
 
-/**
- * Canvas markdown references attachments by a workspace-relative path
- * (`attachments/shot.png`). The desktop resolves those through
- * `canvas:resolve-attachment`, but the web server only ever served its own
- * bundle directory — so every image in every canvas 404'd in the browser.
- */
-async function serveAttachment(res: http.ServerResponse, url: URL): Promise<void> {
+/** Files next to a canvas, which its Markdown refers to by relative path (`attachments/shot.png`). */
+async function serveAttachment(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> {
   const spaceId = url.searchParams.get('spaceId');
   const relativePath = url.searchParams.get('path');
   if (!spaceId || !relativePath) {
-    sendJson(res, 400, { ok: false, error: { code: 'invalid_request', message: 'spaceId and path are required.' } });
+    sendError(res, 400, 'invalid_request', 'spaceId and path are required.');
     return;
   }
 
   const workspace = getConfigValue('workspace');
   const { getSpace, isInitialized } = await import('../storage');
   if (!workspace || !isInitialized()) {
-    sendJson(res, 503, { ok: false, error: { code: 'no_workspace', message: 'No workspace is open.' } });
+    sendError(res, 503, 'no_workspace', 'No workspace is open.');
     return;
   }
 
@@ -700,39 +806,32 @@ async function serveAttachment(res: http.ServerResponse, url: URL): Promise<void
   const { getMimeType } = await import('../workspace');
   const { parseSyntheticPageId } = await import('../services/comment-launch-target');
   const folder = (await getSpace(parseSyntheticPageId(spaceId)?.realSpaceId ?? spaceId))?.folder ?? null;
-  const absolute = resolveCanvasFile(
-    workspace,
-    spaceId,
-    relativePath,
-    () => folder,
-  );
-  if (!absolute) {
-    sendJson(res, 404, { ok: false, error: { code: 'not_found', message: 'Attachment not found.' } });
+  const absolute = resolveCanvasFile(workspace, spaceId, relativePath, () => folder);
+  const stats = absolute ? statFile(absolute) : null;
+  if (!absolute || !stats?.isFile()) {
+    sendError(res, 404, 'not_found', 'File not found.');
     return;
   }
 
-  let stats: fs.Stats;
-  try {
-    stats = fs.statSync(absolute);
-  } catch {
-    // The file can vanish between the resolve above and this call. That is a
-    // missing attachment, not a server fault, and it must not throw out of the
-    // request handler.
-    sendJson(res, 404, { ok: false, error: { code: 'not_found', message: 'Attachment not found.' } });
-    return;
-  }
-
-  res.writeHead(200, {
+  const type = getMimeType(absolute);
+  const headers: Record<string, string> = {
     ...securityHeaders(),
-    'Content-Type': getMimeType(absolute),
-    'Content-Length': String(stats.size),
-    // Attachments are immutable in practice but scoped to a session, so keep
-    // them private to this browser rather than allowing shared caches.
-    'Cache-Control': 'private, max-age=3600',
-  });
-  const stream = fs.createReadStream(absolute);
-  stream.on('error', () => res.destroy());
-  stream.pipe(res);
+    // Agents write these files, and some came from the internet. A page or a
+    // drawing opened from here must not run as part of whim, where it could
+    // use the browser's session.
+    'Content-Security-Policy': "sandbox; default-src 'none'",
+    'Content-Type': type,
+    // Ask again each time, so a picture an agent replaced shows up.
+    'Cache-Control': 'private, no-cache',
+  };
+  if (!/^(image|audio|video)\//.test(type)) {
+    headers['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeRfc5987(path.basename(absolute))}`;
+  }
+  sendFile(req, res, absolute, stats, headers);
+}
+
+function encodeRfc5987(name: string): string {
+  return encodeURIComponent(name).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
 }
 
 /** Content-hashed filenames (`app.<hash>.js`) can be cached indefinitely. */
@@ -769,25 +868,30 @@ function securityHeaders(): Record<string, string> {
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
     'Cross-Origin-Opener-Policy': 'same-origin',
-    ...(tlsState.active
-      ? { 'Strict-Transport-Security': 'max-age=31536000' }
-      : {}),
+    // Another port on this computer counts as the same site, so its pages could
+    // otherwise show our images.
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    // Versions up to 0.0.19 made browsers insist on HTTPS for this hostname for
+    // a year, on every port. This makes them forget it.
+    ...(tlsState.active ? { 'Strict-Transport-Security': 'max-age=0' } : {}),
   };
 }
 
-const CONTENT_SECURITY_POLICY = [
-  "default-src 'self'",
-  // The bundled app uses inline styles; scripts stay same-origin only.
-  "script-src 'self'",
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob:",
-  "font-src 'self' data:",
-  "connect-src 'self' ws: wss:",
-  "frame-ancestors 'none'",
-  "base-uri 'none'",
-  "form-action 'none'",
-  "object-src 'none'",
-].join('; ');
+const CONTENT_SECURITY_POLICY = [...PAGE_POLICY, "connect-src 'self' ws: wss:"].join('; ');
+
+/** Only the desktop can turn a sandbox off, so browsers aren't offered that answer to a prompt. */
+function toBrowserJson(value: unknown): string {
+  const json = JSON.stringify(value);
+  // Looking at every field of a large answer would hold up the whole app.
+  return !json.includes('"allowedDecisions"') ? json : JSON.stringify(value, (key, field) => (
+    key === 'allowedDecisions' && Array.isArray(field) ? field.filter((decision) => decision !== 'disable') : field
+  ));
+}
+
+function sendText(res: http.ServerResponse, status: number, text: string): void {
+  res.writeHead(status, { ...securityHeaders(), 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end(text);
+}
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, {
@@ -795,11 +899,20 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
   });
-  res.end(JSON.stringify(body));
+  res.end(toBrowserJson(body));
 }
 
-function requestUrl(req: http.IncomingMessage): URL {
-  return new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+function sendError(res: http.ServerResponse, status: number, code: string, message: string): void {
+  sendJson(res, status, { ok: false, error: { code, message } });
+}
+
+/** The path and query of a request, or null when they can't be read. The Host header is checked separately. */
+function requestUrl(req: http.IncomingMessage): URL | null {
+  try {
+    return new URL(req.url || '/', 'http://whim.invalid');
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -811,32 +924,10 @@ function requestUrl(req: http.IncomingMessage): URL {
  */
 const PRIMARY_PATH = '/desktop/';
 
-function buildRemoteUrls(bindings: WebRemoteBindingStatus[], port: number, token: string): string[] {
+function remoteUrl(address: string, port: number, token: string): string {
   const scheme = tlsState.active ? 'https' : 'http';
-  const urls: string[] = [];
-  for (const binding of bindings) {
-    for (const address of binding.addresses) {
-      if (address === '0.0.0.0' || address === '::') continue;
-      const host = address.includes(':') ? `[${address}]` : address;
-      urls.push(`${scheme}://${host}:${port}${PRIMARY_PATH}?token=${encodeURIComponent(token)}`);
-    }
-  }
-  return [...new Set(urls)];
-}
-
-/**
- * An Origin is acceptable when its host is one we would accept in a Host
- * header. Non-browser clients omit Origin entirely; those are allowed, since
- * the header only exists to protect *browsers* from cross-origin abuse.
- */
-function isAllowedOrigin(origin: string | undefined): boolean {
-  if (!origin) return true;
-  if (origin === 'null') return false;
-  try {
-    return hostPolicy.allows(new URL(origin).host);
-  } catch {
-    return false;
-  }
+  const host = address.includes(':') ? `[${address}]` : address;
+  return `${scheme}://${host}:${port}${PRIMARY_PATH}?token=${encodeURIComponent(token)}`;
 }
 
 function updateHostPolicy(): void {
@@ -852,20 +943,18 @@ function updateHostPolicy(): void {
  * already a secure context, so a self-signed cert would add warnings for no
  * security gain.
  */
-function applyTls(selections: WebRemoteBindSelection[]): void {
+async function applyTls(selections: WebRemoteBindSelection[]): Promise<void> {
   const resolved = resolveBindSelections(selections);
-  const addresses = resolved.flatMap((entry) => entry.addresses);
-  const loopbackOnly = resolved.every((entry) => entry.scope === 'loopback');
   const config = getConfig();
 
-  const result = resolveTls({
+  const result = await resolveTls({
     mode: config.webRemoteTlsMode,
     certPath: config.webRemoteTlsCertPath,
     keyPath: config.webRemoteTlsKeyPath,
-    addresses,
-    extraHosts: config.webRemoteAllowedHosts,
+    addresses: reachableAddresses(resolved.flatMap((entry) => entry.addresses)),
+    extraHosts: config.webRemoteAllowedHosts.map(parseHostHeader),
     cachePath: path.join(app.getPath('userData'), 'web-remote-tls.json'),
-    loopbackOnly,
+    loopbackOnly: resolved.every((entry) => entry.scope === 'loopback'),
   });
 
   tlsMaterial = result.material;

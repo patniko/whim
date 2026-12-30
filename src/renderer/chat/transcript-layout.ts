@@ -1,8 +1,12 @@
-import type { ChatMessage } from '../../shared/chat-types';
+import type {
+  ApprovalMessage, ChatMessage, ElicitationMessage, SandboxBlockMessage, UserInputMessage,
+} from '../../shared/chat-types';
 import { orderTranscript } from '../../shared/chat-identity';
 
 export const MAX_WINDOW_ROWS = 80;
 export const ROW_GAP = 4;
+/** What a row counts for until it has been drawn and measured. */
+const ESTIMATED_ROW = 100;
 
 /** Measured heights survive prepends; prefix sums support logarithmic viewport lookups. */
 export class TranscriptLayout {
@@ -11,10 +15,9 @@ export class TranscriptLayout {
   private readonly tree: number[];
   private readonly heights: number[];
 
-  constructor(messages: Array<{ id: string; type?: string; toolName?: string }>, measured: ReadonlyMap<string, number>) {
+  constructor(messages: Array<{ id: string }>, measured: ReadonlyMap<string, number>) {
     this.ids = messages.map(message => message.id);
-    this.heights = messages.map(message => measured.get(message.id) ??
-      (message.type === 'tool_call' && message.toolName === 'ask_user' ? ROW_GAP : 100));
+    this.heights = messages.map(message => measured.get(message.id) ?? ESTIMATED_ROW);
     this.tree = Array.from({ length: messages.length + 1 }, () => 0);
     this.ids.forEach((id, index) => {
       this.positions.set(id, index);
@@ -72,16 +75,33 @@ export class TranscriptLayout {
   }
 }
 
-export function hasPendingInteraction(message: ChatMessage): boolean {
+export type PromptMessage = (ApprovalMessage | UserInputMessage | ElicitationMessage | SandboxBlockMessage)
+  & { sequence?: number };
+
+/** A prompt the worker is still waiting on. */
+export function hasPendingInteraction(message: ChatMessage): message is PromptMessage {
   return (message.type === 'approval' || message.type === 'user_input' ||
     message.type === 'elicitation' || message.type === 'sandbox_block') && !message.responded;
+}
+
+/** Marks a prompt as answered. With no outcome it just ended, for example because its worker did. */
+export function settlePrompt(messages: ChatMessage[], requestId: string, outcome: object = {}): ChatMessage[] {
+  return messages.map(message => 'requestId' in message && message.requestId === requestId
+    ? { ...message, ...outcome, responded: true } : message);
+}
+
+/** Asks again, for when an answer never reached the worker. */
+export function reopenPrompts(messages: ChatMessage[], requestIds: readonly string[]): ChatMessage[] {
+  return messages.map(message => 'requestId' in message && requestIds.includes(message.requestId)
+    ? { ...message, responded: false } : message);
 }
 
 /** Pages are already normalized by the history owner; no transport calls live here. */
 export interface ChatHistoryPaging {
   hasOlder: boolean;
   loading: boolean;
-  error?: string;
+  /** The last page didn't load. Nothing is retried until the reader asks. */
+  failed: boolean;
   loadOlder: () => void;
 }
 
@@ -111,10 +131,11 @@ export function prependHistoryPage(current: ChatMessage[], older: ChatMessage[])
     ids.add(message.id);
     identities.add(identity);
     return true;
-  }), ...retained]);
+    // Every open prompt came with the first page, so one that only turns up here is over.
+  }).map(message => hasPendingInteraction(message) ? { ...message, responded: true } : message), ...retained]);
 }
 
-function messageIdentity(message: ChatMessage): string {
+export function messageIdentity(message: ChatMessage): string {
   if (message.type === 'tool_call') return `tool:${message.toolCallId}`;
   if (message.type === 'reasoning' && message.reasoningId) return `reasoning:${message.reasoningId}`;
   if ('requestId' in message) return `${message.type}:${message.requestId}`;

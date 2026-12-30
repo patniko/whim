@@ -1,149 +1,135 @@
 import { Plugin, PluginKey } from '@milkdown/kit/prose/state';
+import type { EditorState, Transaction } from '@milkdown/kit/prose/state';
 import { Decoration, DecorationSet } from '@milkdown/kit/prose/view';
-import type { EditorState } from '@milkdown/kit/prose/state';
 import type { Node as ProseNode } from '@milkdown/kit/prose/model';
-import { $prose } from '@milkdown/kit/utils';
 import type { CanvasThreadAgentStatus, CommentThread } from '../../types';
-import { flattenDoc, resolveThreadRange } from '../anchor';
+import { computeAnchor, flattenDoc, resolveThreadRange, type FlatDoc, type TextRange } from '../anchor';
 import { safePluginApply } from './plugin-utils';
 
-export const commentPluginKey = new PluginKey('whim-comments');
-
-export interface CommentRange {
-  threadId: string;
-  from: number;
-  to: number;
-  resolved: boolean;
+interface CommentRange extends TextRange {
+  /** The text was just replaced or taken out, so what is typed at its end belongs to it too. */
+  open?: boolean;
 }
 
-export interface CommentPluginState {
-  threads: CommentThread[];
-  agentStatuses: CanvasThreadAgentStatus[];
-  ranges: CommentRange[];
+interface CommentState {
+  threads: readonly CommentThread[];
+  statuses: readonly CanvasThreadAgentStatus[];
   activeId: string | null;
+  /** Where the text of each thread is now. Null or empty once it was taken out. */
+  ranges: ReadonlyMap<string, CommentRange | null>;
   set: DecorationSet;
 }
 
-export const SET_THREADS = 'whim-set-threads';
-export const SET_ACTIVE = 'whim-set-active';
-export const SET_AGENT_THREAD_STATUSES = 'whim-set-agent-thread-statuses';
+export type CommentUpdate = Partial<Pick<CommentState, 'threads' | 'statuses' | 'activeId'>>;
 
-function resolveRanges(doc: ProseNode, threads: CommentThread[]): CommentRange[] {
-  if (threads.length === 0) return [];
-  const flat = flattenDoc(doc);
-  const ranges: CommentRange[] = [];
-  for (const t of threads) {
-    const r = resolveThreadRange(doc, t, flat);
-    if (r) ranges.push({ threadId: t.id, from: r.from, to: r.to, resolved: !!t.resolvedAt });
+export const commentPluginKey = new PluginKey<CommentState>('whim-comments');
+
+/** Move a range along with an edit, or return null when its text went away together with more. */
+function follow({ from, to, open }: CommentRange, tr: Transaction): CommentRange | null {
+  for (const map of tr.mapping.maps) {
+    let isGone = false;
+    map.forEach((start, end) => {
+      if (start === end || start > from || end < to) return;
+      if (start === from && end === to) open = true;
+      else isGone = true;
+    });
+    [from, to] = [map.map(from, from === to ? -1 : 1), map.map(to, open ? 1 : -1)];
+    if (isGone || (from >= to && !open)) return null;
+  }
+  // Text in the next paragraph is not what takes its place.
+  return { from, to: open ? Math.min(to, tr.doc.resolve(from).end()) : to, open };
+}
+
+/** Where in the new document a transaction put something. */
+function addedRanges({ mapping }: Transaction): TextRange[] {
+  const ranges: TextRange[] = [];
+  mapping.maps.forEach((map, index) => map.forEach((_start, _end, from, to) => {
+    const rest = mapping.slice(index + 1);
+    ranges.push({ from: rest.map(from, -1), to: rest.map(to, 1) });
+  }));
+  return ranges;
+}
+
+function locate(doc: ProseNode, threads: readonly CommentThread[], before: CommentState, tr: Transaction) {
+  const ranges = new Map<string, CommentRange | null>();
+  let flat: FlatDoc | undefined;
+  for (const thread of threads) {
+    const known = before.ranges.get(thread.id);
+    let range = known ? follow(known, tr) : null;
+    if (!range || range.from === range.to) {
+      // Text that was taken out comes back when that is undone, or when it is pasted
+      // or rewritten. The same words that were elsewhere all along are not it.
+      const isTakenOut = known !== undefined && before.threads.some(({ id, quote }) => id === thread.id && quote === thread.quote);
+      const found = resolveThreadRange(flat ??= flattenDoc(doc), thread, isTakenOut ? addedRanges(tr) : undefined);
+      if (found) range = { from: found.from, to: found.to, open: found.isRewritten };
+    }
+    ranges.set(thread.id, range);
   }
   return ranges;
 }
 
-function buildSet(
-  doc: ProseNode,
-  ranges: CommentRange[],
-  activeId: string | null,
-  agentStatuses: CanvasThreadAgentStatus[],
-): DecorationSet {
-  if (ranges.length === 0) return DecorationSet.empty;
-  const statusByThread = new Map(agentStatuses.map(s => [s.threadId, s.status]));
-  const decos = ranges.map((r) => {
+function buildSet(doc: ProseNode, { threads, statuses, activeId, ranges }: Omit<CommentState, 'set'>): DecorationSet {
+  const statusByThread = new Map(statuses.map(({ threadId, status }) => [threadId, status]));
+  return DecorationSet.create(doc, threads.flatMap(({ id, resolvedAt }) => {
+    const range = ranges.get(id);
+    if (!range || range.from === range.to) return [];
     const classes = ['whim-comment'];
-    if (r.resolved) classes.push('whim-comment-resolved');
-    if (r.threadId === activeId) classes.push('whim-comment-active');
-    const agentStatus = statusByThread.get(r.threadId);
-    if (agentStatus) {
-      classes.push('whim-comment-agent', `whim-comment-agent-${agentStatus}`);
-    }
-    return Decoration.inline(
-      r.from,
-      r.to,
-      { class: classes.join(' '), 'data-thread-id': r.threadId },
-      { inclusiveStart: false, inclusiveEnd: false },
-    );
-  });
-  return DecorationSet.create(doc, decos);
+    if (resolvedAt) classes.push('whim-comment-resolved');
+    if (id === activeId) classes.push('whim-comment-active');
+    const status = statusByThread.get(id);
+    if (status) classes.push('whim-comment-agent', `whim-comment-agent-${status}`);
+    return Decoration.inline(range.from, range.to, { class: classes.join(' '), 'data-thread-id': id });
+  }));
 }
 
-/** Find the topmost comment thread whose range contains `pos`. */
-export function commentThreadAt(state: EditorState, pos: number): CommentRange | null {
-  const pstate = commentPluginKey.getState(state) as CommentPluginState | undefined;
-  if (!pstate) return null;
-  let best: CommentRange | null = null;
-  for (const r of pstate.ranges) {
-    if (pos >= r.from && pos <= r.to) {
-      if (!best || r.to - r.from < best.to - best.from) best = r;
-    }
-  }
-  return best;
-}
-
-export function getCommentState(state: EditorState): CommentPluginState | undefined {
-  return commentPluginKey.getState(state) as CommentPluginState | undefined;
-}
-
-/** ProseMirror plugin: render comment-thread highlights from host thread data. */
-export const commentPlugin = $prose(() => {
-  return new Plugin<CommentPluginState>({
-    key: commentPluginKey,
-    state: {
-      init: (_config, _state) => ({
-        threads: [],
-        agentStatuses: [],
-        ranges: [],
-        activeId: null,
-        set: DecorationSet.empty,
-      }),
-      apply(tr, value, _oldState, newState): CommentPluginState {
-        return safePluginApply('comments', value, () => {
-          const setThreads = tr.getMeta(SET_THREADS) as CommentThread[] | undefined;
-          const activeMeta = tr.getMeta(SET_ACTIVE) as { id: string | null } | undefined;
-          const agentStatusMeta = tr.getMeta(SET_AGENT_THREAD_STATUSES) as CanvasThreadAgentStatus[] | undefined;
-
-          if (setThreads) {
-            const ranges = resolveRanges(newState.doc, setThreads);
-            return {
-              threads: setThreads,
-              agentStatuses: value.agentStatuses,
-              ranges,
-              activeId: value.activeId,
-              set: buildSet(newState.doc, ranges, value.activeId, value.agentStatuses),
-            };
-          }
-
-          if (activeMeta) {
-            return {
-              ...value,
-              activeId: activeMeta.id,
-              set: buildSet(newState.doc, value.ranges, activeMeta.id, value.agentStatuses),
-            };
-          }
-
-          if (agentStatusMeta) {
-            return {
-              ...value,
-              agentStatuses: agentStatusMeta,
-              set: buildSet(newState.doc, value.ranges, value.activeId, agentStatusMeta),
-            };
-          }
-
-          if (tr.docChanged && value.threads.length > 0) {
-            const ranges = resolveRanges(newState.doc, value.threads);
-            return {
-              ...value,
-              ranges,
-              set: buildSet(newState.doc, ranges, value.activeId, value.agentStatuses),
-            };
-          }
-
-          return value;
-        });
-      },
+/** Highlights the text of comment threads and keeps track of it while it is edited. */
+export const commentPlugin = new Plugin<CommentState>({
+  key: commentPluginKey,
+  state: {
+    init: () => ({ threads: [], statuses: [], activeId: null, ranges: new Map(), set: DecorationSet.empty }),
+    apply(tr, value, { selection }, { doc }): CommentState {
+      return safePluginApply('comments', value, () => {
+        const update = tr.getMeta(commentPluginKey) as CommentUpdate | undefined;
+        if (!update && !tr.docChanged) {
+          if (tr.selection.eq(selection) || ![...value.ranges.values()].some(range => range?.open)) return value;
+          // Once the caret moves, typing next to the text is no longer replacing it.
+          return { ...value, ranges: new Map([...value.ranges].map(([id, range]) => [id, range && { ...range, open: false }])) };
+        }
+        const next = { ...value, ...update };
+        if (tr.docChanged || update?.threads) next.ranges = locate(doc, next.threads, value, tr);
+        return { ...next, set: buildSet(doc, next) };
+      });
     },
-    props: {
-      decorations(state) {
-        return (commentPluginKey.getState(state) as CommentPluginState | undefined)?.set ?? DecorationSet.empty;
-      },
-    },
-  });
+  },
+  props: {
+    decorations: state => commentPluginKey.getState(state)?.set,
+  },
 });
+
+/** Where the text of a thread is, or null when it is gone. */
+export function commentRange(state: EditorState, threadId: string): TextRange | null {
+  const range = commentPluginKey.getState(state)?.ranges.get(threadId);
+  return range && range.from < range.to ? range : null;
+}
+
+/** The thread on the text at `pos`. Of several, the one on the shortest text. */
+export function commentAt(state: EditorState, pos: number): string | null {
+  const hits = (commentPluginKey.getState(state)?.threads ?? []).flatMap(({ id }) => {
+    const range = commentRange(state, id);
+    return range && pos >= range.from && pos <= range.to ? [{ id, length: range.to - range.from }] : [];
+  });
+  return hits.sort((a, b) => a.length - b.length)[0]?.id ?? null;
+}
+
+/** Threads with quotes that lead back to where their text is now, for saving. */
+export function anchorThreads(state: EditorState, threads: readonly CommentThread[]): CommentThread[] {
+  const flat = flattenDoc(state.doc);
+  return threads.map(thread => {
+    const range = commentRange(state, thread.id);
+    if (!range) return thread;
+    const now = computeAnchor(flat, range);
+    const found = resolveThreadRange(flat, thread);
+    const leadsBack = found?.from === range.from && found.to === range.to;
+    return leadsBack && now.quote === thread.quote ? thread : { ...thread, ...now };
+  });
+}

@@ -1,12 +1,13 @@
 /**
- * Sole owner of collection IPC reads. Legacy app.ts handlers still own canvas
- * presence, decorations and interaction UI, but mirror collection stores rather
- * than independently fetching the same lists.
+ * The only place the lists are read from main, and where main's events reach
+ * the stores.
  */
 import { getReadAPI, type WhimAPI } from '../ipc-client';
 import type { AgentListAllItem } from '../../shared/ipc-contract';
+import type { Page } from '../../shared/paging';
+import { refreshFocus } from '../focus-mode';
 import { spaceStore } from './space-store';
-import { agentStore } from './agent-store';
+import { agentStore, type AgentPrompt } from './agent-store';
 import { skillStore } from './skill-store';
 import { historyStore } from './history-store';
 import { personaStore } from './persona-store';
@@ -15,7 +16,8 @@ import { RefreshCoordinator } from './refresh-coordinator';
 import type { RefreshTiming } from './refresh-coordinator';
 
 const REFRESH_DELAY_MS = 300;
-type Collection = 'spaces' | 'agents' | 'active' | 'skills' | 'history' | 'personas' | 'artifacts';
+type Collection = 'spaces' | 'agents' | 'prompts' | 'skills' | 'history' | 'personas' | 'artifacts';
+type PagedList = 'spaces' | 'agents' | 'history';
 interface BridgeOptions {
   isListVisible?: () => boolean;
 }
@@ -24,6 +26,7 @@ interface SnapshotOptions {
   force?: boolean;
   /** Use after a mutation, not for concurrent readers of the same snapshot. */
   invalidate?: boolean;
+  /** Show the page this leads to; undefined is the first one. */
   cursor?: string;
 }
 interface BridgeState {
@@ -36,21 +39,52 @@ interface BridgeState {
 }
 let state: BridgeState | null = null;
 let coordinators = new WeakMap<WhimAPI, RefreshCoordinator>();
-let historyLimits = new WeakMap<WhimAPI, number>();
 let workspaceGeneration = 0;
 let artifactFullRevision = 0;
-let pagePositions = new WeakMap<WhimAPI, Map<string, { scope: string; cursor?: string }>>();
-function pagePosition(api: WhimAPI, key: string, scope: string, options: SnapshotOptions): string | undefined {
-  let positions = pagePositions.get(api);
-  if (!positions) { positions = new Map(); pagePositions.set(api, positions); }
-  const previous = positions.get(key);
-  const cursor = 'cursor' in options ? options.cursor : previous?.scope === scope ? previous.cursor : undefined;
-  return cursor;
-}
-function rememberPage(api: WhimAPI, key: string, scope: string, cursor?: string): void {
-  pagePositions.get(api)?.set(key, { scope, cursor });
-}
 const artifactRevisions = new Map<string, number>();
+
+/** For each list, the search it shows and the cursors that led to its page. */
+const trails = new Map<PagedList, { query: string; cursors: string[] }>();
+/** A page asked for but not shown yet. Any read of the list may be the one to fetch it. */
+const wanted = new Map<PagedList, { query: string; cursor?: string }>();
+
+/** Show every list from its first page again. */
+export function returnToFirstPages(): void {
+  trails.clear();
+  wanted.clear();
+}
+
+/** Read the page a list is on, or the one that was asked for. */
+async function readPage<P extends Page<unknown>>(
+  list: PagedList, query: string, read: (cursor?: string) => Promise<P>,
+): Promise<{ page: P & { trail: string[] }; remember: () => void }> {
+  const shown = trails.get(list);
+  const next = wanted.get(list);
+  let trail = shown?.query === query ? shown.cursors : [];
+  if (next?.query === query) {
+    const { cursor } = next;
+    const seen = cursor === undefined ? -1 : trail.indexOf(cursor);
+    trail = cursor !== undefined && seen < 0 ? [...trail, cursor] : trail.slice(0, seen + 1);
+  }
+  try {
+    let page = await read(trail[trail.length - 1]);
+    // Everything on a later page can be gone by now. Go back to one with rows.
+    while (page.items.length === 0 && trail.length > 0) {
+      trail = trail.slice(0, -1);
+      page = await read(trail[trail.length - 1]);
+    }
+    return {
+      page: { ...page, trail },
+      remember: () => {
+        trails.set(list, { query, cursors: trail });
+        if (wanted.get(list) === next) wanted.delete(list);
+      },
+    };
+  } catch (error) {
+    if (wanted.get(list) === next) wanted.delete(list);
+    throw error;
+  }
+}
 
 export function getWorkspaceGeneration(): number {
   return workspaceGeneration;
@@ -100,12 +134,9 @@ async function flushPending(): Promise<void> {
   if (state.timer) clearTimeout(state.timer);
   state.timer = null;
   const loads: Promise<void>[] = [];
-  if (pending.has('spaces')) {
-    loads.push(loadSpacesSnapshot(api));
-  } else {
-    if (pending.has('agents')) loads.push(loadAgentsSnapshot(api));
-    if (pending.has('active')) loads.push(loadActiveSessions(api));
-  }
+  if (pending.has('spaces')) loads.push(loadSpacesSnapshot(api));
+  else if (pending.has('agents')) loads.push(loadAgentsSnapshot(api));
+  if (pending.has('prompts')) loads.push(loadPromptsSnapshot(api));
   if (pending.has('skills')) loads.push(loadSkillsSnapshot(api));
   if (pending.has('history')) loads.push(loadHistorySnapshot(api));
   if (pending.has('personas')) loads.push(loadPersonasSnapshot(api));
@@ -125,8 +156,7 @@ export function refreshVisibleCollections(): Promise<void> {
   }
   if (!state.wasVisible) {
     state.wasVisible = true;
-    state.pending.add('spaces');
-    state.pending.add('artifacts');
+    for (const key of ['spaces', 'prompts', 'artifacts'] as const) state.pending.add(key);
     if (spaceStore.getState().filter === 'skills') state.pending.add('skills');
     if (spaceStore.getState().filter === 'closed') state.pending.add('history');
   }
@@ -146,53 +176,45 @@ export function installIpcBridge(api: WhimAPI, options: BridgeOptions = {}): voi
   });
   api.onSpaceDeleted?.(() => schedule('spaces', 'history'));
 
-  api.onAgentApprovalNeeded(data => {
-    agentStore.updateAgent(data.agentId, { status: 'waiting-approval' });
-    agentStore.setApproval(data.agentId, {
-      agentId: data.agentId, requestId: data.requestId,
-      permissionKind: data.permissionKind || 'permission',
-      intention: data.intention, path: data.path,
-    });
-    schedule('agents');
-  });
-  api.onAgentApprovalResolved?.(data => {
-    if (agentStore.getState().approvals.get(data.agentId)?.requestId === data.requestId) {
-      agentStore.clearApproval(data.agentId);
-    }
-    agentStore.nextRequestId();
-    schedule('agents');
-  });
+  const waiting = (prompt: AgentPrompt): void => {
+    agentStore.addPrompt(prompt);
+    schedule('agents', 'prompts');
+  };
+  const answered = ({ agentId, requestId }: { agentId: string; requestId: string }): void => {
+    agentStore.removePrompt(agentId, requestId);
+    schedule('agents', 'prompts');
+  };
+  api.onAgentApprovalNeeded(request => waiting({ kind: 'approval', request }));
+  api.onAgentApprovalResolved(answered);
+  api.onAgentUserInputRequested(request => waiting({ kind: 'question', request }));
+  api.onAgentUserInputResolved(answered);
+  api.onAgentElicitationRequested(request => waiting({ kind: 'form', request }));
+  api.onAgentElicitationResolved(answered);
+  api.onAgentSandboxBlocked(request => waiting({ kind: 'blocked', request }));
+  api.onAgentSandboxResolved(answered);
   api.onAgentYoloChanged(data => {
-    agentStore.setYoloMode(data.agentId, data.enabled);
     agentStore.updateAgent(data.agentId, { yoloMode: data.enabled });
     schedule('agents');
   });
   api.onAgentRemoteChanged(data => {
     agentStore.setRemoteState(data.agentId, { enabled: data.enabled, url: data.url });
   });
-  api.onAgentPresenceStarted(data => {
-    agentStore.setPresence(data.agentId, { agentId: data.agentId, spaceId: data.spaceId, persona: data.persona });
-  });
-  api.onAgentPresenceEnded(data => agentStore.clearPresence(data.agentId));
   api.onAgentStatusChanged(data => {
-    if (data.status !== 'waiting-approval') agentStore.clearApproval(data.agentId);
     if (isAgentStatus(data.status)) {
+      if (data.status === 'completed' || data.status === 'failed') agentStore.clearPrompts(data.agentId);
       agentStore.updateAgent(data.agentId, {
         status: data.status,
         ...(data.summary === undefined ? {} : { summary: data.summary }),
       });
     }
-    schedule('spaces', 'agents', 'active', 'history');
+    schedule('spaces', 'agents', 'history');
   });
   api.onAgentCompleted(data => {
     // The completion payload does not distinguish success from failure.
     if (data.summary !== undefined) agentStore.updateAgent(data.agentId, { summary: data.summary });
-    schedule('spaces', 'agents', 'active', 'history');
+    schedule('spaces', 'agents', 'history');
   });
-  api.onSpaceProcessed(id => {
-    agentStore.removeProcessingIntent(id);
-    schedule('spaces', 'agents', 'active', 'history');
-  });
+  api.onSpaceProcessed(() => schedule('spaces', 'agents', 'history'));
   api.onSpaceTitleUpdated(data => {
     spaceStore.updateSpaceTitle(data.spaceId, data.title);
     schedule('spaces', 'history');
@@ -210,7 +232,7 @@ export function installIpcBridge(api: WhimAPI, options: BridgeOptions = {}): voi
     artifactFullRevision += 1;
     artifactRevisions.clear();
     coordinator(api).reset();
-    pagePositions.delete(api);
+    returnToFirstPages();
     if (state?.timer) clearTimeout(state.timer);
     if (state) {
       state.timer = null;
@@ -222,16 +244,24 @@ export function installIpcBridge(api: WhimAPI, options: BridgeOptions = {}): voi
     // snapshots may appear under the new workspace's actions.
     spaceStore.reset();
     agentStore.reset();
-    skillStore.setSkills([]);
-    skillStore.setSelectedSkill(null);
+    skillStore.reset();
     historyStore.reset();
     personaStore.reset();
     canvasArtifactStore.clear();
     if (path) {
-      schedule('spaces', 'skills', 'personas', 'artifacts', 'history');
+      schedule('spaces', 'prompts', 'skills', 'personas', 'artifacts', 'history');
       void flushPending();
     }
   });
+}
+
+/** Note which page a reader asked for. False when it only wants the current one fresh. */
+function wantPage(api: WhimAPI, list: PagedList, query: string, options: SnapshotOptions): boolean {
+  if (!('cursor' in options)) return false;
+  wanted.set(list, { query, cursor: options.cursor });
+  // A read already under way would answer with the page the user is leaving.
+  invalidate(api, [list]);
+  return true;
 }
 
 function isAgentStatus(status: string): status is AgentListAllItem['status'] {
@@ -241,48 +271,61 @@ function isAgentStatus(status: string): status is AgentListAllItem['status'] {
 export function loadSpacesSnapshot(api: WhimAPI, options: SnapshotOptions = {}): Promise<void> {
   api = getReadAPI(api);
   if (state?.api === api && state.visible() && state.workspace) state.wasVisible = true;
-  consumePending(api, 'spaces', 'agents', 'active');
-  if (options.invalidate) invalidate(api, ['spaces', 'agents', 'active']);
+  consumePending(api, 'spaces', 'agents');
+  if (options.invalidate) invalidate(api, ['spaces', 'agents']);
+  const turning = wantPage(api, 'spaces', spaceStore.getState().activeSearchQuery, options);
   const spaces = coordinator(api).request('spaces', async current => {
     const request = spaceStore.nextRequestId();
-    const { filter, activeSearchQuery, searchMode } = spaceStore.getState();
-    const cursor = pagePosition(api, 'spaces', `${filter}:${searchMode ? activeSearchQuery : ''}`, options);
-    const result = await api.listSpacePage({
-      filter: searchMode && activeSearchQuery ? 'all' : filter === 'closed' ? 'closed' : 'open', cursor,
-      query: searchMode ? activeSearchQuery : undefined,
-    });
-    if (current() && spaceStore.isCurrentRequest(request)) {
-      spaceStore.setPage(result);
-      rememberPage(api, 'spaces', `${filter}:${searchMode ? activeSearchQuery : ''}`, cursor);
-      await loadCanvasArtifactsSnapshot(api);
+    const { activeSearchQuery: query } = spaceStore.getState();
+    try {
+      const { page, remember } = await readPage('spaces', query, cursor =>
+        api.listSpacePage({ filter: query ? 'all' : 'open', query: query || undefined, cursor }));
+      if (!current() || !spaceStore.isCurrentRequest(request)) return;
+      remember();
+      spaceStore.setPage(page, query);
+    } catch (error) {
+      if (current() && !turning) spaceStore.setFailed();
+      throw error;
     }
-  }, options.force || 'cursor' in options);
-  if ('cursor' in options) return spaces;
-  return Promise.all([spaces, loadActiveSessions(api, options), loadAgentsSnapshot(api, options)]).then(() => {});
-}
-
-function loadActiveSessions(api: WhimAPI, options: SnapshotOptions = {}): Promise<void> {
-  return coordinator(api).request('active', async current => {
-    const result = await api.getActiveSessions();
-    if (current()) agentStore.setActiveSessionIntents(new Set(result));
-  }, options.force);
+    await Promise.all([
+      loadCanvasArtifactsSnapshot(api),
+      refreshFocus(api, current).catch(error => console.error('[focus] could not read the focused space', error)),
+    ]);
+  }, options.force || turning);
+  if (turning) return spaces;
+  return Promise.all([spaces, loadAgentsSnapshot(api, options)]).then(() => {});
 }
 
 export function loadAgentsSnapshot(api: WhimAPI, options: SnapshotOptions = {}): Promise<void> {
   api = getReadAPI(api);
   consumePending(api, 'agents');
   if (options.invalidate) invalidate(api, ['agents']);
+  const turning = wantPage(api, 'agents', spaceStore.getState().activeSearchQuery, options);
   return coordinator(api).request('agents', async current => {
     const request = agentStore.nextRequestId();
-    const { searchMode, activeSearchQuery } = spaceStore.getState();
-    const cursor = pagePosition(api, 'agents', searchMode ? activeSearchQuery : '', options);
-    const page = await api.listAgentPage({ cursor, query: searchMode ? activeSearchQuery : undefined });
-    if (!current() || !agentStore.isCurrentRequest(request)
-      || searchMode !== spaceStore.getState().searchMode
-      || activeSearchQuery !== spaceStore.getState().activeSearchQuery) return;
-    agentStore.setPage(page);
-    rememberPage(api, 'agents', searchMode ? activeSearchQuery : '', cursor);
-  }, options.force || 'cursor' in options);
+    const { activeSearchQuery: query } = spaceStore.getState();
+    try {
+      const { page, remember } = await readPage('agents', query, cursor =>
+        api.listAgentPage({ query: query || undefined, cursor }));
+      if (!current() || !agentStore.isCurrentRequest(request)
+        || query !== spaceStore.getState().activeSearchQuery) return;
+      remember();
+      agentStore.setPage(page);
+    } catch (error) {
+      if (current() && !turning) agentStore.setFailed();
+      throw error;
+    }
+  }, options.force || turning);
+}
+
+/** Ask main which workers are waiting for the user, and for what. */
+export function loadPromptsSnapshot(api: WhimAPI, options: SnapshotOptions = {}): Promise<void> {
+  api = getReadAPI(api);
+  consumePending(api, 'prompts');
+  return coordinator(api).request('prompts', async current => {
+    const pending = await api.getPendingInteractions();
+    if (current()) agentStore.setPrompts(pending);
+  }, options.force);
 }
 
 export function loadSkillsSnapshot(api: WhimAPI, options: SnapshotOptions = {}): Promise<void> {
@@ -305,22 +348,24 @@ export function loadPersonasSnapshot(api: WhimAPI, options: SnapshotOptions = {}
   }, options.force);
 }
 
-export function loadHistorySnapshot(api: WhimAPI, limit = 60, options: SnapshotOptions = {}): Promise<void> {
+export function loadHistorySnapshot(api: WhimAPI, options: SnapshotOptions = {}): Promise<void> {
   api = getReadAPI(api);
   consumePending(api, 'history');
   if (options.invalidate) invalidate(api, ['history']);
-  const previousLimit = historyLimits.get(api);
-  if (previousLimit !== undefined && previousLimit !== limit) invalidate(api, ['history']);
-  historyLimits.set(api, limit);
+  const turning = wantPage(api, 'history', '', options);
   return coordinator(api).request('history', async current => {
     const request = historyStore.nextRequestId();
-    const cursor = pagePosition(api, 'history', 'activity', options);
-    const page = await api.listActivityPage({ cursor, limit: Math.min(100, limit) });
-    if (current() && historyStore.isCurrentRequest(request)) {
+    try {
+      const { page, remember } = await readPage('history', '', cursor =>
+        api.listActivityPage({ cursor }));
+      if (!current() || !historyStore.isCurrentRequest(request)) return;
+      remember();
       historyStore.setPage(page);
-      rememberPage(api, 'history', 'activity', cursor);
+    } catch (error) {
+      if (current() && !turning) historyStore.setFailed();
+      throw error;
     }
-  }, options.force || 'cursor' in options);
+  }, options.force || turning);
 }
 
 export function loadCanvasArtifactsSnapshot(api: WhimAPI): Promise<void> {
@@ -349,23 +394,23 @@ export function loadSpaceArtifacts(api: WhimAPI, spaceId: string, force = false)
   }, force);
 }
 
-export async function openCanvasArtifact(api: WhimAPI, spaceId: string, artifactId: string): Promise<void> {
+/** False if the report couldn't be opened, usually because it has been removed. */
+export async function openCanvasArtifact(api: WhimAPI, spaceId: string, artifactId: string): Promise<boolean> {
   const generation = workspaceGeneration;
   try {
     const result = await api.openCanvasArtifact(spaceId, artifactId);
-    if (generation === workspaceGeneration && result && 'error' in result && result.error) {
-      await loadSpaceArtifacts(api, spaceId, true);
-    }
+    if (!result || !('error' in result) || !result.error) return true;
   } catch {
     console.error('[refresh] artifact open failed');
-    if (generation === workspaceGeneration) await loadSpaceArtifacts(api, spaceId, true);
   }
+  if (generation === workspaceGeneration) await loadSpaceArtifacts(api, spaceId, true);
+  return false;
 }
 
 export async function refreshSpaceActivity(api: WhimAPI): Promise<void> {
   await Promise.all([
     loadSpacesSnapshot(api, { invalidate: true }),
-    loadHistorySnapshot(api, 60, { invalidate: true }),
+    loadHistorySnapshot(api, { invalidate: true }),
   ]);
 }
 
@@ -382,8 +427,7 @@ export function _resetIpcBridgeForTests(): void {
   }
   state = null;
   coordinators = new WeakMap();
-  pagePositions = new WeakMap();
-  historyLimits = new WeakMap();
+  returnToFirstPages();
   workspaceGeneration += 1;
   artifactFullRevision += 1;
   artifactRevisions.clear();

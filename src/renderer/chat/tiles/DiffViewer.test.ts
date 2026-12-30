@@ -121,6 +121,24 @@ describe('parseUnifiedDiff', () => {
     expect(parsed!.files[0].removed).toBe(2);
   });
 
+  it('keeps removed and added lines that look like file headers, and adds no line for the final line break', () => {
+    const parsed = parseUnifiedDiff([
+      'diff --git a/query.sql b/query.sql',
+      '--- a/query.sql',
+      '+++ b/query.sql',
+      '@@ -1,2 +1,2 @@',
+      '--- old note',
+      '+++ new counter',
+      ' select 1;',
+      '',
+    ].join('\n'));
+    expect(parsed!.files).toHaveLength(1);
+    expect(parsed!.files[0].newPath).toBe('query.sql');
+    expect(parsed!.files[0].hunks[0].lines.map(line => [line.kind, line.text])).toEqual([
+      ['remove', '-- old note'], ['add', '++ new counter'], ['context', 'select 1;'],
+    ]);
+  });
+
   it('ignores "\\ No newline at end of file" markers', () => {
     const input = [
       'diff --git a/x b/x',

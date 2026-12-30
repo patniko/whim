@@ -1,545 +1,326 @@
-import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
-
-const transition = vi.hoisted(() => ({
-  resume: undefined as (() => void) | undefined,
-  restoreWatchers: vi.fn(async () => {}),
-}));
-vi.mock('../notify', () => ({ notifyAllWindows: vi.fn() }));
-vi.mock('../canvas-watcher', async () => {
-  const actual = await vi.importActual<typeof import('../canvas-watcher')>('../canvas-watcher');
-  return {
-    ...actual,
-    stopAllWatchers: vi.fn(() => {
-      const restore = actual.stopAllWatchers();
-      return async () => {
-        await restore();
-        await transition.restoreWatchers();
-      };
-    }),
-  };
-});
-vi.mock('../producer-tasks', async () => {
-  const actual = await vi.importActual<typeof import('../producer-tasks')>('../producer-tasks');
-  return {
-    ...actual,
-    pauseWorkspaceCommands: () => {
-      transition.resume = actual.pauseWorkspaceCommands();
-      return transition.resume;
-    },
-  };
-});
-
-// ── Capture handlers registered via ipcMain.handle / ipcMain.on ─────
-const handleHandlers = new Map<string, Function>();
-const onHandlers = new Map<string, Function>();
-
-vi.mock('electron', () => ({
-  app: { getPath: () => '/mock/space-test' },
-  ipcMain: {
-    handle: vi.fn((channel: string, handler: Function) => {
-      handleHandlers.set(channel, handler);
-    }),
-    on: vi.fn(),
-  },
-  BrowserWindow: {
-    getAllWindows: () => mockWindows,
-    fromWebContents: () => null,
-  },
-  dialog: { showOpenDialog: vi.fn() },
-  shell: { openPath: vi.fn() },
-}));
-
-vi.mock('fs', async () => {
-  const actual = await vi.importActual<typeof import('fs')>('fs');
-  return { ...actual, existsSync: vi.fn(() => true) };
-});
-
-vi.mock('../storage', async () => ({
-  ...(await import('../workspace')),
-  ...(await import('../services/skill-schedule-store')),
-  ...(await import('../canvas/artifact-store')),
-  documentMatches: (await import('../storage-documents')).documentMatches,
-  getStorageGeneration: () => 0,
-  withWorkspaceContext: (run: () => unknown) => run(),
-  withStorageGeneration: (_generation: number, run: () => unknown) => run(),
-
-  isInitialized: vi.fn(() => true),
-  getStorageReadiness: vi.fn(() => ({ state: 'ready', pending: 0 })),
-  initDatabase: vi.fn(),
-  closeDatabase: vi.fn(),
-  mergeSessionIds: vi.fn(),
-  syncCanvasContent: vi.fn(),
-}));
-
-vi.mock('../config', () => ({
-  getConfig: vi.fn(() => ({ workspace: '/mock/workspace', sessions: {} })),
-  getConfigValue: vi.fn((key: string) => {
-    if (key === 'workspace') return '/mock/workspace';
-    return null;
-  }),
-  setConfigValue: vi.fn(),
-  getProfiles: vi.fn(() => []),
-  getActiveProfileId: vi.fn(() => null),
-  getProfileById: vi.fn(() => null),
-  getNextProfile: vi.fn(() => null),
-  upsertProfileForPath: vi.fn((dir: string) => ({ id: 'p1', path: dir, name: null, tint: null })),
-  setActiveProfile: vi.fn(),
-  updateProfile: vi.fn((id: string) => ({ id, path: '/mock/workspace', name: null, tint: null })),
-  removeProfileById: vi.fn(),
-}));
-
-vi.mock('../workspace', () => ({
-  initWorkspace: vi.fn(),
-  getDbPath: vi.fn((dir: string) => `${dir}/.whim/spaces.db`),
-  getLogRoot: vi.fn((dir: string) => `${dir}/.whim/events`),
-  getGitSyncStatus: vi.fn(async () => ({ available: true, branch: 'main', ahead: 0, behind: 0 })),
-  gitFetchOrigin: vi.fn(async () => {}),
-  gitPush: vi.fn(async () => ({ ok: true })),
-  gitPull: vi.fn(async () => ({ ok: true })),
-  getDefaultProfileName: vi.fn(async () => 'repo'),
-  invalidateProfileNameCache: vi.fn(),
-  cancelGitPolling: vi.fn(),
-  drainGitOperations: vi.fn(),
-}));
-vi.mock('../lifecycle', () => ({ flushEditors: vi.fn(async () => vi.fn()) }));
-vi.mock('../ai', () => ({ shutdownCopilot: vi.fn(), initCopilot: vi.fn() }));
-vi.mock('../agent-service', () => ({
-  stopCliExitMonitor: vi.fn(), startCliExitMonitor: vi.fn(),
-  stopWorkspaceAgents: vi.fn(), clearWorkspaceAgentState: vi.fn(),
-}));
-vi.mock('../cloud-agent-poller', () => ({ stopAllCloudPollers: vi.fn(), restoreActiveCloudPollers: vi.fn() }));
-vi.mock('../services/scheduler', () => ({ stopScheduler: vi.fn(), startScheduler: vi.fn() }));
-vi.mock('../window-manager', () => ({ destroySettingsWindow: vi.fn(), destroyCanvasWindow: vi.fn() }));
-
-vi.mock('../skill-watcher', () => ({
-  startSkillWatcher: vi.fn(),
-  stopSkillWatcher: vi.fn(),
-}));
-
-vi.mock('../session', () => ({
-  launchSession: vi.fn(async () => ({ success: true })),
-  getActiveSessionIntentIds: vi.fn(() => []),
-}));
-
-vi.mock('../voice', () => ({
-  transcribeAudio: vi.fn(async () => 'transcribed text'),
-}));
-
-// ── Import after mocks ─────────────────────────────────────────────
-import { registerWorkspaceHandlers } from '../../main/ipc/workspace-handlers';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { closeDatabase, initDatabase, mergeSessionIds, syncCanvasContent } from '../storage';
-import { setConfigValue, getConfig, getProfiles, getActiveProfileId, getProfileById, getNextProfile, upsertProfileForPath, setActiveProfile, updateProfile, removeProfileById } from '../config';
-import { initWorkspace, getGitSyncStatus, gitPush, gitPull } from '../workspace';
-import { startSkillWatcher, stopSkillWatcher } from '../skill-watcher';
-import { dialog, BrowserWindow } from 'electron';
-import { flushEditors } from '../lifecycle';
-import { notifyAllWindows } from '../notify';
-import { stopAllWatchers, startWatching, stopWatching, isWatching, refreshWatchedCanvases } from '../canvas-watcher';
-import { runWorkspaceCommand } from '../producer-tasks';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const fakeEvent = { sender: { id: 1 } } as any;
+/** The parts of whim around a switch, reduced to what can go wrong in them. */
+const world = vi.hoisted(() => ({
+  userData: '',
+  handlers: new Map<string, (event: unknown, ...args: any[]) => unknown>(),
+  /** What starts and stops, in order. */
+  log: [] as string[],
+  database: null as string | null,
+  /** Folders whose database can't be opened. */
+  broken: new Set<string>(),
+  /** What the user answers to each message, and the folders they pick. */
+  answers: [] as Array<number | (() => number)>,
+  picks: [] as string[],
+}));
+const mocks = vi.hoisted(() => ({
+  askUser: vi.fn(async (_win: unknown, _question: { message: string; detail?: string }) => {
+    const answer = world.answers.shift() ?? 0;
+    return typeof answer === 'function' ? answer() : answer;
+  }),
+  flushEditors: vi.fn(async (_reason: string, _windows: unknown[]) => () => {}),
+  notify: vi.fn(),
+  restoreWatchers: vi.fn(async () => {}),
+  shutdownCopilot: vi.fn(async () => { world.log.push('stop Copilot'); }),
+  startScheduler: vi.fn(async () => { world.log.push('start scheduler'); }),
+  startSkillWatcher: vi.fn(async () => {}),
+  syncWebRemoteServer: vi.fn(async () => {}),
+  closeWorkspaceWindows: vi.fn(),
+  openExternal: vi.fn(),
+}));
 
-// Track webContents.send calls per window
-const mockSend = vi.fn();
-const mockWindows = [{ webContents: { send: mockSend } }];
+vi.mock('electron', () => ({
+  app: { getPath: () => world.userData },
+  BrowserWindow: { getAllWindows: () => [], fromWebContents: () => null },
+  ipcMain: { handle: (channel: string, handler: never) => { world.handlers.set(channel, handler); }, on: vi.fn() },
+  shell: { openExternal: mocks.openExternal, openPath: vi.fn() },
+}));
+vi.mock('../storage', () => ({
+  isInitialized: () => world.database !== null,
+  getStorageGeneration: () => 0,
+  getStorageReadiness: () => ({ state: world.database ? 'ready' : 'closed', generation: 0, pending: 0, indexing: false }),
+  initWorkspace: async () => {},
+  initDatabase: async (file: string) => {
+    const dir = path.dirname(path.dirname(file));
+    if (world.broken.has(dir)) throw new Error('EACCES: permission denied');
+    world.database = dir;
+    world.log.push(`open ${path.basename(dir)}`);
+  },
+  closeDatabase: async () => {
+    if (world.database) world.log.push(`close ${path.basename(world.database)}`);
+    world.database = null;
+  },
+  syncCanvasContent: async () => { throw new Error('The index is broken'); },
+  withWorkspaceContext: (run: () => unknown) => run(),
+}));
+vi.mock('../workspace', () => ({
+  getDbPath: (dir: string) => path.join(dir, '.whim', 'whim.db'),
+  getLogRoot: (dir: string) => path.join(dir, '.whim', 'events'),
+  getDefaultProfileName: async (dir: string) => path.basename(dir),
+  commitNow: async () => {},
+  drainGitOperations: async () => {},
+  canStartHistory: () => false,
+}));
+vi.mock('../agent-service', () => ({
+  stopWorkspaceAgents: async () => { world.log.push('stop workers'); },
+  clearWorkspaceAgentState: () => {}, reconcileStaleAgents: async () => {},
+}));
+vi.mock('../ai', () => ({
+  shutdownCopilot: mocks.shutdownCopilot,
+  initCopilot: async () => { world.log.push('start Copilot'); },
+}));
+vi.mock('../services/scheduler', () => ({ startScheduler: mocks.startScheduler, stopScheduler: () => {} }));
+vi.mock('../cloud-agent-poller', () => ({ restoreActiveCloudPollers: async () => {}, stopAllCloudPollers: () => {} }));
+vi.mock('../skill-watcher', () => ({ startSkillWatcher: mocks.startSkillWatcher, stopSkillWatcher: () => {} }));
+vi.mock('../storage-maintenance', () => ({ startStorageMaintenance: () => {}, stopStorageMaintenance: () => {} }));
+vi.mock('../git-sync', () => ({ startGitSync: () => {}, stopGitSync: () => {}, refreshGitSync: () => {} }));
+vi.mock('../canvas-watcher', () => ({ stopAllWatchers: () => mocks.restoreWatchers }));
+vi.mock('../canvas/artifact-window', () => ({ closeAllArtifactWindows: () => {} }));
+vi.mock('../window-manager', () => ({ closeWorkspaceWindows: mocks.closeWorkspaceWindows, getMainWindow: () => null }));
+vi.mock('../web/server', () => ({ syncWebRemoteServer: mocks.syncWebRemoteServer }));
+vi.mock('../voice', () => ({ transcribeAudio: async () => '' }));
+vi.mock('../notify', () => ({ notifyAllWindows: mocks.notify }));
+vi.mock('../lifecycle', () => ({ flushEditors: mocks.flushEditors }));
+vi.mock('./dialog-utils', () => ({
+  askUser: mocks.askUser,
+  showOpenDialog: async () => {
+    const dir = world.picks.shift();
+    return { canceled: !dir, filePaths: dir ? [dir] : [] };
+  },
+}));
 
-function invoke(channel: string, ...args: any[]) {
-  const handler = handleHandlers.get(channel);
-  if (!handler) throw new Error(`No handler registered for "${channel}"`);
-  return handler(fakeEvent, ...args);
+let config: typeof import('../config');
+let workspaces: typeof import('../open-workspace');
+let handlers: typeof import('./workspace-handlers');
+let root: string;
+
+const invoke = (channel: string, ...args: unknown[]): any => world.handlers.get(channel)!({ sender: {} }, ...args);
+const settle = () => new Promise(resolve => setTimeout(resolve, 5));
+const messages = () => mocks.askUser.mock.calls.map(([, question]) => question.message);
+const status = async () => (await invoke('storage:status')).state;
+
+function folder(name: string): string {
+  const dir = path.join(root, name);
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
 }
 
-describe('workspace handlers', () => {
-  beforeAll(() => {
-    registerWorkspaceHandlers();
+/** Profiles for these folders, the first of them open. */
+async function start(...names: string[]): Promise<void> {
+  for (const name of names) config.upsertProfileForPath(folder(name));
+  config.setActiveProfile(config.getProfiles()[0].id);
+  await handlers.recoverWorkspace();
+  await settle();
+  world.log.length = 0;
+  vi.clearAllMocks();
+}
+const profile = (name: string) => config.getProfiles().find(({ path: dir }) => path.basename(dir) === name)!;
+
+beforeEach(async () => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'whim-workspaces-'));
+  Object.assign(world, { userData: folder('user-data'), database: null, log: [], answers: [], picks: [], broken: new Set() });
+  vi.clearAllMocks();
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.resetModules();
+  config = await import('../config');
+  workspaces = await import('../open-workspace');
+  handlers = await import('./workspace-handlers');
+  config.loadConfig();
+  handlers.registerWorkspaceHandlers();
+});
+afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+describe('switching workspaces', () => {
+  it('closes one before it opens the next, and tells the windows', async () => {
+    await start('work', 'home');
+    expect(await invoke('profiles:activate', profile('home').id)).toEqual({ ok: true });
+    await settle();
+    expect(world.log).toEqual(['stop workers', 'stop Copilot', 'close work', 'open home', 'start scheduler', 'start Copilot']);
+    expect(config.getConfigValue('workspace')).toBe(profile('home').path);
+    expect(mocks.closeWorkspaceWindows).toHaveBeenCalled();
+    expect(mocks.notify).toHaveBeenCalledWith('workspace:changed', profile('home').path);
+    expect(mocks.notify).toHaveBeenCalledWith('profiles:changed', expect.objectContaining({ activeProfileId: profile('home').id }));
   });
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    transition.restoreWatchers.mockResolvedValue(undefined);
-    vi.mocked(fs.existsSync).mockReturnValue(true as any);
+  it('leaves everything alone when a window cannot save', async () => {
+    await start('work', 'home');
+    mocks.flushEditors.mockRejectedValueOnce(new Error('The disk is full.'));
+    expect((await invoke('profiles:activate', profile('home').id)).ok).toBe(false);
+    expect(world.log).toEqual([]);
+    expect(mocks.askUser.mock.calls[0][1]).toMatchObject({ message: "whim can't open “home”", detail: "Some changes aren't saved. The disk is full." });
+    expect(config.getConfigValue('workspace')).toBe(profile('work').path);
   });
 
-  afterEach(() => {
-    transition.resume?.();
-    transition.resume = undefined;
+  it('goes back to the workspace that was open when the next one fails', async () => {
+    await start('work', 'home');
+    world.broken.add(profile('home').path);
+    expect((await invoke('profiles:activate', profile('home').id)).ok).toBe(false);
+    await settle();
+    expect(world.database).toBe(profile('work').path);
+    expect(config.getActiveProfileId()).toBe(profile('work').id);
+    expect(mocks.restoreWatchers).toHaveBeenCalledOnce();
+    expect(world.log).toContain('start Copilot');
+    expect(await status()).toBe('ready');
+    const { runWorkspaceCommand } = await import('../producer-tasks');
+    expect(await runWorkspaceCommand('space:list', () => 'works')).toBe('works');
   });
 
-  it('keeps the old profile and workspace intact when editor flushing fails', async () => {
-    vi.mocked(getProfileById).mockReturnValueOnce({ id: 'new', path: '/new', name: null, tint: null });
-    vi.mocked(flushEditors).mockRejectedValueOnce(new Error('Unsaved conflict'));
-    await expect(invoke('profiles:activate', 'new')).rejects.toThrow('Unsaved conflict');
-    expect(setActiveProfile).not.toHaveBeenCalled();
-    expect(setConfigValue).not.toHaveBeenCalled();
-    expect(closeDatabase).not.toHaveBeenCalled();
+  it('offers to try again when there is no going back either', async () => {
+    await start('work', 'home');
+    world.broken = new Set([profile('work').path, profile('home').path]);
+    world.answers = [0, () => { world.broken.clear(); return 0; }];
+    await invoke('profiles:activate', profile('home').id);
+    await settle();
+    expect(messages()).toEqual(["whim can't open “home”", "whim can't open your workspace"]);
+    expect(world.database).toBe(profile('work').path);
+    expect(await status()).toBe('ready');
   });
 
-  it('flushes before changing profile configuration and restores the old database on initialization failure', async () => {
-    vi.mocked(getProfileById).mockReturnValueOnce({ id: 'new', path: '/new', name: null, tint: null });
-    vi.mocked(initDatabase).mockRejectedValueOnce(new Error('Recovery failed'));
-    await expect(invoke('profiles:activate', 'new')).rejects.toThrow('Recovery failed');
-    expect(setActiveProfile).not.toHaveBeenCalledWith('new');
-    expect(setConfigValue).not.toHaveBeenCalledWith('workspace', '/new');
-    expect(initDatabase).toHaveBeenLastCalledWith('/mock/workspace/.whim/spaces.db', '/mock/workspace/.whim/events');
-    expect(stopAllWatchers).toHaveBeenCalledOnce();
-    expect(transition.restoreWatchers).toHaveBeenCalledOnce();
-    expect(await runWorkspaceCommand('space:create', () => 'resumed')).toBe('resumed');
+  it('handles one switch at a time', async () => {
+    await start('one', 'two', 'three');
+    const steps = () => world.log.splice(0).filter(entry => /^(open|close)/.test(entry));
+    await Promise.all([invoke('profiles:activate', profile('two').id), invoke('profiles:activate', profile('three').id)]);
+    const [first, second, third, fourth] = steps(); // Either can be first.
+    expect(first).toBe('close one');
+    expect(second).toMatch(/^open/);
+    expect(third).toBe(second.replace('open', 'close'));
+    expect(fourth).toMatch(/^open/);
+
+    await invoke('profiles:activate', profile('one').id);
+    steps();
+    await Promise.all([invoke('profiles:cycle'), invoke('profiles:cycle')]); // A double click on the logo.
+    expect(steps()).toEqual(['close one', 'open two']);
   });
 
-  it('restores the old workspace after a partially failed database close', async () => {
-    vi.mocked(getProfileById).mockReturnValueOnce({ id: 'new', path: '/new', name: null, tint: null });
-    vi.mocked(closeDatabase).mockRejectedValueOnce(new Error('Close interrupted'));
-    await expect(invoke('profiles:activate', 'new')).rejects.toThrow('Close interrupted');
-    expect(initDatabase).toHaveBeenCalledWith('/mock/workspace/.whim/spaces.db', '/mock/workspace/.whim/events');
-    expect(transition.restoreWatchers).toHaveBeenCalledOnce();
-    expect(await runWorkspaceCommand('space:create', () => 'resumed')).toBe('resumed');
+  it('does not restart Copilot when the first workspace opens, and starts remote web access', async () => {
+    world.picks = [folder('first')];
+    expect(await invoke('workspace:select')).toEqual({ selected: true, path: path.join(root, 'first') });
+    expect(world.log).toEqual(['open first', 'start scheduler']);
+    expect(mocks.syncWebRemoteServer).toHaveBeenCalledOnce();
+  });
+});
+
+describe('schedules', () => {
+  // The scheduler switches off the schedule of a skill that isn't in the index.
+  it('only run once the skills are indexed', async () => {
+    await start('work', 'home');
+    let indexed!: () => void;
+    mocks.startSkillWatcher.mockReturnValueOnce(new Promise<void>(resolve => { indexed = resolve; }));
+    await invoke('profiles:activate', profile('home').id);
+    await settle();
+    expect(mocks.startScheduler).not.toHaveBeenCalled();
+    indexed();
+    await settle();
+    expect(mocks.startScheduler).toHaveBeenCalledOnce();
   });
 
-  it('reconciles edits made during a failed switch and keeps the original editor watching afterward', async () => {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'whim-workspace-rollback-'));
-    const canvas = path.join(directory, 'canvas.md');
-    fs.writeFileSync(canvas, 'Original content');
-    const delivered = vi.fn();
-    startWatching('original-editor', canvas, delivered);
-    try {
-      vi.mocked(getProfileById).mockReturnValueOnce({ id: 'new', path: '/new', name: null, tint: null });
-      vi.mocked(initDatabase).mockImplementationOnce(async () => {
-        fs.writeFileSync(canvas, 'Edited while the watcher was suspended');
-        throw new Error('Destination unavailable');
-      });
-      await expect(invoke('profiles:activate', 'new')).rejects.toThrow('Destination unavailable');
-      expect(isWatching('original-editor')).toBe(true);
-      expect(delivered).toHaveBeenCalledWith('Edited while the watcher was suspended');
-      fs.writeFileSync(canvas, 'Edited after rollback');
-      await refreshWatchedCanvases();
-      expect(delivered).toHaveBeenLastCalledWith('Edited after rollback');
-    } finally {
-      stopWatching('original-editor');
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
+  it('do not run when the skills could not be indexed, or belong to a workspace that is closed again', async () => {
+    await start('work', 'home');
+    mocks.startSkillWatcher.mockRejectedValueOnce(new Error('The index is broken'));
+    await invoke('profiles:activate', profile('home').id);
+    await settle();
+
+    let indexed!: () => void;
+    mocks.startSkillWatcher.mockReturnValueOnce(new Promise<void>(resolve => { indexed = resolve; }));
+    await invoke('profiles:activate', profile('work').id);
+    await invoke('workspace:clear');
+    indexed();
+    await settle();
+    expect(mocks.startScheduler).not.toHaveBeenCalled();
+  });
+});
+
+describe('a workspace that cannot be opened', () => {
+  it('stays in the settings, and opens once its folder is back', async () => {
+    const dir = path.join(root, 'drive', 'notes');
+    config.setActiveProfile(config.upsertProfileForPath(dir).id);
+    world.answers = [2];
+    await handlers.recoverWorkspace();
+    expect(mocks.askUser.mock.calls[0][1].detail).toMatch(/drive.*notes[\s\S]*connect the drive/);
+    expect(config.getConfigValue('workspace')).toBe(dir);
+    expect(await status()).toBe('failed');
+    expect(fs.existsSync(dir)).toBe(false);
+
+    fs.mkdirSync(dir, { recursive: true });
+    await handlers.recoverWorkspace(); // The panel was opened again.
+    expect(mocks.askUser).toHaveBeenCalledOnce();
+    expect(world.database).toBe(dir);
+    expect(await status()).toBe('ready');
   });
 
-  it('keeps commands blocked if both destination initialization and restoration fail', async () => {
-    vi.mocked(getProfileById).mockReturnValueOnce({ id: 'new', path: '/new', name: null, tint: null });
-    vi.mocked(initDatabase)
-      .mockRejectedValueOnce(new Error('Destination unavailable'))
-      .mockRejectedValueOnce(new Error('Old workspace unavailable'));
-    await expect(invoke('profiles:activate', 'new')).rejects.toThrow('restoration failed');
-    const write = vi.fn();
-    await expect(runWorkspaceCommand('canvas:write', write)).rejects.toThrow('transition');
-    expect(write).not.toHaveBeenCalled();
-    expect(transition.restoreWatchers).not.toHaveBeenCalled();
+  it('can be replaced by another folder', async () => {
+    config.setActiveProfile(config.upsertProfileForPath(path.join(root, 'gone')).id);
+    world.answers = [1];
+    world.picks = [folder('new')];
+    await handlers.recoverWorkspace();
+    expect(world.database).toBe(path.join(root, 'new'));
+    expect(config.getActiveProfileId()).toBe(profile('new').id);
+    expect(config.getProfiles()).toHaveLength(2);
   });
 
-  it('blocks writes if rollback indexing fails after new workspace configuration was applied', async () => {
-    vi.mocked(getProfileById).mockReturnValueOnce({ id: 'new', path: '/new', name: null, tint: null });
-    vi.mocked(startSkillWatcher).mockRejectedValueOnce(new Error('New services unavailable'));
-    vi.mocked(syncCanvasContent)
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(new Error('Old indexing unavailable'));
-    await expect(invoke('profiles:activate', 'new')).rejects.toThrow('restoration failed');
-    expect(setConfigValue).toHaveBeenCalledWith('workspace', '/new');
-    expect(initDatabase).toHaveBeenLastCalledWith('/mock/workspace/.whim/spaces.db', '/mock/workspace/.whim/events');
-    await expect(runWorkspaceCommand('canvas:write', vi.fn())).rejects.toThrow('transition');
+  it('is not added as a profile', async () => {
+    await start('work');
+    world.picks = [folder('locked')];
+    world.broken.add(path.join(root, 'locked'));
+    expect(await invoke('profiles:add')).toEqual({ added: false, profileId: null });
+    expect(config.getProfiles().map(({ path: dir }) => path.basename(dir))).toEqual(['work']);
+  });
+});
+
+describe('profiles', () => {
+  it('skips missing folders when cycling, and says so', async () => {
+    await start('one', 'two', 'three');
+    fs.rmSync(profile('two').path, { recursive: true });
+    expect(await invoke('profiles:cycle')).toEqual({
+      ok: true, profileId: profile('three').id, message: "Skipped “two”. The folder can't be found.",
+    });
+    fs.rmSync(profile('one').path, { recursive: true });
+    expect(await invoke('profiles:cycle')).toEqual({
+      ok: false, message: "Can't switch to “one”, “two”. The folder can't be found.",
+    });
+    expect(world.database).toBe(profile('three').path);
   });
 
-  it('does not resume commands if restoring the original document watchers fails', async () => {
-    vi.mocked(getProfileById).mockReturnValueOnce({ id: 'new', path: '/new', name: null, tint: null });
-    vi.mocked(initDatabase).mockRejectedValueOnce(new Error('Destination unavailable'));
-    transition.restoreWatchers.mockRejectedValueOnce(new Error('Watch unavailable'));
-    await expect(invoke('profiles:activate', 'new')).rejects.toThrow('restoration failed');
-    await expect(runWorkspaceCommand('space:create', vi.fn())).rejects.toThrow('transition');
+  it('reports a missing folder, and can be tried again', async () => {
+    await start('one', 'two');
+    fs.rmSync(profile('two').path, { recursive: true });
+    expect(await invoke('profiles:activate', profile('two').id)).toEqual({ ok: false, error: 'missing_path' });
+    folder('two');
+    expect(await invoke('profiles:activate', profile('two').id)).toEqual({ ok: true });
   });
 
-  describe('workspace:clear', () => {
-    it('stops skill watcher', async () => {
-      await invoke('workspace:clear');
-      expect(stopSkillWatcher).toHaveBeenCalled();
-    });
-
-    it('closes the database', async () => {
-      await invoke('workspace:clear');
-      expect(closeDatabase).toHaveBeenCalled();
-    });
-
-    it('clears workspace config', async () => {
-      await invoke('workspace:clear');
-      expect(setConfigValue).toHaveBeenCalledWith('workspace', null);
-    });
-
-    it('sends workspace:changed with null to all windows', async () => {
-      await invoke('workspace:clear');
-      expect(notifyAllWindows).toHaveBeenCalledWith('workspace:changed', null);
-    });
-
-    it('returns ok', async () => {
-      const result = await invoke('workspace:clear');
-      expect(result).toEqual({ ok: true });
-    });
+  it('switches to the next available one when the active one is removed, or to a fresh start', async () => {
+    await start('one', 'two', 'three');
+    fs.rmSync(profile('two').path, { recursive: true });
+    await invoke('profiles:remove', profile('one').id);
+    expect(world.database).toBe(profile('three').path);
+    await invoke('profiles:remove', profile('three').id);
+    expect(world.database).toBeNull();
+    expect(config.getConfigValue('workspace')).toBeNull();
+    expect(mocks.notify).toHaveBeenCalledWith('workspace:changed', null);
   });
+});
 
-  describe('workspace:select', () => {
-    it('closes old DB before initializing new workspace', async () => {
-      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({
-        canceled: false,
-        filePaths: ['/new/workspace'],
-      } as any);
+it('closes for good even if Copilot never stops', async () => {
+  await start('work', 'home');
+  vi.useFakeTimers();
+  try {
+    mocks.shutdownCopilot.mockReturnValueOnce(new Promise(() => {}));
+    const closed = workspaces.closeWorkspaceForQuit();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await closed;
+    expect(world.database).toBeNull();
+    await expect(workspaces.switchWorkspace(profile('home').path, profile('home').id)).rejects.toThrow('whim is closing.');
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
-      const callOrder: string[] = [];
-      vi.mocked(stopSkillWatcher).mockImplementation(() => { callOrder.push('stop'); });
-      vi.mocked(closeDatabase).mockImplementation(async () => { callOrder.push('close'); });
-      vi.mocked(initWorkspace).mockImplementation(() => { callOrder.push('init-ws'); });
-      vi.mocked(initDatabase).mockImplementation(async () => { callOrder.push('init-db'); });
-
-      await invoke('workspace:select');
-
-      expect(callOrder).toEqual(['stop', 'close', 'init-ws', 'init-db']);
-    });
-
-    it('sends workspace:changed event after selection', async () => {
-      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({
-        canceled: false,
-        filePaths: ['/new/workspace'],
-      } as any);
-
-      await invoke('workspace:select');
-
-      expect(notifyAllWindows).toHaveBeenCalledWith('workspace:changed', '/new/workspace');
-    });
-
-    it('saves workspace to config', async () => {
-      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({
-        canceled: false,
-        filePaths: ['/new/workspace'],
-      } as any);
-
-      await invoke('workspace:select');
-
-      expect(setConfigValue).toHaveBeenCalledWith('workspace', '/new/workspace');
-    });
-
-    it('starts skill watcher for new workspace', async () => {
-      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({
-        canceled: false,
-        filePaths: ['/new/workspace'],
-      } as any);
-
-      await invoke('workspace:select');
-
-      expect(startSkillWatcher).toHaveBeenCalledWith('/new/workspace');
-    });
-
-    it('returns selected: false when dialog is canceled', async () => {
-      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({
-        canceled: true,
-        filePaths: [],
-      } as any);
-
-      const result = await invoke('workspace:select');
-
-      expect(result).toEqual({ selected: false, path: null });
-      expect(closeDatabase).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('workspace:git-status', () => {
-    it('returns sync status from workspace', async () => {
-      const result = await invoke('workspace:git-status');
-      expect(result).toEqual({ available: true, branch: 'main', ahead: 0, behind: 0 });
-      expect(getGitSyncStatus).toHaveBeenCalledWith('/mock/workspace');
-    });
-  });
-
-  describe('workspace:git-push', () => {
-    it('calls gitPush with workspace path', async () => {
-      const result = await invoke('workspace:git-push');
-      expect(result).toEqual({ ok: true });
-      expect(gitPush).toHaveBeenCalledWith('/mock/workspace');
-    });
-
-    it('returns error when push fails', async () => {
-      vi.mocked(gitPush).mockResolvedValueOnce({ error: 'Push rejected' });
-      const result = await invoke('workspace:git-push');
-      expect(result).toEqual({ error: 'Push rejected' });
-    });
-  });
-
-  describe('workspace:git-pull', () => {
-    it('calls gitPull with workspace path', async () => {
-      const result = await invoke('workspace:git-pull');
-      expect(result).toEqual({ ok: true });
-      expect(gitPull).toHaveBeenCalledWith('/mock/workspace');
-    });
-
-    it('returns conflict flag when branches diverged', async () => {
-      vi.mocked(gitPull).mockResolvedValueOnce({ error: 'diverged', conflict: true });
-      const result = await invoke('workspace:git-pull');
-      expect(result).toEqual({ error: 'diverged', conflict: true });
-    });
-  });
-
-  describe('profiles:list', () => {
-    it('returns resolved profiles with display names + active id', async () => {
-      vi.mocked(getProfiles).mockReturnValueOnce([
-        { id: 'a', path: '/work', name: 'Work', tint: '#7c66dc' },
-        { id: 'b', path: '/personal', name: null, tint: null },
-      ] as any);
-      vi.mocked(getActiveProfileId).mockReturnValueOnce('a');
-
-      const result = await invoke('profiles:list');
-      expect(result.activeProfileId).toBe('a');
-      expect(result.profiles).toHaveLength(2);
-      expect(result.profiles[0].displayName).toBe('Work');   // name override wins
-      expect(result.profiles[1].displayName).toBe('repo');   // from getDefaultProfileName mock
-    });
-  });
-
-  describe('profiles:activate', () => {
-    it('switches the DB to the profile path and broadcasts', async () => {
-      vi.mocked(getProfileById).mockReturnValueOnce({ id: 'b', path: '/personal', name: null, tint: null } as any);
-
-      const result = await invoke('profiles:activate', 'b');
-      expect(result).toEqual({ ok: true });
-      expect(closeDatabase).toHaveBeenCalled();
-      expect(initDatabase).toHaveBeenCalled();
-      expect(setActiveProfile).toHaveBeenCalledWith('b');
-      expect(notifyAllWindows).toHaveBeenCalledWith('workspace:changed', '/personal');
-      expect(mockSend).toHaveBeenCalledWith('profiles:changed', expect.anything());
-    });
-
-    it('returns not_found for an unknown profile', async () => {
-      vi.mocked(getProfileById).mockReturnValueOnce(null as any);
-      const result = await invoke('profiles:activate', 'missing');
-      expect(result).toEqual({ ok: false, error: 'not_found' });
-      expect(closeDatabase).not.toHaveBeenCalled();
-    });
-
-    it('returns missing_path when the folder no longer exists', async () => {
-      vi.mocked(getProfileById).mockReturnValueOnce({ id: 'b', path: '/gone', name: null, tint: null } as any);
-      vi.mocked(fs.existsSync).mockReturnValueOnce(false as any);
-      const result = await invoke('profiles:activate', 'b');
-      expect(result).toEqual({ ok: false, error: 'missing_path' });
-      expect(closeDatabase).not.toHaveBeenCalled();
-    });
-
-    it('is a no-op when the profile is already active', async () => {
-      vi.mocked(getProfileById).mockReturnValueOnce({ id: 'a', path: '/work', name: null, tint: null } as any);
-      vi.mocked(getActiveProfileId).mockReturnValueOnce('a');
-      const result = await invoke('profiles:activate', 'a');
-      expect(result).toEqual({ ok: true });
-      expect(closeDatabase).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('profiles:cycle', () => {
-    it('activates the next profile in order', async () => {
-      vi.mocked(getNextProfile).mockReturnValueOnce({ id: 'b', path: '/personal', name: null, tint: null } as any);
-      const result = await invoke('profiles:cycle');
-      expect(result).toEqual({ ok: true, profileId: 'b' });
-      expect(setActiveProfile).toHaveBeenCalledWith('b');
-      expect(initDatabase).toHaveBeenCalled();
-    });
-
-    it('returns ok:false when there is nothing to cycle to', async () => {
-      vi.mocked(getNextProfile).mockReturnValueOnce(null as any);
-      const result = await invoke('profiles:cycle');
-      expect(result).toEqual({ ok: false });
-      expect(closeDatabase).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('profiles:update', () => {
-    it('updates a profile and broadcasts', async () => {
-      vi.mocked(updateProfile).mockReturnValueOnce({ id: 'a', path: '/work', name: 'Work', tint: '#abcdef' } as any);
-      const result = await invoke('profiles:update', 'a', { tint: '#abcdef' });
-      expect(result).toEqual({ ok: true });
-      expect(updateProfile).toHaveBeenCalledWith('a', { tint: '#abcdef' });
-      expect(mockSend).toHaveBeenCalledWith('profiles:changed', expect.anything());
-    });
-
-    it('returns ok:false for an unknown profile', async () => {
-      vi.mocked(updateProfile).mockReturnValueOnce(null as any);
-      const result = await invoke('profiles:update', 'missing', { name: 'x' });
-      expect(result).toEqual({ ok: false });
-    });
-  });
-
-  describe('profiles:remove', () => {
-    it('removes an inactive profile without switching or flushing the active workspace', async () => {
-      vi.mocked(getActiveProfileId).mockReturnValueOnce('a');
-      expect(await invoke('profiles:remove', 'b')).toEqual({ ok: true });
-      expect(removeProfileById).toHaveBeenCalledWith('b');
-      expect(flushEditors).not.toHaveBeenCalled();
-      expect(closeDatabase).not.toHaveBeenCalled();
-      expect(setActiveProfile).not.toHaveBeenCalled();
-    });
-
-    it('removes and switches to a remaining profile when the active one is removed', async () => {
-      vi.mocked(getActiveProfileId).mockReturnValueOnce('a');
-      vi.mocked(getProfiles).mockReturnValueOnce([{ id: 'b', path: '/personal', name: null, tint: null }] as any);
-      const result = await invoke('profiles:remove', 'a');
-      expect(result).toEqual({ ok: true });
-      expect(removeProfileById).toHaveBeenCalledWith('a');
-      expect(setActiveProfile).toHaveBeenCalledWith('b');
-      expect(initDatabase).toHaveBeenCalled();
-    });
-
-    it('goes to fresh-start when the last profile is removed', async () => {
-      vi.mocked(getActiveProfileId).mockReturnValueOnce('a');
-      vi.mocked(getProfiles).mockReturnValueOnce([] as any);
-      const result = await invoke('profiles:remove', 'a');
-      expect(result).toEqual({ ok: true });
-      expect(setConfigValue).toHaveBeenCalledWith('workspace', null);
-      expect(notifyAllWindows).toHaveBeenCalledWith('workspace:changed', null);
-    });
-
-    it('skips missing fallback profile paths when the active profile is removed', async () => {
-      vi.mocked(getActiveProfileId).mockReturnValueOnce('a');
-      vi.mocked(getProfiles).mockReturnValueOnce([
-        { id: 'missing', path: '/gone', name: null, tint: null },
-        { id: 'b', path: '/personal', name: null, tint: null },
-      ] as any);
-      vi.mocked(fs.existsSync).mockImplementation((p) => p === '/personal');
-
-      const result = await invoke('profiles:remove', 'a');
-
-      expect(result).toEqual({ ok: true });
-      expect(setActiveProfile).toHaveBeenCalledWith('b');
-      expect(setConfigValue).toHaveBeenCalledWith('workspace', '/personal');
-      expect(setConfigValue).not.toHaveBeenCalledWith('workspace', '/gone');
-    });
-
-    it('goes to fresh-start when remaining profile paths are missing', async () => {
-      vi.mocked(getActiveProfileId).mockReturnValueOnce('a');
-      vi.mocked(getProfiles).mockReturnValueOnce([{ id: 'missing', path: '/gone', name: null, tint: null }] as any);
-      vi.mocked(fs.existsSync).mockReturnValue(false);
-
-      const result = await invoke('profiles:remove', 'a');
-
-      expect(result).toEqual({ ok: true });
-      expect(setConfigValue).toHaveBeenCalledWith('workspace', null);
-      expect(setActiveProfile).toHaveBeenCalledWith(null);
-      expect(notifyAllWindows).toHaveBeenCalledWith('workspace:changed', null);
-    });
-  });
-
-  describe('profiles:add', () => {
-    it('adds + activates the chosen directory', async () => {
-      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: ['/added'] } as any);
-      const result = await invoke('profiles:add');
-      expect(result).toEqual({ added: true, profileId: 'p1' });
-      expect(upsertProfileForPath).toHaveBeenCalledWith('/added');
-      expect(initDatabase).toHaveBeenCalled();
-    });
-
-    it('returns added:false when the dialog is canceled', async () => {
-      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: true, filePaths: [] } as any);
-      const result = await invoke('profiles:add');
-      expect(result).toEqual({ added: false, profileId: null });
-      expect(initDatabase).not.toHaveBeenCalled();
-    });
-  });
+it('only opens web and mail addresses', async () => {
+  await invoke('shell:openExternal', 'https://github.com');
+  await expect(invoke('shell:openExternal', 'file:///Applications/Calculator.app')).rejects.toThrow('web and mail');
+  expect(mocks.openExternal.mock.calls).toEqual([['https://github.com']]);
 });

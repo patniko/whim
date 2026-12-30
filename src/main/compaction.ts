@@ -14,11 +14,11 @@ import * as crypto from 'crypto';
 import { performance } from 'perf_hooks';
 import Database from 'better-sqlite3';
 import { checkMaintenanceInterrupt, MaintenanceInterrupted } from './maintenance-interrupt';
-import { listLogFiles, monthBucket, MAX_SEGMENT_BYTES, SNAPSHOT_FILENAME, LOG_ROOT_DIRNAME } from './log-store';
-import { replayFile, validateDurableEvent } from './eventlog';
+import { listLogFiles, monthBucket, MAX_SEGMENT_BYTES, SNAPSHOT_FILENAME } from './log-store';
+import { emptyReplayResult, parseEvent, replayFileStrictly, replaySnapshot, validateDurableEvent, type ReplayResult } from './eventlog';
 import { createPersistenceSchema, SNAPSHOT_COLUMNS, type SnapshotTable } from './persistence-schema';
 import {
-  coveredOffset, hashFile, isContentFilename, readLines, readSnapshotManifest,
+  coveredOffset, hashFile, isContentFilename, readLines, readSnapshotManifest, removeRanges,
   resolveSnapshotChunk, segmentCoverage, snapshotChunkFiles, syncDirectory, writeAll,
   type SnapshotChunk, type SnapshotManifest,
 } from './persistence-snapshot';
@@ -58,16 +58,14 @@ export function compactOldSegments(
     const segments = allFiles.filter(file => file !== snapshotPath);
     const manifest = readSnapshotManifest(logRoot);
     const coverage = new Map(manifest.covered.map(entry => [entry.path, entry]));
-    const offsets = new Map(segments.map(file => [
-      file, coveredOffset(file, coverage.get(relativeSegment(logRoot, file))),
-    ]));
+    const offsets = new Map(segments.map(file => [file, coveredOffset(logRoot, file, manifest.covered)]));
     const cold: string[] = [];
     // Only a prefix may move ahead of the retained log. Folding a later cold
     // file over an earlier hot update would change the replay result.
     for (const file of segments) {
       if (coverage.has(relativeSegment(logRoot, file)) && offsets.get(file) === fs.statSync(file).size) continue;
       if (path.basename(path.dirname(file)) === monthBucket(now) ||
-          !isSegmentCold(file, cutoff, offsets.get(file)!)) break;
+          !isSegmentCold(file, cutoff, offsets.get(file) ?? 0)) break;
       cold.push(file);
     }
     const pendingCleanup = segments.some(file =>
@@ -76,14 +74,9 @@ export function compactOldSegments(
       return { ran: false, reason: 'nothing-to-compact' };
     }
 
-    // A disk-backed materialisation and row-at-a-time snapshots avoid holding
-    // the whole transcript/history in either JS arrays or an in-memory SQLite DB.
     scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'whim-compaction-'));
-    const database = new Database(path.join(scratch, 'state.db'));
+    const database = openScratchDatabase(scratch);
     try {
-      database.pragma('foreign_keys = OFF');
-      database.pragma('cache_size = -2048');
-      createPersistenceSchema(database);
       const previousChunks = snapshotChunkFiles(logRoot);
       const inputs = [...allFiles, ...previousChunks].map(file => ({ file, bytes: fs.statSync(file).size, hash: hashFile(file) }));
       const retained = segments.filter(file => !cold.includes(file));
@@ -93,16 +86,16 @@ export function compactOldSegments(
         CREATE TABLE garbage (path TEXT PRIMARY KEY);
       `);
       database.transaction(() => {
-        if (fs.existsSync(snapshotPath)) replayFile(snapshotPath, database, { strict: true });
+        if (fs.existsSync(snapshotPath)) replayFileStrictly(snapshotPath, database);
         for (const file of cold) {
-          replayFile(file, database, { start: offsets.get(file), strict: true });
+          replayFileStrictly(file, database, offsets.get(file));
           coverage.set(relativeSegment(logRoot, file), segmentCoverage(logRoot, file));
         }
-        for (const file of retained) protectReferences(database, file, offsets.get(file)!);
+        for (const file of retained) protectReferences(database, file, offsets.get(file) ?? 0);
         const garbage = database.prepare('INSERT OR IGNORE INTO garbage VALUES (?)');
         for (const file of manifest.garbage) garbage.run(file);
         for (const file of cold) {
-          for (const line of readLines(file, offsets.get(file))) {
+          for (const line of readLines(file, offsets.get(file) ?? 0)) {
             if (!line.text.trim()) continue;
             visitContentPaths(JSON.parse(line.text).data, relative => garbage.run(relative));
           }
@@ -141,9 +134,7 @@ export function compactOldSegments(
       for (const entry of nextManifest.covered) {
         checkMaintenanceInterrupt();
         const file = path.join(logRoot, entry.path);
-        if (!fs.existsSync(file)) continue;
-        const offset = coveredOffset(file, entry);
-        if (fs.statSync(file).size !== offset) continue;
+        if (!fs.existsSync(file) || fs.statSync(file).size !== coveredOffset(logRoot, file, [entry])) continue;
         fs.unlinkSync(file);
         syncDirectory(path.dirname(file));
         removedSegments++;
@@ -163,27 +154,23 @@ export function compactOldSegments(
           fs.unlinkSync(path.join(contentDir, file));
           removedSideFiles++;
         } catch (err) {
-          if (err instanceof MaintenanceInterrupted) return { ran: false, reason: 'interrupted', durationMs: performance.now() - started };
           if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
         }
       }
       if (fs.existsSync(contentDir)) syncDirectory(contentDir);
-      const currentChunks = new Set(snapshotChunkFiles(logRoot));
-      for (const file of previousChunks) {
-        if (!currentChunks.has(file)) fs.unlinkSync(file);
-      }
-      if (previousChunks.length) syncDirectory(path.join(logRoot, 'snapshots'));
+      const currentChunks = removeUnusedChunks(logRoot);
       pruneEmptyBuckets(logRoot);
       return {
         ran: true, compactedSegments: removedSegments, removedSideFiles,
         durationMs: performance.now() - started,
         inputBytes: inputs.reduce((sum, input) => sum + input.bytes, 0),
-        snapshotBytes: fs.statSync(snapshotPath).size + [...currentChunks].reduce((sum, file) => sum + fs.statSync(file).size, 0),
+        snapshotBytes: fs.statSync(snapshotPath).size + currentChunks.reduce((sum, file) => sum + fs.statSync(file).size, 0),
       };
     } finally {
       database.close();
     }
   } catch (err) {
+    if (err instanceof MaintenanceInterrupted) return { ran: false, reason: 'interrupted', durationMs: performance.now() - started };
     console.warn('[compaction] Compaction failed; source coverage is retained:', err);
     return { ran: false, reason: 'write-failed', durationMs: performance.now() - started };
   } finally {
@@ -200,6 +187,79 @@ export function compactOldSegments(
       releaseLock(logRoot);
     }
   }
+}
+
+/**
+ * A disk-backed materialisation and row-at-a-time snapshots avoid holding the
+ * whole transcript/history in either JS arrays or an in-memory SQLite DB.
+ */
+function openScratchDatabase(directory: string): Database.Database {
+  const database = new Database(path.join(directory, 'state.db'));
+  database.pragma('foreign_keys = OFF');
+  database.pragma('journal_mode = MEMORY');
+  database.pragma('synchronous = OFF');
+  database.pragma('cache_size = -2048');
+  createPersistenceSchema(database);
+  return database;
+}
+
+/**
+ * Take what a replay couldn't read out of the log, so appends, compaction and
+ * syncs see clean files again. Returns copies of the files as they were.
+ */
+export function repairLog(logRoot: string, { damaged, snapshotBroken, missing, newerVersion }: ReplayResult): string[] {
+  const snapshot = path.join(logRoot, SNAPSHOT_FILENAME);
+  const copies: string[] = [];
+  for (const file of new Set([...damaged.keys(), ...(snapshotBroken ? [snapshot] : [])])) {
+    const copy = `${file}.damaged-${crypto.randomUUID()}`;
+    fs.copyFileSync(file, copy, fs.constants.COPYFILE_EXCL);
+    copies.push(copy);
+  }
+  for (const [file, lines] of damaged) {
+    if (/^events-\d+\.jsonl$/.test(path.basename(file))) removeRanges(file, lines);
+  }
+  // Rewriting it would drop what only a newer version understands, or what hasn't arrived yet.
+  if (snapshotBroken && !newerVersion && !missing.length) resealSnapshot(logRoot);
+  return copies;
+}
+
+function resealSnapshot(logRoot: string): void {
+  const snapshot = path.join(logRoot, SNAPSHOT_FILENAME);
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'whim-reseal-'));
+  const newChunks: string[] = [];
+  const temporary = `${snapshot}.tmp-${process.pid}-${crypto.randomUUID()}`;
+  let published = false;
+  try {
+    const database = openScratchDatabase(scratch);
+    try {
+      const covered = database.transaction(() => replaySnapshot(snapshot, database, emptyReplayResult()))();
+      const manifest: SnapshotManifest = { version: 1, covered, garbage: [] };
+      const now = new Date().toISOString();
+      writeSnapshot(temporary, database, manifest, now);
+      shardSnapshot(temporary, logRoot, manifest, now, newChunks);
+      fs.renameSync(temporary, snapshot);
+      published = true;
+      syncDirectory(logRoot);
+      removeUnusedChunks(logRoot);
+    } finally { database.close(); }
+  } finally {
+    fs.rmSync(temporary, { force: true });
+    if (!published) for (const file of newChunks) fs.rmSync(file, { force: true });
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/** Delete the chunks the published snapshot doesn't name, also those a merge left behind. Returns the ones in use. */
+function removeUnusedChunks(logRoot: string): string[] {
+  const used = snapshotChunkFiles(logRoot);
+  const directory = path.join(logRoot, 'snapshots');
+  if (!fs.existsSync(directory)) return used;
+  for (const name of fs.readdirSync(directory)) {
+    const file = path.join(directory, name);
+    if (/^[a-f0-9]{64}\.jsonl$/.test(name) && !used.includes(file)) fs.unlinkSync(file);
+  }
+  syncDirectory(directory);
+  return used;
 }
 
 function relativeSegment(logRoot: string, file: string): string {
@@ -225,10 +285,7 @@ function protectReferences(database: Database.Database, file: string, start: num
   for (const line of readLines(file, start)) {
     if (!line.text.trim()) continue;
     if (!line.terminated) throw new Error(`Incomplete retained segment: ${file}`);
-    const event = JSON.parse(line.text);
-    if (typeof event.op !== 'string' || !event.data || typeof event.data !== 'object') {
-      throw new Error(`Invalid retained event: ${file}`);
-    }
+    const event = parseEvent(line.text);
     if (event.op === 'snapshot.begin' || event.op === 'snapshot.end') continue;
     if (event.op === 'snapshot.chunk' && path.basename(file) === SNAPSHOT_FILENAME) {
       protectReferences(database, resolveSnapshotChunk(path.dirname(file), event.data), 0);
@@ -434,5 +491,3 @@ function releaseLock(logRoot: string): void {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('[compaction] Lock release failed:', err);
   }
 }
-
-export { LOG_ROOT_DIRNAME };

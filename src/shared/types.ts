@@ -1,3 +1,4 @@
+import type { SandboxBlock } from './chat-types';
 import type { SkillSchedule, ScheduledInvocation, ScheduledRun } from './skill-schedule';
 
 // ── Auto-update ────────────────────────────────────────────────────────────
@@ -24,17 +25,6 @@ export interface Attachment {
   relativePath?: string;
   /** MIME type of the file */
   mimeType?: string;
-}
-
-export interface CanvasAgent {
-  id: string;
-  space_id: string;
-  selected_text: string;
-  session_id: string;
-  pid: number | null;
-  status: 'running' | 'waiting-approval' | 'completed' | 'failed';
-  created_at: string;
-  updated_at: string;
 }
 
 export interface AgentSession {
@@ -80,6 +70,8 @@ export interface AgentSession {
    * to `false`.
    */
   yolo_mode?: boolean;
+  /** Model the agent runs on, once chosen or reported by the runtime. */
+  model?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -100,6 +92,7 @@ export type PendingCanvasInteraction =
       permissionKind: string;
       intention?: string;
       path?: string;
+      detail?: string;
     }
   | {
       kind: 'user_input';
@@ -116,21 +109,10 @@ export type PendingCanvasInteraction =
       message: string;
       requestedSchema?: unknown;
       mode?: 'form' | 'url';
+      url?: string;
       elicitationSource?: string;
     }
-  | {
-      kind: 'sandbox_block';
-      agentId: string;
-      requestId: string;
-      source: 'permission' | 'pre-tool' | 'post-tool-shell';
-      blockKind: 'read' | 'write' | 'shell' | 'mcp' | 'url' | 'web-fetch';
-      toolName?: string;
-      target: string;
-      intention?: string;
-      allowedDecisions?: Array<'allow-once' | 'allow-for-session' | 'disable'>;
-      layer?: string;
-      personaHandle?: string;
-    };
+  | { kind: 'sandbox_block'; agentId: string; requestId: string; blockKind: SandboxBlock['kind'] } & Omit<SandboxBlock, 'kind'>;
 
 /**
  * Snapshot of a single comment-thread agent's live state for a canvas, returned
@@ -146,23 +128,17 @@ export interface CanvasAgentStateSnapshot {
   /** Coarse liveness used to label the thread: cloud agents that survived a
    *  restart are 'active'; local agents whose process is gone are 'failed'. */
   status: 'starting' | 'active' | 'waiting' | 'completed' | 'failed';
+  /** What it last did, or why it stopped. */
+  summary: string;
   /** Content-addressable text anchor for the presence cursor, when known. */
   presenceAnchor?: { prefix?: string; suffix?: string };
   pendingInteractions: PendingCanvasInteraction[];
 }
 
 /**
- * Persisted chat event for an agent.  Captured from the SDK session's
- * catch-all event stream during the agent's lifetime so the host can
- * reconstruct a full conversation transcript even if the SDK session is
- * lost (e.g. cloud worker expired, app restarted, runtime resumed without
- * the on-disk event log).
- *
- * When `resumeAgentSession` cannot reattach to the original session, the
- * persisted events are used to build a system-message replay that gets
- * fed into a fresh local session so the user can continue the
- * conversation seamlessly.  See `replayChatIntoFreshSession` in
- * `src/main/agents/sdk-runner.ts`.
+ * An event of an agent's conversation, saved while whim follows its session.
+ * The chat is built from these. When the session itself is gone, a new one is
+ * told about them, so that the user can go on.
  */
 export interface AgentChatEvent {
   /** Monotonic per-agent sequence number; deterministic ordering. */
@@ -182,16 +158,8 @@ export interface AgentChatEvent {
 
 export interface AgentAnchor {
   quote: string;
-  prefix: string;
-  suffix: string;
-}
-
-export interface LinkPreviewMeta {
-  url: string;
-  title: string | null;
-  description: string | null;
-  image: string | null;
-  favicon: string | null;
+  prefix?: string;
+  suffix?: string;
 }
 
 /**
@@ -225,7 +193,6 @@ export interface Space {
   recurrence: string | null;
   completed_at: string | null;
   folder: string | null;
-  session_id: string | null;
   source_skill_id: string | null;
   attachments: Attachment[];
   status: 'captured' | 'in_progress' | 'done';
@@ -254,9 +221,11 @@ export interface RecallMatch {
 // ── Canvas target (popout window) ───────────────────────
 
 export type CanvasTarget =
-  | { kind: 'space'; id: string; title: string }
+  /** `isNew`: made just now to write in, so it goes again if nothing gets written. */
+  | { kind: 'space'; id: string; title: string; isNew?: boolean }
   | { kind: 'skill'; id: string; title: string }
-  | { kind: 'page'; spaceId: string; page: string; title: string };
+  | { kind: 'page'; spaceId: string; page: string; title: string }
+  | { kind: 'file'; filePath: string; title: string };
 
 // ── Canvas export / sharing ─────────────────────────────
 
@@ -284,6 +253,13 @@ export interface SkillFrontmatter {
 
 export type SkillScheduleFrequency = 'daily' | 'weekdays' | 'weekly' | 'biweekly' | 'monthly';
 
+/** When a skill's file says it should run. It only fills in the schedule dialog. */
+export interface SuggestedSchedule {
+  frequency: SkillScheduleFrequency;
+  time: string;
+  day: number | null;
+}
+
 export interface Skill {
   /** Folder name inside .agents/skills/ (e.g. "pdf-processing") — used as primary key */
   id: string;
@@ -309,23 +285,13 @@ export interface Skill {
   schedule_details?: SkillSchedule;
   /** Occurrence history, used to group only spaces actually created by this schedule. */
   schedule_runs?: ScheduledRun[];
-  /**
-   * Canvas this skill's runs publish a report to, or null when reports are
-   * off. Resolved from the `canvas` field in SKILL.md rather than stored in
-   * the projection, because the file is the source of truth for it.
-   */
-  canvas?: string | null;
-  /** Whether repeat runs refresh one space or start a new one. */
-  space_mode?: 'new' | 'reuse' | null;
-  /** The report template this skill ships in `canvas/`, when it has one. */
-  canvas_template?: { id: string; displayName: string } | null;
+  /** Whether its runs publish a report. Read from SKILL.md, which is the source of truth for it. */
+  canvas?: boolean;
+  suggested_schedule?: SuggestedSchedule;
+  /** What is wrong with SKILL.md, in words for the user. */
+  problem?: string;
   created_at: string;
   updated_at: string;
-}
-
-export interface SkillContent {
-  frontmatter: SkillFrontmatter;
-  body: string;
 }
 
 export interface SkillInvocationProvenance {

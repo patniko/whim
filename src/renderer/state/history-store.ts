@@ -1,20 +1,19 @@
-import type { SpaceEvent } from '../../shared/ipc-contract';
-import { reconcileByKey } from './reconcile';
+import type { ActivityRow } from '../../shared/activity-types';
+import type { ActivityPage } from '../../shared/paging';
+import { equalPayload, reconcileByKey } from './reconcile';
 
 export interface HistoryState {
-  page: import('../../shared/paging').Page<import('../../shared/activity-types').ActivityRow> | null;
-  /** Most-recent timeline events (matches `whimAPI.listEvents(limit)`). */
-  events: SpaceEvent[];
+  page: (ActivityPage & { trail?: string[] }) | null;
+  /** The last read failed, so what is shown may be missing or out of date. */
+  failed: boolean;
 }
 
 type Listener = () => void;
 
-function createInitialHistoryState(): HistoryState {
-  return { events: [], page: null };
-}
+const initialState = (): HistoryState => ({ page: null, failed: false });
 
 class HistoryStore {
-  private state: HistoryState = createInitialHistoryState();
+  private state: HistoryState = initialState();
   private listeners: Set<Listener> = new Set();
   private requestCounter = 0;
   private latestRequestId = 0;
@@ -24,24 +23,19 @@ class HistoryStore {
   }
 
   setPage(page: NonNullable<HistoryState['page']>): void {
-    this.state = { ...this.state, page };
-    this.notify();
+    const items: ActivityRow[] = reconcileByKey(this.state.page?.items ?? [], page.items, row => row.key);
+    page = { ...page, items };
+    if (this.state.failed || !equalPayload(page, this.state.page)) this.update({ page, failed: false });
   }
 
-  setEvents(events: SpaceEvent[]): void {
-    events = reconcileByKey(this.state.events, events, event => event.id);
-    if (events === this.state.events) return;
-    this.state = { ...this.state, events };
-    this.notify();
+  setFailed(): void {
+    this.update({ ...this.state, failed: true });
   }
 
   reset(): void {
-    this.state = createInitialHistoryState();
     this.nextRequestId();
-    this.notify();
+    this.update(initialState());
   }
-
-  // -- Stale-fetch guards -----------------------------------------------------
 
   nextRequestId(): number {
     this.requestCounter += 1;
@@ -60,25 +54,9 @@ class HistoryStore {
     };
   }
 
-  // -- Derived state helpers --------------------------------------------------
-
-  /** Group events by their space_id (skips events without a space). */
-  getEventsBySpace(): Map<string, SpaceEvent[]> {
-    const map = new Map<string, SpaceEvent[]>();
-    for (const event of this.state.events) {
-      const id = event.space_id;
-      if (!id) continue;
-      const list = map.get(id);
-      if (list) list.push(event);
-      else map.set(id, [event]);
-    }
-    return map;
-  }
-
-  private notify(): void {
-    for (const listener of this.listeners) {
-      listener();
-    }
+  private update(state: HistoryState): void {
+    this.state = state;
+    for (const listener of this.listeners) listener();
   }
 }
 

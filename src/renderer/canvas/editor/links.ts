@@ -7,6 +7,8 @@ import { canLink } from './formatting';
 const SUPPORTED_SCHEMES = new Set(['http:', 'https:', 'mailto:', 'whim:', 'file:']);
 // eslint-disable-next-line no-control-regex -- Browser-ignored characters must not conceal a URL scheme.
 const IGNORED_CHARACTERS = /[\u0000-\u0020\u007f-\u00a0\u200b-\u200d\u2028\u2029\ufeff]/g;
+/** What looks like a domain but ends like one of these is a file in the workspace. */
+const FILE_NAME = /^[^/]+\.(?:mdx?|txt|pdf|docx?|xlsx?|pptx?|csv|tsv|rtf|json|ya?ml|xml|html?|png|jpe?g|gif|webp|svg|heic|mp3|mp4|m4a|wav|webm|mov|zip)(?:[?#].*)?$/i;
 
 /** Normalize web addresses, while retaining explicitly entered workspace paths. */
 export function normalizeLinkUrl(input: string): string | null {
@@ -16,7 +18,7 @@ export function normalizeLinkUrl(input: string): string | null {
   if (scheme && !SUPPORTED_SCHEMES.has(scheme)) return null;
   if (scheme && !value.toLowerCase().startsWith(scheme)) return null;
   if (value.startsWith('//')) value = `https:${value}`;
-  else if (/^www\./i.test(value) || (/^(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]|$)/i.test(value) && !/^[^/]+\.(?:md|mdx|txt|pdf)(?:[?#].*)?$/i.test(value))) {
+  else if (/^www\./i.test(value) || (/^(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]|$)/i.test(value) && !FILE_NAME.test(value))) {
     value = `https://${value}`;
   }
   if (scheme) value = scheme + value.slice(scheme.length);
@@ -125,9 +127,10 @@ export const linkEditingPlugin = new Plugin<PendingLink | null>({
 export function applyLink(view: EditorView, href: string | null, text: string): string | null {
   const pending = linkEditingKey.getState(view.state);
   if (!pending?.valid) return 'The selected text changed. Close this dialog and select it again.';
-  const url = href === null ? null : normalizeLinkUrl(href);
-  if (href !== null && !url) return 'Enter a valid web address, email link, or workspace path.';
   const { target } = pending;
+  // An address the user didn't touch stays exactly as it was written.
+  const url = href === null ? null : target.href === href && href ? href : normalizeLinkUrl(href);
+  if (href !== null && !url) return 'Enter a valid web address, email link, or workspace path.';
   const { from } = target;
   let { to } = target;
   const { state } = view;
@@ -151,9 +154,21 @@ export function applyLink(view: EditorView, href: string | null, text: string): 
   return null;
 }
 
+/** Link the selected text. Returns false when there is none to link. */
+export function linkSelection(view: EditorView, href: string): boolean {
+  const { state } = view;
+  const { from, to, empty } = state.selection;
+  if (empty || !canLink(state)) return false;
+  const type = state.schema.marks.link;
+  const tr = state.tr.removeMark(from, to, type).addMark(from, to, type.create({ href }));
+  tr.setSelection(TextSelection.near(tr.doc.resolve(to))).removeStoredMark(type);
+  view.dispatch(closeHistory(tr).scrollIntoView());
+  return true;
+}
+
 export function pasteLink(view: EditorView, event: ClipboardEvent): boolean {
   const clipboard = event.clipboardData;
-  if (!clipboard || clipboard.files.length || clipboard.getData('vscode-editor-data')) return false;
+  if (!clipboard || clipboard.getData('vscode-editor-data')) return false;
   const text = clipboard.getData('text/plain').trim();
   if (!/^(?:https?:\/\/|www\.|mailto:|whim:\/\/)/i.test(text) || /\s/.test(text)) return false;
   const href = normalizeLinkUrl(text);

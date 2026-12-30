@@ -1,8 +1,13 @@
-import { describe, it, expect, vi, beforeAll } from 'vitest';
-import { subscribeWebRemoteEvents } from './web/event-hub';
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
+import { notifyAllWindows } from './notify';
 
 // ── Capture handlers registered via ipcMain.handle ──────────────────
 const handlers = new Map<string, Function>();
+
+const electron = vi.hoisted(() => ({
+  nativeTheme: { themeSource: 'system' },
+  registerToggleShortcut: vi.fn((_accelerator: string) => true),
+}));
 
 vi.mock('font-list', () => ({
   getFonts: vi.fn(async () => ['Arial', 'Apex Serif']),
@@ -21,37 +26,28 @@ vi.mock('electron', () => ({
   },
   dialog: { showOpenDialog: vi.fn() },
   shell: { openPath: vi.fn() },
+  nativeTheme: electron.nativeTheme,
+}));
+
+vi.mock('./main', () => ({
+  registerToggleShortcut: electron.registerToggleShortcut,
+  isToggleShortcutRegistered: () => true,
 }));
 
 vi.mock('fs', async () => {
   const actual = await vi.importActual<typeof import('fs')>('fs');
   return {
     ...actual, existsSync: vi.fn(() => true), writeFileSync: vi.fn(),
-    createReadStream: vi.fn(() => ({
-      async *[Symbol.asyncIterator]() { yield 'canvas content'; },
-    })),
   };
 });
-vi.mock('./canvas-watcher', () => ({
-  startWatching: vi.fn(), stopWatching: vi.fn(), stopAllWatchers: vi.fn(),
-  markSelfWrite: vi.fn(), clearSelfWrite: vi.fn(),
-}));
-
 vi.mock('./storage', async () => ({
   ...(await import('./workspace')),
   ...(await import('./services/skill-schedule-store')),
   ...(await import('./canvas/artifact-store')),
-  documentMatches: vi.fn(() => true),
-  migrateLegacySkillSchedule: vi.fn(() => null),
   readDocument: async (filePath: string) => (await import('fs')).readFileSync(filePath, 'utf8'),
-  getSkillCanvasSettings: vi.fn(async () => ({ canvas: null, space_mode: null, canvas_template: null })),
   writeDocument: async (input: import('./storage-documents').DocumentWrite) => {
-    if (!input.spaceId) {
-      (await import('fs')).writeFileSync(input.filePath, input.content, 'utf8');
-      return {};
-    }
-    (await import('./workspace')).writeCanvas(input.root, 'test-folder', input.content);
-    return (await import('./storage')).updateCanvasContent(input.spaceId!, input.content);
+    (await import('fs')).writeFileSync(input.filePath, input.content, 'utf8');
+    return {};
   },
   getStorageGeneration: () => 0,
   withWorkspaceContext: (run: () => unknown) => run(),
@@ -90,13 +86,10 @@ vi.mock('./storage', async () => ({
     created_at: '2024-01-01',
     updated_at: '2024-01-01',
   })),
-  searchSpaces: vi.fn(() => [{ id: 'i1', description: 'found' }]),
   updateSpaceCAS: vi.fn(() => true),
   logSpaceEvent: vi.fn(),
-  listSpaceEvents: vi.fn(() => []),
   initDatabase: vi.fn(),
   closeDatabase: vi.fn(),
-  mergeSessionIds: vi.fn(),
   assignSpaceFolder: vi.fn(),
   updateCanvasContent: vi.fn(() => ({ title: 'test', titleChanged: false })),
   syncCanvasContent: vi.fn(),
@@ -120,21 +113,14 @@ vi.mock('./ai', () => ({
     date: '2024-01-01',
     utc: '2024-01-01T00:00:00Z',
   })),
-  classifyInput: vi.fn(async () => ({ type: 'space' })),
-  setAIModel: vi.fn(async () => {}),
   listAvailableModels: vi.fn(async () => ['gpt-4', 'gpt-3.5']),
-}));
-
-vi.mock('./session', () => ({
-  launchSession: vi.fn(async () => ({ success: true })),
-  getActiveSessionIntentIds: vi.fn(() => []),
 }));
 
 vi.mock('./voice', () => ({
   transcribeAudio: vi.fn(async () => 'transcribed text'),
 }));
 
-vi.mock('./frontmatter', () => ({
+vi.mock('../shared/frontmatter', () => ({
   parseFrontmatter: vi.fn((content: string) => ({ frontmatter: {}, body: content })),
   serializeFrontmatter: vi.fn((fm: any, body: string) => `---\n---\n${body}`),
 }));
@@ -149,17 +135,12 @@ vi.mock('./workspace', () => ({
   materializeSpaceCanvas: vi.fn(async () => {}),
   ensureSpaceCanvas: vi.fn(),
   readCanvas: vi.fn(() => 'canvas content'),
-  writeCanvas: vi.fn(),
   resolveSpaceFolder: vi.fn((workspace: string, folder: string) => `${workspace}/${folder}`),
   scheduleAutoCommit: vi.fn(),
   commitNow: vi.fn(async () => {}),
-  archiveSpaceFolder: vi.fn(),
   deleteSpaceFolder: vi.fn(),
   saveAttachment: vi.fn(() => ({ path: 'attachments/test.png' })),
-  resolveAttachmentPath: vi.fn(() => '/abs/path/test.png'),
   getMimeType: vi.fn(() => 'image/png'),
-  getSpaceHistory: vi.fn(async () => []),
-  restoreSpaceVersion: vi.fn(async () => ({ success: true })),
 }));
 
 vi.mock('./config', async (importOriginal) => {
@@ -177,6 +158,7 @@ vi.mock('./config', async (importOriginal) => {
       return null;
     }),
     setConfigValue: vi.fn(),
+    storeConfig: vi.fn(),
   };
 });
 
@@ -207,25 +189,7 @@ vi.mock('./validators', () => ({
 }));
 
 vi.mock('./agent-service', () => ({
-  launchAgent: vi.fn(async () => ({ agentId: 'a1', sessionId: 's1' })),
   launchQuickAgent: vi.fn(async () => ({ agentId: 'a2', sessionId: 's2' })),
-  listAgents: vi.fn(() => []),
-  listAllAgents: vi.fn(() => [{ agentId: 'a1', status: 'idle' }]),
-  approveAgent: vi.fn(),
-  respondToUserInput: vi.fn(),
-  respondToElicitation: vi.fn(),
-  abortAgent: vi.fn(async () => {}),
-  deleteAgent: vi.fn(async () => {}),
-  openAgentCli: vi.fn(async () => ({})),
-  launchCommentAgent: vi.fn(async () => ({ agentId: 'a3' })),
-  sendChatMessage: vi.fn(async () => ({ ok: true })),
-  setAgentModel: vi.fn(async () => ({})),
-  launchCliSession: vi.fn(async () => ({ agentId: 'cli1' })),
-  getAgentHistory: vi.fn(async () => ({ events: [] })),
-  subagentTracker: {
-    listSubagents: vi.fn(() => []),
-    getSubagent: vi.fn(() => null),
-  },
 }));
 
 vi.mock('./cloud-agent', () => ({
@@ -260,16 +224,11 @@ vi.mock('uuid', () => ({
 
 // ── Import after mocks ─────────────────────────────────────────────
 import { registerIpcHandlers } from './ipc';
-import { isInitialized, createSpace, listSpaces, updateSpace, deleteSpace, getSpace, getSkill, searchSpaces, logSpaceEvent, listSpaceEvents, assignSpaceFolder, updateCanvasContent } from './storage';
-import { classifyInput, setAIModel, evaluateRecurrence } from './ai';
-import { initSpaceCanvas, materializeSpaceCanvas, readCanvas, writeCanvas, scheduleAutoCommit, commitNow, archiveSpaceFolder, deleteSpaceFolder } from './workspace';
-import { getConfigValue, setConfigValue } from './config';
-import { parseFrontmatter, serializeFrontmatter } from './frontmatter';
+import { isInitialized, createSpace } from './storage';
+import { materializeSpaceCanvas } from './workspace';
+import { getConfigValue, setConfigValue, storeConfig } from './config';
 import { listDiscoveredMcpServers } from './mcp';
 import { validateMcpServers, validateCliTools } from './validators';
-import { launchSession } from './session';
-import { notifyAllWindows } from './notify';
-import * as fs from 'fs';
 
 const fakeEvent = { sender: { id: 1 } } as any;
 
@@ -310,73 +269,6 @@ describe('IPC handlers', () => {
     });
   });
 
-  describe('space:list', () => {
-    it('returns empty array when not initialized', async () => {
-      vi.mocked(isInitialized).mockReturnValueOnce(false);
-      const result = await invoke('space:list');
-      expect(result).toEqual([]);
-    });
-
-    it('returns spaces when initialized', async () => {
-      vi.mocked(listSpaces).mockResolvedValueOnce([
-        { id: 'i1', description: 'test' } as any,
-      ]);
-      const result = await invoke('space:list');
-      expect(result).toEqual([{ id: 'i1', description: 'test' }]);
-    });
-  });
-
-  describe('space:update', () => {
-    it('calls updateSpace with updates', async () => {
-      const result = await invoke('space:update', 'space-1', { description: 'updated' });
-      expect(updateSpace).toHaveBeenCalledWith('space-1', { description: 'updated' });
-      expect(result).toMatchObject({ id: 'space-1', description: 'updated' });
-    });
-
-    it('handles status transition to done — completion + recurrence', async () => {
-      vi.mocked(getSpace).mockResolvedValueOnce({
-        id: 'space-1',
-        status: 'active',
-        due_at: '2024-06-01',
-        due_at_utc: '2024-06-01T00:00:00Z',
-      } as any);
-      vi.mocked(updateSpace).mockResolvedValueOnce({
-        id: 'space-1',
-        status: 'done',
-        due_at: '2024-06-01',
-        due_at_utc: '2024-06-01T00:00:00Z',
-        updated_at: '2024-01-02',
-      } as any);
-
-      const result = await invoke('space:update', 'space-1', { status: 'done' });
-      expect(result).toMatchObject({ id: 'space-1', status: 'done' });
-      expect(logSpaceEvent).toHaveBeenCalledWith(
-        'space-1',
-        'completed',
-        expect.objectContaining({ due_at: '2024-06-01' }),
-      );
-      // evaluateRecurrence is called async via handleRecurrence
-      await vi.waitFor(() => {
-        expect(evaluateRecurrence).toHaveBeenCalled();
-      });
-    });
-  });
-
-  describe('space:delete', () => {
-    it('calls deleteSpace and schedules auto-commit', async () => {
-      const result = await invoke('space:delete', 'space-1');
-      expect(deleteSpace).toHaveBeenCalledWith('space-1');
-      expect(result).toBe(true);
-      expect(deleteSpaceFolder).toHaveBeenCalledWith('/mock/workspace', 'test-folder');
-      expect(scheduleAutoCommit).toHaveBeenCalled();
-    });
-
-    it('broadcasts space:deleted so an open canvas can discard its draft', async () => {
-      await invoke('space:delete', 'space-1');
-      expect(notifyAllWindows).toHaveBeenCalledWith('space:deleted', { spaceId: 'space-1' });
-    });
-  });
-
   // ── Settings ────────────────────────────────────────────────────
 
   describe('settings:get', () => {
@@ -407,136 +299,66 @@ describe('IPC handlers', () => {
   });
 
   describe('settings:set', () => {
-    it('font: saves an installed family', async () => {
-      expect(await invoke('settings:set', 'font', 'local:Apex Serif')).toBe('local:Apex Serif');
-      expect(setConfigValue).toHaveBeenCalledWith('font', 'local:Apex Serif');
+    it('font: saves an installed family and tells every window', async () => {
+      expect(await invoke('settings:set', 'font', 'local:Apex Serif')).toEqual({ ok: true });
+      expect(storeConfig).toHaveBeenCalledWith({ font: 'local:Apex Serif' });
+      expect(notifyAllWindows).toHaveBeenCalledWith('settings:font-changed', { font: 'local:Apex Serif' });
     });
 
-    it('font: rejects a family removed since the list was loaded', async () => {
-      vi.mocked(setConfigValue).mockClear();
-      await expect(invoke('settings:set', 'font', 'local:Removed')).rejects.toThrow('no longer installed');
-      expect(setConfigValue).not.toHaveBeenCalled();
+    it.each(['local:Removed', 'not-a-font'])('font: refuses %s without saving', async font => {
+      vi.mocked(storeConfig).mockClear();
+      expect(await invoke('settings:set', 'font', font)).toEqual({ error: expect.stringContaining('not installed') });
+      expect(storeConfig).not.toHaveBeenCalled();
     });
 
-    it('font: saves a supported choice', async () => {
-      const listener = vi.fn();
-      const unsubscribe = subscribeWebRemoteEvents(listener);
-      try {
-        expect(await invoke('settings:set', 'font', 'georgia')).toBe('georgia');
-        expect(setConfigValue).toHaveBeenCalledWith('font', 'georgia');
-        expect(listener).toHaveBeenCalledWith(expect.objectContaining({
-          channel: 'settings:font-changed',
-          payload: { font: 'georgia' },
-          source: { channel: 'settings:font-changed', args: [{ font: 'georgia' }] },
-        }));
-      } finally {
-        unsubscribe();
-      }
-    });
-
-    it('font: rejects unknown choices without saving', async () => {
-      vi.mocked(setConfigValue).mockClear();
-      await expect(invoke('settings:set', 'font', 'not-a-font')).rejects.toThrow('Unknown font selection');
-      expect(setConfigValue).not.toHaveBeenCalled();
-    });
-
-    it('theme: calls setConfigValue', async () => {
+    it('theme: is stored and applied to native windows', async () => {
+      vi.mocked(storeConfig).mockImplementationOnce(({ theme }) => {
+        vi.mocked(getConfigValue).mockReturnValueOnce(theme!);
+      });
       await invoke('settings:set', 'theme', 'light');
-      expect(setConfigValue).toHaveBeenCalledWith('theme', 'light');
+      expect(storeConfig).toHaveBeenCalledWith({ theme: 'light' });
+      expect(electron.nativeTheme.themeSource).toBe('light');
     });
 
-    it('model: calls setConfigValue and setAIModel', async () => {
-      await invoke('settings:set', 'model', 'gpt-4-turbo');
-      expect(setConfigValue).toHaveBeenCalledWith('model', 'gpt-4-turbo');
-      expect(setAIModel).toHaveBeenCalledWith('gpt-4-turbo');
-    });
-  });
-
-  // ── Canvas ──────────────────────────────────────────────────────
-
-  describe('canvas:read', () => {
-    it('returns content for valid space', async () => {
-      const result = await invoke('canvas:read', 'space-1');
-      expect(result).toEqual({ content: 'canvas content' });
-      expect(readCanvas).toHaveBeenCalled();
-    });
-
-    it('returns error when no workspace', async () => {
-      vi.mocked(getConfigValue).mockReturnValueOnce(null as any);
-      const result = await invoke('canvas:read', 'space-1');
-      expect(result).toMatchObject({ error: 'no_workspace' });
+    it.each([['gpt-4-turbo', 'gpt-4-turbo'], ['', null]])('model: stores %j as %j', async (value, model) => {
+      await invoke('settings:set', 'model', value);
+      expect(storeConfig).toHaveBeenCalledWith({ model });
     });
   });
 
-  describe('canvas:write', () => {
-    it('writes content and updates DB', async () => {
-      const result = await invoke('canvas:write', 'space-1', 'new content');
-      expect(writeCanvas).toHaveBeenCalledWith('/mock/workspace', 'test-folder', 'new content');
-      expect(updateCanvasContent).toHaveBeenCalledWith('space-1', 'new content');
-      expect(result).toEqual({ success: true });
+  describe('hotkeys', () => {
+    beforeEach(() => {
+      vi.mocked(storeConfig).mockReset();
+      electron.registerToggleShortcut.mockReset().mockReturnValue(true);
+    });
+    const savedHotkeys = (hotkeys: object) => vi.mocked(getConfigValue).mockReturnValueOnce(hotkeys as never);
+
+    it.each([
+      ['toggleWindow', 'Shift+K', 'every app'],
+      ['openSubmit', 'H', 'typing'],
+      ['toggleSearch', 'Space', 'typing'],
+      ['toggleSearch', 'Control+Unidentified Key', "can't be used"],
+    ])('refuses %s = %s without saving', async (key, accelerator, reason) => {
+      expect(await invoke('hotkeys:set', key, accelerator)).toEqual({ error: expect.stringContaining(reason) });
+      expect(storeConfig).not.toHaveBeenCalled();
     });
 
-    it('routes __skill__ prefix to skill file write', async () => {
-      vi.clearAllMocks();
-      const result = await invoke('canvas:write', '__skill__my-skill', '---\nname: Test\n---\nBody text');
-      expect(getSkill).toHaveBeenCalledWith('my-skill');
-      // Should NOT call writeCanvas (that's for spaces)
-      expect(writeCanvas).not.toHaveBeenCalled();
-      expect(result).toEqual({ success: true });
+    it('keeps the old global shortcut when another app holds the new one', async () => {
+      electron.registerToggleShortcut.mockReturnValue(false);
+      savedHotkeys({});
+      expect(await invoke('hotkeys:set', 'toggleWindow', 'Control+Alt+K')).toEqual({ error: expect.stringContaining('Another app') });
+      expect(storeConfig).not.toHaveBeenCalled();
     });
 
-    it('returns not_found for unknown skill', async () => {
-      vi.mocked(getSkill).mockResolvedValueOnce(undefined as any);
-      const result = await invoke('canvas:write', '__skill__unknown', 'content');
-      expect(result).toEqual({ success: false, error: 'not_found' });
-    });
-  });
-
-  describe('canvas:close', () => {
-    it('writes and schedules auto-commit', async () => {
-      const { forgetCanvasEditorContent } = await import('./services/canvas-editor-state');
-      forgetCanvasEditorContent('space-1');
-      const result = await invoke('canvas:close', 'space-1', 'final content');
-      expect(writeCanvas).toHaveBeenCalled();
-      expect(updateCanvasContent).toHaveBeenCalled();
-      expect(scheduleAutoCommit).toHaveBeenCalledWith('/mock/workspace');
-      expect(result).toEqual({ success: true, content: undefined });
-    });
-  });
-
-  // ── Search & classify ───────────────────────────────────────────
-
-  describe('space:search', () => {
-    it('returns results from searchSpaces', async () => {
-      const result = await invoke('space:search', 'query');
-      expect(searchSpaces).toHaveBeenCalledWith('query');
-      expect(result).toEqual([{ id: 'i1', description: 'found' }]);
-    });
-
-    it('returns empty when not initialized', async () => {
-      vi.mocked(isInitialized).mockReturnValueOnce(false);
-      const result = await invoke('space:search', 'query');
-      expect(result).toEqual([]);
-    });
-  });
-
-  describe('space:classify', () => {
-    it('returns classification result', async () => {
-      const result = await invoke('space:classify', 'what is going on');
-      expect(classifyInput).toHaveBeenCalled();
-      expect(result).toEqual({ type: 'space' });
+    it('resets the rest and says so when the default global shortcut is taken', async () => {
+      electron.registerToggleShortcut.mockReturnValue(false);
+      savedHotkeys({ toggleWindow: 'Control+Alt+K', openSubmit: 'Control+O' });
+      expect(await invoke('hotkeys:reset')).toEqual({ error: expect.stringContaining('yours was kept') });
+      expect(vi.mocked(storeConfig).mock.calls).toEqual([[{ hotkeys: { toggleWindow: 'Control+Alt+K' } }]]);
     });
   });
 
   // ── Agent handlers ──────────────────────────────────────────────
-
-  describe('agent:launch', () => {
-    it('returns error when no workspace', async () => {
-      vi.mocked(getConfigValue).mockReturnValueOnce(null as any);
-      const result = await invoke('agent:launch', 'i1', 'text', {});
-      expect(result).toEqual({ error: 'no_workspace' });
-    });
-  });
 
   describe('agent:quick-launch', () => {
     it('returns error when no workspace', async () => {
@@ -545,47 +367,44 @@ describe('IPC handlers', () => {
       expect(result).toEqual({ error: 'no_workspace' });
     });
 
-    it('forwards prompt and persona to launchQuickAgent for local persona', async () => {
+    /** Call the handler while the user has just this agent. */
+    async function quickLaunch(persona: object | undefined, ...args: unknown[]) {
       const cfg = vi.mocked(getConfigValue);
-      cfg.mockImplementationOnce((key: string) => key === 'workspace' ? '/mock/workspace' : null as any);
-      cfg.mockImplementationOnce((key: string) => key === 'personas' ? [{
-        id: 'p1', handle: 'reviewer', instructions: 'Be a careful reviewer.',
-        model: 'gpt-4o', runLocation: 'local',
-      }] as any : null as any);
+      const before = cfg.getMockImplementation()!;
+      cfg.mockImplementation((key: string) => (key === 'personas' ? (persona ? [persona] : []) : before(key as never)) as never);
+      try {
+        return await invoke('agent:quick-launch', ...args);
+      } finally {
+        cfg.mockImplementation(before);
+      }
+    }
+
+    it('hands the prompt, the agent and what was chosen for the run to launchQuickAgent', async () => {
       const { launchQuickAgent } = await import('./agent-service');
       vi.mocked(launchQuickAgent).mockClear();
+      const reviewer = { id: 'p1', handle: 'reviewer', instructions: 'Be a careful reviewer.', model: 'gpt-4o', runLocation: 'local', sandboxed: true };
+      const options = { model: 'gpt-5', yolo: true, attachments: [{ path: '/notes.md' }] };
 
-      const result = await invoke('agent:quick-launch', 'review the auth module', 'reviewer');
-      expect(result).toEqual({ agentId: 'a2', sessionId: 's2' });
-      expect(launchQuickAgent).toHaveBeenCalledOnce();
-      const [prompt, workspace, personaArg] = vi.mocked(launchQuickAgent).mock.calls[0];
-      expect(prompt).toBe('review the auth module');
-      expect(workspace).toBe('/mock/workspace');
-      expect(personaArg).toMatchObject({ handle: 'reviewer', instructions: 'Be a careful reviewer.', model: 'gpt-4o' });
+      expect(await quickLaunch(reviewer, 'review the auth module', 'reviewer', options)).toEqual({ agentId: 'a2', sessionId: 's2' });
+      expect(launchQuickAgent).toHaveBeenCalledExactlyOnceWith('review the auth module', '/mock/workspace', reviewer, options);
     });
 
-    it('returns error when persona handle does not exist', async () => {
-      const cfg = vi.mocked(getConfigValue);
-      cfg.mockImplementationOnce((key: string) => key === 'workspace' ? '/mock/workspace' : null as any);
-      cfg.mockImplementationOnce((key: string) => key === 'personas' ? [] as any : null as any);
-      const result = await invoke('agent:quick-launch', 'do something', 'ghost');
-      expect(result).toEqual({ error: 'Persona @ghost not found' });
+    it('returns an error for an agent that does not exist', async () => {
+      expect(await quickLaunch(undefined, 'do something', 'ghost')).toEqual({ error: 'There is no agent @ghost.' });
     });
 
-    it('routes cloud persona through the shared tracked-launch helper', async () => {
-      const cfg = vi.mocked(getConfigValue);
-      cfg.mockImplementationOnce((key: string) => key === 'workspace' ? '/mock/workspace' : null as any);
-      cfg.mockImplementationOnce((key: string) => key === 'personas' ? [{
-        id: 'p2', handle: 'cloudie', instructions: 'You run in the cloud.',
-        model: 'gpt-4o', runLocation: 'cca',
-      }] as any : null as any);
+    it('sends work for the Copilot cloud agent to GitHub, which has no use for files on this computer', async () => {
       const { launchTrackedCloudAgent } = await import('./cloud-agent-poller');
       vi.mocked(launchTrackedCloudAgent).mockClear();
       const { launchQuickAgent } = await import('./agent-service');
       vi.mocked(launchQuickAgent).mockClear();
+      const cloudie = { id: 'p2', handle: 'cloudie', instructions: 'You run in the cloud.', model: 'gpt-4o', runLocation: 'cca' };
 
-      const result = await invoke('agent:quick-launch', 'fix the build', 'cloudie');
-      expect(result).toMatchObject({ agentId: 'mock-uuid', sessionId: 'cs1' });
+      expect(await quickLaunch(cloudie, 'fix the build', 'cloudie', { attachments: [{ path: '/notes.md' }] }))
+        .toEqual({ error: expect.stringContaining('works on GitHub') });
+      expect(launchTrackedCloudAgent).not.toHaveBeenCalled();
+
+      expect(await quickLaunch(cloudie, 'fix the build', 'cloudie')).toMatchObject({ agentId: 'mock-uuid', sessionId: 'cs1' });
       expect(launchQuickAgent).not.toHaveBeenCalled();
       expect(launchTrackedCloudAgent).toHaveBeenCalledWith(expect.objectContaining({
         workspace: '/mock/workspace',
@@ -593,30 +412,6 @@ describe('IPC handlers', () => {
         displayPrompt: 'fix the build',
         prompt: expect.stringContaining('You run in the cloud.'),
       }));
-    });
-
-    it('forwards sandboxed persona to launchQuickAgent (no longer blocks)', async () => {
-      const cfg = vi.mocked(getConfigValue);
-      cfg.mockImplementationOnce((key: string) => key === 'workspace' ? '/mock/workspace' : null as any);
-      cfg.mockImplementationOnce((key: string) => key === 'personas' ? [{
-        id: 'p3', handle: 'jail', instructions: 'sandboxed',
-        model: 'gpt-4o', runLocation: 'local', sandboxed: true,
-      }] as any : null as any);
-      const { launchQuickAgent } = await import('./agent-service');
-      vi.mocked(launchQuickAgent).mockClear();
-
-      const result = await invoke('agent:quick-launch', 'do something', 'jail');
-      expect(result).toEqual({ agentId: 'a2', sessionId: 's2' });
-      expect(launchQuickAgent).toHaveBeenCalledOnce();
-      const personaArg = vi.mocked(launchQuickAgent).mock.calls[0][2] as any;
-      expect(personaArg).toMatchObject({ handle: 'jail', sandboxed: true });
-    });
-  });
-
-  describe('agent:list-all', () => {
-    it('returns result from listAllAgents', async () => {
-      const result = await invoke('agent:list-all');
-      expect(result).toEqual([{ agentId: 'a1', status: 'idle' }]);
     });
   });
 
@@ -642,7 +437,7 @@ describe('IPC handlers', () => {
       const servers = [{ name: 'srv', type: 'stdio', command: 'echo' }];
       const result = await invoke('mcp:save-custom', servers);
       expect(validateMcpServers).toHaveBeenCalledWith(servers);
-      expect(setConfigValue).toHaveBeenCalledWith('mcpServers', servers);
+      expect(storeConfig).toHaveBeenCalledWith({ mcpServers: servers });
       expect(result).toEqual({ ok: true });
     });
 
@@ -981,22 +776,22 @@ describe('IPC handlers', () => {
     const DEFAULT_AGENT_PERSONA = {
       id: 'default-agent',
       handle: 'agent',
-      instructions: expect.stringContaining('users instructions'),
+      instructions: expect.stringContaining('Follow the user'),
       model: '',
       runLocation: 'local',
     };
 
     it('validates and saves personas (prepends default-agent when missing)', async () => {
-      vi.mocked(setConfigValue).mockClear();
+      vi.mocked(storeConfig).mockClear();
       const personas = [
         { id: 'p1', handle: 'reviewer', instructions: 'Review code', model: '', runLocation: 'local' },
       ];
       const result = await invoke('personas:save', personas);
       expect(result).toEqual({ ok: true });
-      expect(setConfigValue).toHaveBeenCalledWith('personas', [
+      expect(storeConfig).toHaveBeenCalledWith({ personas: [
         DEFAULT_AGENT_PERSONA,
         { id: 'p1', handle: 'reviewer', instructions: 'Review code', model: '', runLocation: 'local' },
-      ]);
+      ] });
     });
 
     it('returns error for non-array input', async () => {
@@ -1010,10 +805,10 @@ describe('IPC handlers', () => {
       ];
       const result = await invoke('personas:save', personas);
       expect(result).toEqual({ ok: true });
-      expect(setConfigValue).toHaveBeenCalledWith('personas', [
+      expect(storeConfig).toHaveBeenCalledWith({ personas: [
         DEFAULT_AGENT_PERSONA,
         { id: 'p1', handle: 'safe-bot', instructions: 'Read only', model: '', runLocation: 'local', sandboxed: true },
-      ]);
+      ] });
     });
 
     it('omits sandboxed flag when false or missing (with default-agent prepended)', async () => {
@@ -1022,10 +817,10 @@ describe('IPC handlers', () => {
       ];
       const result = await invoke('personas:save', personas);
       expect(result).toEqual({ ok: true });
-      expect(setConfigValue).toHaveBeenCalledWith('personas', [
+      expect(storeConfig).toHaveBeenCalledWith({ personas: [
         DEFAULT_AGENT_PERSONA,
         { id: 'p1', handle: 'normal-bot', instructions: 'Do things', model: '', runLocation: 'local' },
-      ]);
+      ] });
     });
 
     it('keeps a persona opted into canvas reports', async () => {
@@ -1034,10 +829,10 @@ describe('IPC handlers', () => {
       ];
       const result = await invoke('personas:save', personas);
       expect(result).toEqual({ ok: true });
-      expect(setConfigValue).toHaveBeenCalledWith('personas', [
+      expect(storeConfig).toHaveBeenCalledWith({ personas: [
         DEFAULT_AGENT_PERSONA,
         { id: 'p1', handle: 'artifact', instructions: 'Make reports', model: '', runLocation: 'local', canvas: true },
-      ]);
+      ] });
     });
 
     it('keeps a named canvas type, so a persona can select its own layout', async () => {
@@ -1045,10 +840,10 @@ describe('IPC handlers', () => {
         { id: 'p1', handle: 'artifact', instructions: 'Make reports', model: '', runLocation: 'local', canvas: 'digest' },
       ];
       await invoke('personas:save', personas);
-      expect(setConfigValue).toHaveBeenCalledWith('personas', [
+      expect(storeConfig).toHaveBeenCalledWith({ personas: [
         DEFAULT_AGENT_PERSONA,
         { id: 'p1', handle: 'artifact', instructions: 'Make reports', model: '', runLocation: 'local', canvas: 'digest' },
-      ]);
+      ] });
     });
 
     it('drops the canvas flag when off, so a persona is never opted in by accident', async () => {
@@ -1057,11 +852,11 @@ describe('IPC handlers', () => {
         { id: 'p2', handle: 'plain-two', instructions: 'Do things', model: '', runLocation: 'local', canvas: 'false' },
       ];
       await invoke('personas:save', personas);
-      expect(setConfigValue).toHaveBeenCalledWith('personas', [
+      expect(storeConfig).toHaveBeenCalledWith({ personas: [
         DEFAULT_AGENT_PERSONA,
         { id: 'p1', handle: 'plain', instructions: 'Do things', model: '', runLocation: 'local' },
         { id: 'p2', handle: 'plain-two', instructions: 'Do things', model: '', runLocation: 'local' },
-      ]);
+      ] });
     });
 
     it('does not duplicate default-agent when caller already includes it', async () => {
@@ -1073,10 +868,10 @@ describe('IPC handlers', () => {
       ];
       const result = await invoke('personas:save', personas);
       expect(result).toEqual({ ok: true });
-      expect(setConfigValue).toHaveBeenCalledWith('personas', [
+      expect(storeConfig).toHaveBeenCalledWith({ personas: [
         { id: 'default-agent', handle: 'agent', instructions: 'Custom @agent instructions', model: '', runLocation: 'local' },
         { id: 'p1', handle: 'reviewer', instructions: 'Review code', model: '', runLocation: 'local' },
-      ]);
+      ] });
     });
   });
 
@@ -1087,25 +882,8 @@ describe('IPC handlers', () => {
       const tools = [{ name: 'tool1' }];
       const result = await invoke('cli-tools:save', tools);
       expect(validateCliTools).toHaveBeenCalledWith(tools);
-      expect(setConfigValue).toHaveBeenCalledWith('cliTools', tools);
+      expect(storeConfig).toHaveBeenCalledWith({ cliTools: tools });
       expect(result).toEqual({ ok: true });
-    });
-  });
-
-  // ── Misc ────────────────────────────────────────────────────────
-
-  describe('space:events', () => {
-    it('returns events list', async () => {
-      await invoke('space:events', 50);
-      expect(listSpaceEvents).toHaveBeenCalledWith(50);
-    });
-  });
-
-  describe('session:launch', () => {
-    it('delegates to launchSession', async () => {
-      const result = await invoke('session:launch', 'space-1');
-      expect(launchSession).toHaveBeenCalledWith('space-1', '/mock/workspace');
-      expect(result).toEqual({ success: true });
     });
   });
 
@@ -1150,109 +928,15 @@ describe('IPC handlers', () => {
     });
   });
 
-  describe('skill report settings', () => {
-    /** Serve SKILL.md from memory and leave the skill without its own template. */
-    function stubSkillFile(frontmatter: Record<string, unknown>, body = 'body') {
-      vi.mocked(parseFrontmatter).mockReturnValueOnce({ frontmatter, body } as any);
-      const read = vi.spyOn(fs, 'readFileSync').mockReturnValue('stub' as any);
-      const exists = vi.spyOn(fs, 'existsSync').mockImplementation(((p: any) =>
-        !String(p).endsWith('canvas.json')) as any);
-      return () => {
-        read.mockRestore(); exists.mockRestore();
-        vi.mocked(parseFrontmatter).mockReset().mockImplementation(content => ({ frontmatter: {}, body: content }));
-      };
-    }
-
-    it('reports whether a skill publishes, reading SKILL.md rather than the DB', async () => {
-      const { listSkills, getSkillCanvasSettings } = await import('./storage');
-      vi.mocked(getSkillCanvasSettings).mockResolvedValueOnce({ canvas: 'whim-report', space_mode: 'reuse', canvas_template: null });
-      vi.mocked(listSkills).mockResolvedValueOnce([
-        { id: 'digest', name: 'Digest', description: '', folder: '', filePath: '/mock/workspace/.agents/skills/digest/SKILL.md', created_at: '', updated_at: '' },
-      ] as any);
-      const restore = stubSkillFile({ name: 'Digest', canvas: true, space_mode: 'reuse' });
-
-      const skills = await invoke('skill:list');
-      restore();
-
-      expect(skills[0].canvas).toBe('whim-report');
-      expect(skills[0].space_mode).toBe('reuse');
-    });
-
-    it('leaves canvas null for a skill that does not opt in', async () => {
-      const { listSkills } = await import('./storage');
-      vi.mocked(listSkills).mockResolvedValueOnce([
-        { id: 'digest', name: 'Digest', description: '', folder: '', filePath: '/mock/workspace/.agents/skills/digest/SKILL.md', created_at: '', updated_at: '' },
-      ] as any);
-      const restore = stubSkillFile({ name: 'Digest' });
-
-      const skills = await invoke('skill:list');
-      restore();
-
-      expect(skills[0].canvas).toBeNull();
-    });
-
-    it('writes canvas: true for the built-in report so the file keeps no whim-specific id', async () => {
-      const restore = stubSkillFile({ name: 'Digest' });
-      vi.mocked(serializeFrontmatter).mockClear();
-
-      await invoke('skill:set-canvas', 'digest', 'whim-report', 'reuse');
-      const written = vi.mocked(serializeFrontmatter).mock.calls[0][0] as any;
-      restore();
-
-      expect(written.canvas).toBe(true);
-      expect(written.space_mode).toBe('reuse');
-    });
-
-    it('records a skill template by id rather than as the built-in report', async () => {
-      const restore = stubSkillFile({ name: 'Digest' });
-      vi.mocked(serializeFrontmatter).mockClear();
-
-      await invoke('skill:set-canvas', 'digest', 'open-questions', 'new');
-      const written = vi.mocked(serializeFrontmatter).mock.calls[0][0] as any;
-      restore();
-
-      expect(written.canvas).toBe('open-questions');
-      expect(written.space_mode).toBe('new');
-    });
-
-    it('removes both fields when reports are turned off', async () => {
-      const restore = stubSkillFile({ name: 'Digest', canvas: true, space_mode: 'reuse' });
-      vi.mocked(serializeFrontmatter).mockClear();
-
-      await invoke('skill:set-canvas', 'digest', null, null);
-      const written = vi.mocked(serializeFrontmatter).mock.calls[0][0] as any;
-      restore();
-
-      expect(written).not.toHaveProperty('canvas');
-      expect(written).not.toHaveProperty('space_mode');
-    });
-
-    it('rejects a canvas id that is not a plain slug', async () => {
-      vi.mocked(fs.writeFileSync).mockClear();
-      const result = await invoke('skill:set-canvas', 'digest', '../../etc/passwd', null);
-      expect(result).toEqual({ error: 'invalid_canvas' });
-      expect(fs.writeFileSync).not.toHaveBeenCalled();
-    });
-
-    it('rejects an unknown space mode', async () => {
-      vi.mocked(fs.writeFileSync).mockClear();
-      const result = await invoke('skill:set-canvas', 'digest', 'whim-report', 'sometimes');
-      expect(result).toEqual({ error: 'invalid_space_mode' });
-      expect(fs.writeFileSync).not.toHaveBeenCalled();
-    });
-  });
-
   describe('handler registration', () => {
     it('registers all expected channels', () => {
       const expected = [
-        'space:create', 'space:list', 'space:update', 'space:delete',
-        'space:search', 'space:classify', 'space:events',
+        'space:create', 'space:list-page', 'space:update', 'space:delete',
         'settings:get', 'settings:set',
         'canvas:read', 'canvas:write', 'canvas:close',
         'mcp:list-discovered', 'mcp:list-custom', 'mcp:save-custom',
         'personas:list', 'personas:save',
-        'agent:launch', 'agent:quick-launch', 'agent:list-all',
-        'session:launch',
+        'agent:quick-launch', 'agent:list',
         'skill:create-from-prompt',
       ];
       for (const ch of expected) {

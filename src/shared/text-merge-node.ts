@@ -3,17 +3,17 @@ import * as path from 'node:path';
 import { merge3, needsMergeWorker, MergeLimitError, type MergeResult } from './text-merge';
 import { startTiming } from './performance';
 
+const MAX_WORKERS = 2;
 let active = 0;
+const waiting: Array<() => void> = [];
 
-/** No unbounded queue of document copies; a busy caller retains its unsaved input. */
-export async function merge3Async(
-  base: string, ours: string, theirs: string, signal?: AbortSignal,
-): Promise<MergeResult> {
-  if (signal?.aborted) throw new Error('merge_cancelled');
+/** Merge long texts in a worker, so typing never waits for it. */
+export async function merge3Async(base: string, ours: string, theirs: string): Promise<MergeResult> {
   if (!needsMergeWorker(base, ours, theirs)) return merge3(base, ours, theirs);
   if (base.length + ours.length + theirs.length > 8 * 1024 * 1024) throw new MergeLimitError();
-  if (active >= 2) throw new Error('merge_busy: Retry saving; both versions are unchanged.');
-  active++;
+  // A finished merge hands its slot to the next one.
+  if (active >= MAX_WORKERS) await new Promise<void>(resolve => { waiting.push(resolve); });
+  else active++;
   const end = startTiming('merge');
   try {
     return await new Promise<MergeResult>((resolve, reject) => {
@@ -26,16 +26,13 @@ export async function merge3Async(
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
-        signal?.removeEventListener('abort', cancel);
-        // Do not release a scheduling slot until the cancelled worker exits.
+        // Do not release a slot until the worker is gone.
         void worker.terminate().then(() => {
           if (error) reject(error);
           else resolve(result!);
         }, reject);
       };
-      const cancel = () => finish(new Error('merge_cancelled'));
       const timeout = setTimeout(() => finish(new Error('merge_timeout: Both versions are unchanged.')), 10_000);
-      signal?.addEventListener('abort', cancel, { once: true });
       worker.once('message', (message: { result?: MergeResult; error?: string }) => {
         if (message.error) finish(new Error(message.error));
         else if (message.result) finish(undefined, message.result);
@@ -45,13 +42,14 @@ export async function merge3Async(
       worker.once('exit', code => {
         if (!settled) finish(new Error(`merge_worker_exited:${code}`));
       });
-      if (signal?.aborted) cancel();
     });
   } catch (error) {
     end(false);
     throw error;
   } finally {
     end();
-    active--;
+    const next = waiting.shift();
+    if (next) next();
+    else active--;
   }
 }

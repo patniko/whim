@@ -29,6 +29,9 @@ export interface IssuedSession {
 
 const MAX_DEVICES = 32;
 
+/** Every request verifies its session, and each save rewrites the whole config file. */
+const LAST_SEEN_INTERVAL_MS = 60_000;
+
 function hashSecret(secret: string): string {
   return createHash('sha256').update(secret).digest('hex');
 }
@@ -40,21 +43,21 @@ function constantTimeEqual(a: string, b: string): boolean {
   return timingSafeEqual(left, right);
 }
 
-export function parseCookies(header: string | undefined): Record<string, string> {
-  if (!header) return {};
-  const result: Record<string, string> = {};
-  for (const part of header.split(';')) {
-    const index = part.indexOf('=');
-    if (index <= 0) continue;
-    const name = part.slice(0, index).trim();
-    const value = part.slice(index + 1).trim();
-    if (name) result[name] = decodeURIComponent(value);
-  }
-  return result;
-}
-
+/**
+ * Browsers send every cookie set on this hostname, whichever port set it. Only
+ * ours is read, so another app's malformed cookie can't break a request.
+ */
 export function extractSessionCookie(headers: IncomingHttpHeaders): string | null {
-  return parseCookies(headers.cookie)[SESSION_COOKIE_NAME] ?? null;
+  for (const part of headers.cookie?.split(';') ?? []) {
+    const index = part.indexOf('=');
+    if (index < 0 || part.slice(0, index).trim() !== SESSION_COOKIE_NAME) continue;
+    try {
+      return decodeURIComponent(part.slice(index + 1).trim());
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 /**
@@ -82,6 +85,8 @@ export function describeUserAgent(userAgent: string | undefined): string {
 export interface DeviceSessionStoreOptions {
   load: () => WebRemoteDeviceRecord[];
   save: (records: WebRemoteDeviceRecord[]) => void;
+  /** Called with devices that just lost access, so their open connections can end too. */
+  onRemoved?: (deviceIds: string[]) => void;
   now?: () => number;
 }
 
@@ -114,14 +119,13 @@ export class DeviceSessionStore {
     // Oldest-first eviction keeps the list bounded without ever silently
     // dropping the session that is actively in use.
     const records = [...this.records(), record]
-      .sort((a, b) => Date.parse(a.lastSeenAt) - Date.parse(b.lastSeenAt))
-      .slice(-MAX_DEVICES);
-    this.options.save(records);
+      .sort((a, b) => Date.parse(a.lastSeenAt) - Date.parse(b.lastSeenAt));
+    this.replace(records, records.slice(-MAX_DEVICES));
 
     return { record, cookieValue: `${id}.${secret}` };
   }
 
-  /** Returns the matching device, refreshing its last-seen metadata. */
+  /** Returns the matching device, and notes that it was used. */
   verify(cookieValue: string | null, address: string | undefined): WebRemoteDevice | null {
     if (!cookieValue) return null;
     const separator = cookieValue.indexOf('.');
@@ -133,9 +137,12 @@ export class DeviceSessionStore {
     const match = records.find((record) => record.id === id);
     if (!match || !constantTimeEqual(hashSecret(secret), match.secretHash)) return null;
 
-    match.lastSeenAt = new Date(this.now()).toISOString();
-    match.lastAddress = address ?? match.lastAddress;
-    this.options.save(records);
+    const now = this.now();
+    if (!(now - Date.parse(match.lastSeenAt) < LAST_SEEN_INTERVAL_MS)) {
+      match.lastSeenAt = new Date(now).toISOString();
+      match.lastAddress = address ?? match.lastAddress;
+      this.options.save(records);
+    }
 
     const { secretHash: _secretHash, ...device } = match;
     return device;
@@ -145,12 +152,18 @@ export class DeviceSessionStore {
     const records = this.records();
     const remaining = records.filter((record) => record.id !== deviceId);
     if (remaining.length === records.length) return false;
-    this.options.save(remaining);
+    this.replace(records, remaining);
     return true;
   }
 
   revokeAll(): void {
-    this.options.save([]);
+    this.replace(this.records(), []);
+  }
+
+  private replace(before: WebRemoteDeviceRecord[], after: WebRemoteDeviceRecord[]): void {
+    this.options.save(after);
+    const removed = before.filter((record) => !after.includes(record)).map((record) => record.id);
+    if (removed.length > 0) this.options.onRemoved?.(removed);
   }
 
   private records(): WebRemoteDeviceRecord[] {

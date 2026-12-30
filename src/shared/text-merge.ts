@@ -212,21 +212,19 @@ function extractHunks(diff: DiffOp[]): Hunk[] {
 // ── Three-way merge ────────────────────────────────────
 
 /**
- * Check if two hunks overlap (including adjacency, which we treat as conflict
- * to be safe).
- *
- * Pure insertions have a zero-length base range, so a strict interval test
- * would never report them as overlapping. Two sides inserting at the same
- * point (or one inserting inside the other's replaced range) do collide, so
- * insertions are compared with inclusive bounds.
+ * Both sides changed the same lines, or added lines at the same place. Lines
+ * added right before or after ones the other side changed are not in the way:
+ * both changes fit, in the order they have in the text.
  */
 function hunksOverlap(a: Hunk, b: Hunk): boolean {
-  const aEnd = a.baseStart + a.baseCount;
-  const bEnd = b.baseStart + b.baseCount;
-  if (a.baseCount === 0 || b.baseCount === 0) {
-    return a.baseStart <= bEnd && b.baseStart <= aEnd;
-  }
-  return a.baseStart < bEnd && b.baseStart < aEnd;
+  if (a.baseCount === 0 && b.baseCount === 0) return a.baseStart === b.baseStart;
+  return a.baseStart < b.baseStart + b.baseCount && b.baseStart < a.baseStart + a.baseCount;
+}
+
+/** One side added lines right next to ones the other side changed. */
+function hunksTouch(a: Hunk, b: Hunk): boolean {
+  return (a.baseCount === 0 || b.baseCount === 0)
+    && a.baseStart <= b.baseStart + b.baseCount && b.baseStart <= a.baseStart + a.baseCount;
 }
 
 /** Lines that carry content, normalized for comparison. */
@@ -257,6 +255,11 @@ function containsBlock(outer: string[], inner: string[]): boolean {
     if (j === needle.length) return true;
   }
   return false;
+}
+
+/** Whether `outer` holds all the text of `inner`, which has some. */
+function repeats(outer: Hunk, inner: Hunk): boolean {
+  return significantLines(inner.lines).length > 0 && containsBlock(outer.lines, inner.lines);
 }
 
 /**
@@ -302,6 +305,8 @@ export function merge3(base: string, ours: string, theirs: string): MergeResult 
   // "Their" hunks whose content the user's version already contains. These are
   // suppressed rather than appended, so shared content isn't duplicated.
   const duplicateTheirHunks = new Set<number>();
+  /** The same the other way round: what the user added is also in "their" text next to it. */
+  const duplicateOurHunks = new Set<Hunk>();
 
   const conflictsByOurs = new Map<Hunk, number[]>();
   let firstOurs = 0;
@@ -313,7 +318,13 @@ export function merge3(base: string, ours: string, theirs: string): MergeResult 
     for (let oi = firstOurs; oi < ourHunks.length &&
       ourHunks[oi].baseStart <= theirs.baseStart + theirs.baseCount; oi++) {
       const ours = ourHunks[oi];
-      if (!hunksOverlap(ours, theirs)) continue;
+      if (!hunksOverlap(ours, theirs)) {
+        if (!hunksTouch(ours, theirs)) continue;
+        if (!repeats(ours, theirs)) {
+          if (ours.baseCount === 0 && repeats(theirs, ours)) duplicateOurHunks.add(ours);
+          continue;
+        }
+      }
       overlapping.push(ours);
       const indices = conflictsByOurs.get(ours) ?? [];
       indices.push(ti);
@@ -344,7 +355,9 @@ export function merge3(base: string, ours: string, theirs: string): MergeResult 
     ...ourHunks.map(h => ({ ...h, source: 'ours' as const, original: h })),
     ...theirHunks.map((h, i) => ({ ...h, source: 'theirs' as const, conflictIdx: i })),
   ];
-  allHunks.sort((a, b) => a.baseStart - b.baseStart || (a.source === 'ours' ? -1 : 1));
+  // Lines added at the start of a changed range come before it.
+  allHunks.sort((a, b) => a.baseStart - b.baseStart
+    || Math.min(a.baseCount, 1) - Math.min(b.baseCount, 1) || (a.source === 'ours' ? -1 : 1));
 
   // Walk through base lines, applying hunks in order
   const appliedOurs = new Set<Hunk>();
@@ -361,15 +374,13 @@ export function merge3(base: string, ours: string, theirs: string): MergeResult 
       }
 
       // Emit our replacement
-      for (const line of hunk.lines) result.push(line);
+      if (!duplicateOurHunks.has(hunk.original!)) for (const line of hunk.lines) result.push(line);
       baseIdx = Math.max(baseIdx, hunk.baseStart + hunk.baseCount);
       appliedOurs.add(hunk);
 
       // For conflicting "their" hunks overlapping this one, append their version
       for (const ti of conflictsByOurs.get(hunk.original!) ?? []) {
         if (appliedTheirs.has(ti)) continue;
-        if (!conflictingTheirHunks.has(ti)) continue;
-        if (!hunksOverlap(hunk, theirHunks[ti])) continue;
 
         if (!duplicateTheirHunks.has(ti)) {
           result.push('');

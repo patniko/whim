@@ -16,7 +16,7 @@ import { emitArtifactPublished } from './canvas-events';
 import { resolveCanvasPolicy, type CanvasArtifactPolicy } from './canvas-policy';
 import { buildCanvasSessionConfig, type CanvasSessionConfig, type CanvasSessionHooks } from './canvas-session';
 import type { CanvasArtifact } from './artifact-store';
-import { sendToAllWindows } from '../ipc/typed-handler';
+import { notifyAllWindows } from '../notify';
 import type { CanvasRunContext } from './sdk-canvas-provider';
 
 const WORKSPACE_SPACE_ID = '__workspace__';
@@ -70,19 +70,21 @@ function readSpaceDocument(workingDir: string): string {
  * the feature something people turn off.
  */
 function defaultHooks(run: CanvasRunContext, agentId: string | undefined, extra?: CanvasSessionHooks): CanvasSessionHooks {
-  const show = (artifact: CanvasArtifact, instanceId?: string) => {
-    if (!artifact.published) return;
+  const shown = new Set<string>();
+  const show = (artifact: CanvasArtifact, changed: boolean, instanceId?: string) => {
     const key = { spaceId: run.spaceId, artifactId: artifact.artifactId };
     // A scheduled run must not materialise a window at all. Opening one hidden
     // would leave a renderer process per unread report, and there is nobody
     // there to see it: the chip, the tray entry and the notification are how an
     // unattended report gets opened, whenever the user gets to it.
-    if (run.scheduled) {
-      reloadArtifactWindow(key);
-      return;
+    //
+    // A report that came out the same is still what the user asked for, so it
+    // is shown once.
+    if (!run.scheduled && (changed || !shown.has(artifact.artifactId))) {
+      openArtifactWindow({ ...key, title: artifact.title, focus: true, ...(instanceId ? { instanceId } : {}) });
+      shown.add(artifact.artifactId);
     }
-    openArtifactWindow({ ...key, title: artifact.title, focus: true, ...(instanceId ? { instanceId } : {}) });
-    reloadArtifactWindow(key);
+    if (changed) reloadArtifactWindow(key);
   };
 
   const announce = (artifact: CanvasArtifact) => {
@@ -90,7 +92,7 @@ function defaultHooks(run: CanvasRunContext, agentId: string | undefined, extra?
     const event = { spaceId: run.spaceId, artifactId: artifact.artifactId, title: artifact.title };
     emitArtifactPublished(event);
     try {
-      sendToAllWindows('canvas-artifact:published', event);
+      notifyAllWindows('canvas-artifact:published', event);
     } catch { /* the renderer may not exist yet; the list reloads on next read */ }
   };
 
@@ -107,9 +109,9 @@ function defaultHooks(run: CanvasRunContext, agentId: string | undefined, extra?
     },
     onArtifactPublished: async (artifact, ctx) => {
       await extra?.onArtifactPublished?.(artifact, ctx);
-      show(artifact, ctx.instanceId);
+      show(artifact, ctx.changed, ctx.instanceId);
       announce(artifact);
-      if (agentId) recordCanvasPublication(agentId, artifact);
+      if (agentId) recordCanvasPublication(agentId, artifact, ctx.changed);
     },
     onArtifactChanged: (artifact, ctx) => {
       setArtifactWindowTitle({ spaceId: run.spaceId, artifactId: artifact.artifactId }, artifact.title);

@@ -1,1462 +1,457 @@
-import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import type { ChatMessage, ChatEvent, ChatAttachment, AssistantMessage as AssistantMsgType, ToolCallMessage, ReasoningMessage, ApprovalMessage, UserInputMessage, ElicitationMessage, SessionEventMessage, SandboxBlockMessage } from '../../shared/chat-types';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, ChevronDown, Cpu, FileText, Flame, Folder, LoaderCircle, Lock, Smartphone, SquareTerminal, X } from 'lucide-react';
+import type {
+  ChatAttachment, ChatEvent, ChatMessage, ElicitationFieldValue, SandboxDecision, SessionEventMessage,
+} from '../../shared/chat-types';
+import type { AgentListAllItem } from '../../shared/ipc-contract';
+import type { WhimAPI } from '../../shared/whim-api';
+import { acknowledgeUserMessage, mergeHistoryWithLocal } from '../../shared/chat-identity';
+import { isWebRemote } from '../transport-mode';
+import { applyChatEvent, fromHistory, newRowId, openPrompts, reconcilePrompts, replayBufferedEvents, SUBAGENT_ROW } from './chat-events';
+import { createEventBatch, finalizeMessages } from './event-batch';
+import { plainFailure } from './failure-text';
 import { MessageList } from './MessageList';
 import { PromptBar } from './PromptBar';
+import { RemoteOverlay } from './RemoteOverlay';
 import { SubagentDetailOverlay } from './SubagentDetailOverlay';
 import { WorkingIndicator } from './tiles/WorkingIndicator';
-import QRCode from 'qrcode';
-import { applyStreamEvent, createEventBatch, finalizeMessages } from './event-batch';
-import { hasPendingInteraction, type ChatHistorySource } from './transcript-layout';
+import { hasPendingInteraction, reopenPrompts, settlePrompt, type ChatHistoryPaging, type ChatHistorySource } from './transcript-layout';
 import { useHistoryPaging } from './use-history-paging';
-import { acknowledgeUserMessage, mergeHistoryWithLocal } from '../../shared/chat-identity';
 
-declare const whimAPI: {
-  sendChatMessage: (agentId: string, prompt: string, attachments?: any[]) => Promise<{ error?: string; messageId?: string }>;
-  onChatEvent: (agentId: string, callback: (event: ChatEvent) => void) => () => void;
-  approveAgent: (agentId: string, requestId: string, approved: boolean) => Promise<void>;
-  respondToUserInput: (agentId: string, requestId: string, answer: string, wasFreeform: boolean) => Promise<void>;
-  respondToElicitation: (agentId: string, requestId: string, action: string, content?: Record<string, unknown>) => Promise<void>;
-  openAgentCli: (agentId: string) => Promise<any>;
-  abortAgent: (agentId: string) => Promise<void>;
-  listModels: () => Promise<{ id: string; name?: string }[]>;
-  getSetting: (key: string) => Promise<string | null>;
-  setChatModel: (agentId: string, model: string) => Promise<{ error?: string }>;
-  quickLaunchAgent: (prompt: string, personaHandle?: string) => Promise<{ agentId: string; sessionId: string } | { error: string }>;
-  getAgentHistory: (agentId: string) => Promise<{ events?: any[]; error?: string; restarted?: boolean }>;
-  getAgentHistoryPage: (agentId: string, request?: import('../../shared/paging').PageRequest) => Promise<import('../../shared/paging').ChatHistoryPage>;
-  getAgent: (agentId: string) => Promise<{ status: string } | null>;
-  selectWorkspace: () => Promise<{ selected: boolean; path: string | null }>;
-  onWorkspaceChanged: (callback: (path: string | null) => void) => void;
-  setAgentYolo: (agentId: string, enabled: boolean) => Promise<{ ok?: boolean; error?: string }>;
-  disableSandbox: (agentId: string) => Promise<{ ok?: boolean; error?: string }>;
-  resolveSandboxBlock: (
-    agentId: string,
-    requestId: string,
-    decision: 'allow-once' | 'allow-for-session' | 'disable',
-  ) => Promise<{ ok?: boolean; error?: string }>;
-  openPersonaSandboxEditor: (personaHandle: string) => void;
-  onAgentYoloChanged: (callback: (data: { agentId: string; enabled: boolean }) => void) => void;
-  enableRemote: (agentId: string) => Promise<{ enabled?: boolean; remoteSteerable?: boolean; url?: string; error?: string }>;
-  disableRemote: (agentId: string) => Promise<{ ok?: boolean; error?: string }>;
-  onAgentRemoteChanged: (callback: (data: { agentId: string; enabled: boolean; remoteSteerable: boolean; url?: string }) => void) => void;
-  openExternal: (url: string) => Promise<any>;
-  listAllAgents: () => Promise<Array<{ agentId: string; status: string; [key: string]: any }>>;
-  [key: string]: any;
-};
+declare const whimAPI: WhimAPI;
 
-interface ChatViewProps {
+export interface ChatViewProps {
+  /** Missing in a new chat, whose first message starts the worker. */
   agentId?: string;
-  agentPrompt: string;
-  agentStatus: string;
-  agentSource?: 'sdk' | 'cli' | 'cca';
+  /** What the worker was asked to do. In a new chat, text to start the message with. */
+  agentPrompt?: string;
+  agentStatus?: string;
+  agentSource?: AgentListAllItem['source'];
   spaceId?: string;
   sandboxed?: boolean;
   yolo?: boolean;
-  pendingApprovalId?: string;
-  pendingPermissionKind?: string;
   onClose: () => void;
   onOpenCli: (agentId: string) => void;
   onOpenCanvas?: (spaceId: string) => void;
-  historySource?: ChatHistorySource;
 }
 
-let nextMsgId = 1;
-function genId(): string {
-  return `msg-${nextMsgId++}`;
-}
+type WorkerStatus = AgentListAllItem['status'];
+type Status = 'new' | 'starting' | WorkerStatus;
+/** What the chat shows about its worker. A new chat keeps the choices for the worker it will start here. */
+type Worker = Pick<AgentListAllItem, 'selectedText' | 'source' | 'yoloMode' | 'sandboxed' | 'model'>;
 
-/** Transform SDK SessionEvent[] into ChatMessage[] for display. */
-export function parseHistoryEvents(events: any[]): ChatMessage[] {
-  const messages: ChatMessage[] = [];
-  // Track tool calls by ID so we can update them with completion data
-  const toolMsgMap = new Map<string, number>();
-  // Track approval messages by requestId for permission.completed matching
-  const approvalMsgMap = new Map<string, number>();
+const isWorkerStatus = (status: unknown): status is WorkerStatus =>
+  status === 'running' || status === 'waiting-approval' || status === 'completed' || status === 'failed';
 
-  for (const event of events) {
-    const type = event.type || event.kind;
-    const data = event.data || event;
-    const ts = event.timestamp || new Date().toISOString();
-    const id = typeof event.id === 'string' ? `history:${event.id}` : genId();
+/** A terminal session counts as running for as long as its terminal is open. Only its events show real work. */
+const shownStatus = (status: WorkerStatus, source?: string): WorkerStatus =>
+  source === 'cli' && status === 'running' ? 'completed' : status;
 
-    if (type === 'user.message' || type === 'user_message') {
-      const content = data.content || data.prompt || data.message || '';
-      if (content) {
-        messages.push({ id: data.messageId ? `user:${data.messageId}` : event.id ? `user:${event.id}` : id,
-          type: 'user', content, timestamp: ts });
-      }
-    } else if (type === 'assistant.message' || type === 'assistant_message') {
-      const content = data.content || data.message || '';
-      if (content) {
-        messages.push({ id: data.messageId ? `assistant:${data.messageId}` : id,
-          type: 'assistant', content, isStreaming: false, timestamp: ts } as AssistantMsgType);
-      }
-    } else if (type === 'assistant.reasoning' || type === 'assistant_reasoning') {
-      const content = data.content || '';
-      if (content) {
-        messages.push({
-          id: data.reasoningId ? `reasoning:${data.reasoningId}` : id, type: 'reasoning',
-          reasoningId: data.reasoningId || '', content, isStreaming: false, timestamp: ts,
-        } as ReasoningMessage);
-      }
-    } else if (type === 'tool.execution_start' || type === 'tool_execution_start') {
-      const toolCallId = data.toolCallId || '';
-      const msg: ToolCallMessage = {
-        id, type: 'tool_call', toolCallId,
-        toolName: data.toolName || 'tool', args: data.arguments || data.toolArgs || {},
-        completed: false, timestamp: ts,
-      };
-      toolMsgMap.set(toolCallId, messages.length);
-      messages.push(msg);
-    } else if (type === 'tool.execution_complete' || type === 'tool_execution_complete') {
-      const toolCallId = data.toolCallId || '';
-      const idx = toolMsgMap.get(toolCallId);
-      if (idx !== undefined && messages[idx]?.type === 'tool_call') {
-        const msg = messages[idx] as ToolCallMessage;
-        msg.completed = true;
-        // SDK result may be { content, detailedContent? } or a plain string
-        const rawResult = data.result;
-        msg.result = typeof rawResult === 'string'
-          ? rawResult
-          : rawResult?.detailedContent ?? rawResult?.content ?? '';
-        msg.success = data.success !== false;
-      }
-    } else if (type === 'session.error' || type === 'session_error') {
-      messages.push({
-        id, type: 'session_event', eventType: 'error',
-        message: data.message || 'Unknown error', timestamp: ts,
-      } as SessionEventMessage);
-    } else if (type === 'elicitation.requested') {
-      messages.push({
-        id, type: 'elicitation',
-        requestId: data.requestId || '',
-        agentId: data.agentId || '',
-        message: data.message || '',
-        requestedSchema: data.requestedSchema,
-        mode: data.mode,
-        elicitationSource: data.elicitationSource,
-        responded: false,
-        timestamp: ts,
-      } as ElicitationMessage);
-    } else if (type === 'elicitation.completed') {
-      // Find the matching elicitation message and mark it resolved
-      const elicitIdx = messages.findIndex(
-        m => m.type === 'elicitation' && m.requestId === (data.requestId || '') && !m.responded
-      );
-      if (elicitIdx !== -1) {
-        const msg = messages[elicitIdx] as ElicitationMessage;
-        msg.responded = true;
-        msg.action = data.action;
-        msg.content = data.content;
-      }
-    } else if (type === 'permission.requested') {
-      // SDK persists permission requests — map to ApprovalMessage
-      const pr = data.permissionRequest || data;
-      const reqId = pr.toolCallId || data.requestId || '';
-      const approvalMsg: ApprovalMessage = {
-        id, type: 'approval',
-        requestId: reqId,
-        agentId: '',
-        permissionKind: pr.kind || 'permission',
-        intention: pr.intention,
-        path: pr.path || pr.fileName,
-        responded: false,
-        timestamp: ts,
-      };
-      approvalMsgMap.set(data.requestId || reqId, messages.length);
-      messages.push(approvalMsg);
-    } else if (type === 'permission.completed') {
-      const reqId = data.requestId || '';
-      const approved = data.result?.kind === 'approved' || data.result?.kind === 'approve-once' || data.result?.kind === 'approve-for-session' || data.result?.kind === 'approve-for-location';
-      const idx = approvalMsgMap.get(reqId);
-      if (idx !== undefined && messages[idx]?.type === 'approval') {
-        const msg = messages[idx] as ApprovalMessage;
-        msg.responded = true;
-        msg.approved = approved;
-      }
-    }
-  }
-  return messages;
-}
-
-/**
- * Apply a buffered completion event (tool.complete, approval.resolved, session.idle/error)
- * to the message list using ID-based matching. This is idempotent.
- */
-function applyCompletionEvent(msgs: ChatMessage[], event: ChatEvent): ChatMessage[] {
+function statusAfter(event: ChatEvent): WorkerStatus | undefined {
   switch (event.type) {
-    case 'tool.complete':
-      return msgs.map(m =>
-        m.type === 'tool_call' && m.toolCallId === event.toolCallId
-          ? { ...m, completed: true, success: event.success, result: event.result, error: event.error }
-          : m
-      );
-    case 'approval.resolved':
-      return msgs.map(m =>
-        m.type === 'approval' && m.requestId === event.requestId
-          ? { ...m, responded: true, approved: event.approved }
-          : m
-      );
-    case 'user_input.resolved':
-      return msgs.map(m =>
-        m.type === 'user_input' && m.requestId === event.requestId
-          ? { ...m, responded: true, answer: event.answer, wasFreeform: event.wasFreeform }
-          : m
-      );
-    case 'elicitation.resolved':
-      return msgs.map(m =>
-        m.type === 'elicitation' && m.requestId === event.requestId
-          ? { ...m, responded: true, action: event.action, content: event.content }
-          : m
-      );
-    case 'sandbox.resolved':
-      return msgs.map(m =>
-        m.type === 'sandbox_block' && m.requestId === event.requestId
-          ? { ...m, responded: true, decision: event.decision }
-          : m
-      );
-    default:
-      return msgs;
+    case 'session.idle': return 'completed';
+    case 'session.error': return 'failed';
+    case 'assistant.message_delta':
+    case 'assistant.reasoning_delta':
+    case 'tool.start': return 'running';
+    default: return undefined;
   }
 }
 
-/**
- * Replay buffered events that arrived during history loading.
- * Request/tool IDs and identified text are deduplicated. Legacy text without
- * identity is retained rather than guessed by equal content.
- */
-export function replayBufferedEvents(msgs: ChatMessage[], events: ChatEvent[], localTermination?: SessionEventMessage): ChatMessage[] {
-  let result = localTermination ? msgs.filter(message => message.id !== localTermination.id) : [...msgs];
+const note = (eventType: SessionEventMessage['eventType'], message: string): SessionEventMessage =>
+  ({ id: newRowId(), type: 'session_event', eventType, message, timestamp: new Date().toISOString() });
 
-  // Build dedup sets from existing messages
-  const existingToolCallIds = new Set<string>();
-  const existingApprovalIds = new Set<string>();
-  const existingUserInputIds = new Set<string>();
-  const existingElicitationIds = new Set<string>();
-  const existingSandboxBlockIds = new Set<string>();
+const userRow = (content: string, attachments?: ChatAttachment[]): ChatMessage =>
+  ({ id: newRowId(), type: 'user', content, timestamp: new Date().toISOString(), ...(attachments?.length ? { attachments } : {}) });
 
-  for (const m of result) {
-    if (m.type === 'tool_call') existingToolCallIds.add((m as ToolCallMessage).toolCallId);
-    else if (m.type === 'approval') existingApprovalIds.add((m as ApprovalMessage).requestId);
-    else if (m.type === 'user_input') existingUserInputIds.add((m as UserInputMessage).requestId);
-    else if (m.type === 'elicitation') existingElicitationIds.add((m as ElicitationMessage).requestId);
-    else if (m.type === 'sandbox_block') existingSandboxBlockIds.add((m as SandboxBlockMessage).requestId);
-  }
+/** Saved messages don't list their files, so keep showing the ones sent from here. */
+function keepAttachments(rows: ChatMessage[], current: ChatMessage[]): ChatMessage[] {
+  const sent = current.filter(row => row.type === 'user' && row.attachments);
+  return rows.map(row => {
+    if (row.type !== 'user' || row.attachments) return row;
+    // The saved text has no leading @agent.
+    const match = sent.find(mine => mine.type === 'user' && mine.content.endsWith(row.content));
+    return match?.type === 'user' ? { ...row, attachments: match.attachments } : row;
+  });
+}
 
-  for (const event of events) {
-    if (localTermination && event.type === 'session.idle') continue;
-    switch (event.type) {
-      case 'assistant.message_delta':
-      case 'assistant.message':
-      case 'assistant.reasoning_delta':
-      case 'assistant.reasoning':
-      case 'tool.progress':
-        result = applyStreamEvent(result, event, genId(), new Date().toISOString());
-        break;
-      case 'session.idle':
-        result = finalizeMessages(result);
-        if (!result.some((m, i) => i === result.length - 1 && m.type === 'session_event' &&
-          (m.eventType === 'completed' || m.eventType === 'error'))) {
-          result.push({ id: genId(), type: 'session_event', eventType: 'completed',
-            message: 'Completed', timestamp: new Date().toISOString() });
-        }
-        break;
-      case 'session.restarted':
-        result = finalizeMessages(result);
-        result.push({ id: genId(), type: 'session_event', eventType: 'info',
-          message: event.message || 'Previous session expired — started a fresh session with context.',
-          timestamp: new Date().toISOString() });
-        break;
-      case 'sandbox.disabled':
-        result = result.map(m => m.type === 'sandbox_block' && !m.responded
-          ? { ...m, responded: true, decision: 'disable' } : m);
-        result.push({ id: genId(), type: 'session_event', eventType: 'info',
-          message: event.message || 'Sandbox disabled for this session.', timestamp: new Date().toISOString() });
-        break;
-      // Completion events — idempotent
-      case 'tool.complete':
-      case 'approval.resolved':
-      case 'user_input.resolved':
-      case 'elicitation.resolved':
-      case 'sandbox.resolved':
-        result = applyCompletionEvent(result, event);
-        break;
-
-      case 'tool.start':
-        if (!existingToolCallIds.has(event.toolCallId)) {
-          result.push({
-            id: genId(), type: 'tool_call',
-            toolCallId: event.toolCallId, toolName: event.toolName,
-            args: event.args, completed: false,
-            timestamp: new Date().toISOString(),
-          } as ToolCallMessage);
-          existingToolCallIds.add(event.toolCallId);
-        }
-        break;
-
-      case 'approval.needed':
-        if (!existingApprovalIds.has(event.requestId)) {
-          result.push({
-            id: genId(), type: 'approval',
-            requestId: event.requestId, agentId: event.agentId,
-            permissionKind: event.permissionKind,
-            intention: event.intention, path: event.path,
-            responded: false,
-            timestamp: new Date().toISOString(),
-          } as ApprovalMessage);
-          existingApprovalIds.add(event.requestId);
-        }
-        break;
-
-      case 'user_input.requested':
-        if (!existingUserInputIds.has(event.requestId)) {
-          result.push({
-            id: genId(), type: 'user_input',
-            requestId: event.requestId, agentId: event.agentId,
-            question: event.question, choices: event.choices,
-            allowFreeform: event.allowFreeform, responded: false,
-            timestamp: new Date().toISOString(),
-          } as UserInputMessage);
-          existingUserInputIds.add(event.requestId);
-        }
-        break;
-
-      case 'elicitation.requested':
-        if (!existingElicitationIds.has(event.requestId)) {
-          result.push({
-            id: genId(), type: 'elicitation',
-            requestId: event.requestId, agentId: event.agentId,
-            message: event.message, requestedSchema: event.requestedSchema,
-            mode: event.mode, elicitationSource: event.elicitationSource,
-            responded: false,
-            timestamp: new Date().toISOString(),
-          } as ElicitationMessage);
-          existingElicitationIds.add(event.requestId);
-        }
-        break;
-
-      case 'sandbox.blocked':
-        if (!existingSandboxBlockIds.has(event.requestId)) {
-          result.push({
-            id: genId(), type: 'sandbox_block',
-            requestId: event.requestId, agentId: event.agentId,
-            source: event.source, kind: event.kind,
-            toolName: event.toolName, target: event.target,
-            intention: event.intention,
-            allowedDecisions: event.allowedDecisions,
-            layer: event.layer, personaHandle: event.personaHandle,
-            responded: false,
-            timestamp: new Date().toISOString(),
-          } as SandboxBlockMessage);
-          existingSandboxBlockIds.add(event.requestId);
-        }
-        break;
-
-      case 'session.error':
-        result = finalizeMessages(result);
-        result.push({
-          id: genId(), type: 'session_event', eventType: 'error',
-          message: event.message, timestamp: new Date().toISOString(),
-        } as SessionEventMessage);
-        break;
-
-      case 'subagent.started':
-        if (existingToolCallIds.has(event.toolCallId)) {
-          result = result.map(m => m.type === 'tool_call' && m.toolCallId === event.toolCallId
-            ? { ...m, toolName: '__subagent__', args: {
-                ...m.args, name: event.name, displayName: event.displayName,
-                description: event.description, agentType: event.name,
-                agentId: event.agentId ?? m.args.agentId,
-              } }
-            : m);
-        } else {
-          result.push({
-            id: genId(), type: 'tool_call',
-            toolCallId: event.toolCallId, toolName: '__subagent__',
-            args: {
-              name: event.name, displayName: event.displayName,
-              description: event.description, agentType: event.name,
-              agentId: event.agentId, completed: false,
-            },
-            completed: false, timestamp: new Date().toISOString(),
-          } as ToolCallMessage);
-          existingToolCallIds.add(event.toolCallId);
-        }
-        break;
-
-      case 'subagent.completed':
-        result = result.map(m =>
-          m.type === 'tool_call' && m.toolCallId === event.toolCallId
-            ? { ...m, completed: true, success: true, args: { ...m.args, completed: true, success: true, agentId: event.agentId ?? m.args.agentId, durationMs: event.durationMs, model: event.model, totalTokens: event.totalTokens, totalToolCalls: event.totalToolCalls } }
-            : m
-        );
-        break;
-
-      case 'subagent.failed':
-        result = result.map(m =>
-          m.type === 'tool_call' && m.toolCallId === event.toolCallId
-            ? { ...m, completed: true, success: false, args: { ...m.args, completed: true, success: false, error: event.error, agentId: event.agentId ?? m.args.agentId } }
-            : m
-        );
-        break;
-
+/** The newest thing worth reading aloud. Text that is still arriving is left out until it is complete. */
+function latestNews(messages: ChatMessage[]): { id: string; text: string } | undefined {
+  let finished: { id: string; text: string } | undefined;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const row = messages[index];
+    if (row.type === 'user') break;
+    if (hasPendingInteraction(row)) {
+      const what = row.type === 'user_input' ? row.question : row.type === 'elicitation' ? row.message
+        : row.type === 'approval' ? row.detail || row.path || row.intention || '' : row.target;
+      return { id: row.id, text: `The worker needs an answer. ${what}` };
     }
+    if (row.type === 'assistant' && !row.isStreaming) return { id: row.id, text: row.content };
+    if (row.type !== 'session_event') continue;
+    if (row.eventType !== 'completed') return { id: row.id, text: row.message };
+    // "Completed" would cut off the answer it follows, so it only counts when there was none.
+    finished = { id: row.id, text: row.message };
   }
-
-  return localTermination ? [...finalizeMessages(result), localTermination] : result;
+  return finished;
 }
+
+/** Shows the same notice while the newest messages load as while older ones do. */
+const FIRST_PAGE: ChatHistoryPaging = { hasOlder: false, loading: true, failed: false, loadOlder: () => {} };
 
 export function ChatView(props: ChatViewProps) {
   return <ChatSession key={props.agentId || 'new'} {...props} />;
 }
 
-function ChatSession({ agentId: initialAgentId, agentPrompt, agentStatus: initialStatus, agentSource, spaceId, sandboxed: initialSandboxed, yolo: initialYolo, pendingApprovalId, pendingPermissionKind, onClose, onOpenCli, onOpenCanvas, historySource }: ChatViewProps) {
-  const [currentAgentId, setCurrentAgentId] = useState<string | null>(initialAgentId || null);
-  const [messages, setMessages] = useState<ChatMessage[]>(() => {
-    // For CLI sessions or sessions with history, don't seed — history will load
-    if (initialAgentId && agentSource === 'cli') return [];
-    // Seed with the initial agent prompt as the first "user" message
-    const seed: ChatMessage[] = [];
-    if (agentPrompt) {
-      seed.push({
-        id: genId(),
-        type: 'user',
-        content: agentPrompt,
-        timestamp: new Date().toISOString(),
-      });
-    }
-    // Seed pending approval if agent is waiting when chat opens
-    if (initialAgentId && pendingApprovalId && pendingPermissionKind) {
-      seed.push({
-        id: genId(),
-        type: 'approval',
-        requestId: pendingApprovalId,
-        agentId: initialAgentId,
-        permissionKind: pendingPermissionKind,
-        responded: false,
-        timestamp: new Date().toISOString(),
-      } as ApprovalMessage);
-    }
-    return seed;
+function ChatSession({
+  agentId: givenId, agentPrompt = '', agentStatus, agentSource, spaceId, sandboxed, yolo, onClose, onOpenCli, onOpenCanvas,
+}: ChatViewProps) {
+  const [agentId, setAgentId] = useState(givenId);
+  const [status, setStatus] = useState<Status>(() => !givenId ? 'new'
+    : isWorkerStatus(agentStatus) ? shownStatus(agentStatus, agentSource) : 'completed');
+  const [worker, setWorker] = useState<Worker>({
+    selectedText: givenId ? agentPrompt : '', source: agentSource ?? 'sdk', yoloMode: !!yolo, sandboxed: !!sandboxed, model: null,
   });
-  const [isBusy, setIsBusy] = useState(initialStatus === 'running' && agentSource !== 'cli');
-  const [status, setStatus] = useState(initialAgentId ? initialStatus : 'new');
-  const [isWaitingForInput, setIsWaitingForInput] = useState(false);
-  const [isLoadingHistory, setIsLoadingHistory] = useState(!!initialAgentId);
-  const pageCursor = useRef<string | null>(null);
-  const snapshotWatermark = useRef(0);
+  const [messages, setMessages] = useState<ChatMessage[]>(() =>
+    givenId && agentPrompt && agentSource !== 'cli' ? [userRow(agentPrompt)] : []);
+  const [loading, setLoading] = useState(!!givenId);
+  /** What went wrong with the last thing the user did here. */
+  const [notice, setNotice] = useState('');
+
+  const batch = useRef<ReturnType<typeof createEventBatch>>(undefined);
+  /** Set when the worker is stopped before its history has loaded. */
+  const stopped = useRef<SessionEventMessage>(undefined);
+
+  // ── Older messages ─────────────────────────────────────────
+  const cursor = useRef<string | null>(null);
   const [hasOlder, setHasOlder] = useState(false);
   const loadOlder = useCallback(async () => {
-    if (!currentAgentId || !pageCursor.current) return [];
-    const page = await whimAPI.getAgentHistoryPage(currentAgentId, { cursor: pageCursor.current });
-    pageCursor.current = page.nextCursor;
+    if (!agentId || !cursor.current) return [];
+    const page = await whimAPI.getAgentHistoryPage(agentId, { cursor: cursor.current });
+    cursor.current = page.nextCursor;
     setHasOlder(!!page.nextCursor);
-    return page.items;
-  }, [currentAgentId]);
-  const backendHistory = useMemo<ChatHistorySource>(() => ({ hasOlder, loadOlder }), [hasOlder, loadOlder]);
-  const historyPaging = useHistoryPaging(isLoadingHistory ? undefined : historySource ?? backendHistory, setMessages);
-  const [models, setModels] = useState<{ id: string; name?: string }[]>([]);
-  const [selectedModel, setSelectedModel] = useState<string>('');
-  const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
-  const [cwd, setCwd] = useState<string>('');
-  const [overlayAgentId, setOverlayAgentId] = useState<string | null>(null);
-  const [yoloEnabled, setYoloEnabled] = useState(initialYolo ?? false);
-  const [sandboxActive, setSandboxActive] = useState(initialSandboxed ?? false);
-  const [sandboxDisabling, setSandboxDisabling] = useState(false);
-  const [remoteState, setRemoteState] = useState<{ enabled: boolean; remoteSteerable: boolean; url?: string }>({ enabled: false, remoteSteerable: false });
-  const [remoteLoading, setRemoteLoading] = useState(false);
-  const [remoteResetting, setRemoteResetting] = useState(false);
-  const [remoteHint, setRemoteHint] = useState<string | null>(null);
-  const remoteHintTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [showRemoteOverlay, setShowRemoteOverlay] = useState(false);
-  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
-  const [remoteError, setRemoteError] = useState<string | null>(null);
-  const remoteErrorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const modelDropdownRef = useRef<HTMLDivElement>(null);
-  const [hasCanvas, setHasCanvas] = useState(false);
+    return fromHistory(page.items);
+  }, [agentId]);
+  const historySource = useMemo<ChatHistorySource>(() => ({ hasOlder, loadOlder }), [hasOlder, loadOlder]);
+  const historyPaging = useHistoryPaging(loading ? undefined : historySource, setMessages);
 
-  // Probe whether this space has a canvas with content. Re-check on canvas updates.
+  // ── The worker's events, history and open prompts ──────────
   useEffect(() => {
-    if (!spaceId || !onOpenCanvas) {
-      setHasCanvas(false);
-      return;
-    }
-    let cancelled = false;
-    const check = async () => {
-      try {
-        const res = await whimAPI.canvasHasContent(spaceId);
-        if (!cancelled) setHasCanvas(!!res?.hasContent);
-      } catch {
-        if (!cancelled) setHasCanvas(false);
-      }
-    };
-    check();
-    const off = whimAPI.onCanvasContentUpdated?.((data: { spaceId: string; content: string }) => {
-      if (data.spaceId === spaceId) {
-        setHasCanvas(data.content.trim().length > 0);
-      }
-    });
-    return () => {
-      cancelled = true;
-      if (typeof off === 'function') off();
-    };
-  }, [spaceId, onOpenCanvas]);
-
-  const eventBatchRef = useRef<ReturnType<typeof createEventBatch> | null>(null);
-  const eventRevision = useRef(0);
-  const liveStatusObserved = useRef(false);
-  // Track whether history has been applied so buffered events can be merged
-  const historyLoadedRef = useRef(!initialAgentId);
-  // Buffer ALL events that arrive before history loads for replay with dedup
-  const pendingEvents = useRef<ChatEvent[]>([]);
-  const historyTermination = useRef<SessionEventMessage | undefined>(undefined);
-  useEffect(() => {
-    setIsWaitingForInput(messages.some(hasPendingInteraction));
-  }, [messages]);
-
-  // Load available models
-  useEffect(() => {
-    (async () => {
-      const [modelList, currentModel] = await Promise.all([
-        whimAPI.listModels(),
-        whimAPI.getSetting('model'),
-      ]);
-      setModels(modelList);
-      if (currentModel) setSelectedModel(currentModel);
-      else if (modelList.length > 0) setSelectedModel(modelList[0].id);
-    })();
-  }, []);
-
-  // Load CWD from agent's persisted working_dir, fall back to workspace root
-  useEffect(() => {
-    (async () => {
-      if (currentAgentId) {
-        try {
-          const workingDir = await (whimAPI as any).getAgentWorkingDir?.(currentAgentId);
-          if (workingDir) { setCwd(workingDir); return; }
-        } catch { /* fall through */ }
-      }
-      const val = await whimAPI.getSetting('workspace_root');
-      if (val) setCwd(val);
-    })();
-    whimAPI.onWorkspaceChanged((path) => setCwd(path || ''));
-  }, [currentAgentId]);
-
-  // Close model dropdown on outside click
-  useEffect(() => {
-    if (!modelDropdownOpen) return;
-    const handler = (e: MouseEvent) => {
-      if (modelDropdownRef.current && !modelDropdownRef.current.contains(e.target as Node)) {
-        setModelDropdownOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, [modelDropdownOpen]);
-
-  // Listen for yolo mode changes
-  useEffect(() => {
-    whimAPI.onAgentYoloChanged((data: { agentId: string; enabled: boolean }) => {
-      if (data.agentId === currentAgentId) {
-        setYoloEnabled(data.enabled);
-      }
-    });
-  }, [currentAgentId]);
-
-  // Listen for remote control changes
-  useEffect(() => {
-    whimAPI.onAgentRemoteChanged((data: { agentId: string; enabled: boolean; remoteSteerable: boolean; url?: string }) => {
-      if (data.agentId === currentAgentId) {
-        setRemoteState({ enabled: data.enabled, remoteSteerable: data.remoteSteerable, url: data.url });
-      }
-    });
-  }, [currentAgentId]);
-
-  // Seed remote state from main process when the agent changes (e.g. ChatView
-  // remount or navigation back to a session that already has remote enabled).
-  // This is what makes the QR URL "stick" for the life of the session.
-  useEffect(() => {
-    if (!currentAgentId) return;
-    let cancelled = false;
-    (async () => {
-      const api = whimAPI as typeof whimAPI & {
-        getAgentRemoteState?: (agentId: string) => Promise<
-          { enabled: boolean; remoteSteerable: boolean; url?: string } | { error: string }
-        >;
-      };
-      if (!api.getAgentRemoteState) return;
-      try {
-        const result = await api.getAgentRemoteState(currentAgentId);
-        if (cancelled) return;
-        if ('error' in result) return;
-        setRemoteState({
-          enabled: result.enabled,
-          remoteSteerable: result.remoteSteerable,
-          url: result.url,
-        });
-      } catch (err) {
-        console.warn('[chat] getAgentRemoteState failed:', err);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [currentAgentId]);
-
-  // Generate QR code when remote URL changes
-  useEffect(() => {
-    if (remoteState.url) {
-      QRCode.toDataURL(remoteState.url, { width: 200, margin: 2 })
-        .then(url => setQrDataUrl(url))
-        .catch(() => setQrDataUrl(null));
-    } else {
-      setQrDataUrl(null);
-    }
-  }, [remoteState.url]);
-
-  // Load conversation history for existing agents (especially CLI sessions)
-  useEffect(() => {
-    if (!currentAgentId) return;
-    historyLoadedRef.current = false;
-    setIsLoadingHistory(true);
-    const baselineIds = new Set(messages.map(message => message.id));
-    let cancelled = false;
-    let liveRevision = 0;
-    const observedRevision = () => eventRevision.current;
-    (async () => {
-      try {
-        const page = typeof whimAPI.getAgentHistoryPage === 'function'
-          ? await whimAPI.getAgentHistoryPage(currentAgentId) : undefined;
-        if (cancelled) return;
-        const result = !page || page.legacySession
-          ? await whimAPI.getAgentHistory(currentAgentId) : {};
-        if (cancelled) return;
-        pageCursor.current = page?.nextCursor ?? null;
-        snapshotWatermark.current = page?.watermark ?? 0;
-        setHasOlder(!!page?.nextCursor);
-        eventBatchRef.current?.flush();
-        const buffered = pendingEvents.current.filter(event =>
-          event.sequence === undefined || !page || event.sequence > page.watermark);
-        const localTermination = historyTermination.current;
-        pendingEvents.current = [];
-        historyLoadedRef.current = true;
-        liveRevision = observedRevision();
-        if (buffered.some(event => event.type === 'sandbox.disabled')) setSandboxActive(false);
-        if (page?.items.length || (result.events && result.events.length > 0)) {
-          const historyMessages = page?.items.length ? page.items : parseHistoryEvents(result.events!);
-          if (historyMessages.length > 0) {
-            setMessages(prev => {
-              // Preserve seeded pending approval only if not already in history
-              const pendingApproval = prev.find(m => m.type === 'approval');
-              let msgs = historyMessages;
-              if (pendingApproval && !msgs.some(
-                m => m.type === 'approval' && m.requestId === (pendingApproval as ApprovalMessage).requestId
-              )) {
-                msgs = [...msgs, pendingApproval];
-              }
-              // Do not erase locally queued follow-ups while the snapshot is in flight.
-              const localIds = new Set(prev.filter(message => !baselineIds.has(message.id)).map(message => message.id));
-              const merged = replayBufferedEvents(mergeHistoryWithLocal(msgs, prev, localIds), buffered, localTermination);
-              return merged;
-            });
-          } else {
-            // History returned events but none were parseable — still replay buffered events
-            setMessages(prev => {
-              const merged = replayBufferedEvents(prev, buffered, localTermination);
-              return merged;
-            });
-          }
-        } else if ('error' in result && result.error) {
-          // Resume failed — show error as session event so user knows why history is missing
-          setMessages(prev => {
-            const errorMsg: ChatMessage = {
-              id: genId(),
-              type: 'session_event',
-              eventType: 'error',
-              message: result.error as string,
-              timestamp: new Date().toISOString(),
-            };
-            const merged = replayBufferedEvents([...prev, errorMsg], buffered, localTermination);
-            return merged;
-          });
-        } else if (result.restarted) {
-          // Session was recreated after expiry — show informational notice
-          setMessages(prev => {
-            const restartMsg: ChatMessage = {
-              id: genId(),
-              type: 'session_event',
-              eventType: 'info',
-              message: 'Previous session expired — started a fresh session with context from the original conversation.',
-              timestamp: new Date().toISOString(),
-            };
-            const merged = replayBufferedEvents([...prev, restartMsg], buffered, localTermination);
-            return merged;
-          });
-        } else {
-          // No history events — replay buffered events against seeded messages
-          setMessages(prev => {
-            const merged = replayBufferedEvents(prev, buffered, localTermination);
-            return merged;
-          });
-        }
-      } catch (err) {
-        if (cancelled) return;
-        console.error('[ChatView] Failed to load history:', err);
-        eventBatchRef.current?.flush();
-        const buffered = pendingEvents.current;
-        const localTermination = historyTermination.current;
-        pendingEvents.current = [];
-        historyLoadedRef.current = true;
-        liveRevision = observedRevision();
-        // Show error and replay any buffered events so they aren't lost
-        setMessages(prev => {
-          const errorMsg: ChatMessage = {
-            id: genId(),
-            type: 'session_event',
-            eventType: 'error',
-            message: `Failed to load conversation history: ${err instanceof Error ? err.message : 'Unknown error'}`,
-            timestamp: new Date().toISOString(),
-          };
-          const merged = replayBufferedEvents([...prev, errorMsg], buffered, localTermination);
-          return merged;
-        });
-      }
-      if (cancelled) return;
-      historyLoadedRef.current = true;
-      setIsLoadingHistory(false);
-
-      // A status snapshot must not overwrite newer live activity.
-      try {
-        const match = typeof whimAPI.getAgent === 'function'
-          ? await whimAPI.getAgent(currentAgentId)
-          : (await whimAPI.listAllAgents()).find((a: any) => a.agentId === currentAgentId);
-        if (cancelled || observedRevision() !== liveRevision || liveStatusObserved.current) return;
-        if (match) {
-          const backendStatus = match.status;
-          if (backendStatus === 'completed' || backendStatus === 'failed') {
-            setIsBusy(false);
-            setStatus(backendStatus);
-          } else if (backendStatus === 'waiting-approval') {
-            setIsWaitingForInput(true);
-            setStatus('waiting-approval');
-          } else if (backendStatus === 'running') {
-            setIsBusy(true);
-            setStatus('running');
-          }
-        }
-      } catch (error) {
-        if (!cancelled) console.warn('[ChatView] Failed to reconcile agent status:', error);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [currentAgentId]);
-
-  // Subscribe to chat events immediately — buffer all events until history loads
-  useEffect(() => {
-    if (!currentAgentId) return;
+    if (!agentId) return;
     let active = true;
-    const batch = createEventBatch((event: ChatEvent) => {
+    let loaded = false;
+    let statusSeen = false;
+    let watermark = 0;
+    const early: ChatEvent[] = [];
+    const seen = new Set<string>();
+    const shownBefore = new Set(messages.map(row => row.id));
+    const noteStatus = (next: WorkerStatus) => {
+      statusSeen = true;
+      setStatus(next);
+    };
+    const events = createEventBatch(event => {
       if (!active) return;
-      if (event.type === 'session.idle' || event.type === 'session.error') {
-        liveStatusObserved.current = true;
-        setIsBusy(false);
-        setStatus(event.type === 'session.idle' ? 'completed' : 'failed');
-      } else if (event.type === 'assistant.message_delta' || event.type === 'assistant.reasoning_delta' ||
-        event.type === 'tool.start') {
-        liveStatusObserved.current = true;
-        setIsBusy(true);
-        setStatus('running');
-      }
-      // Buffer ALL events that arrive before history loads for deduped replay
-      if (!historyLoadedRef.current) {
-        pendingEvents.current.push(event);
+      const next = statusAfter(event);
+      if (next) noteStatus(next);
+      if (event.type === 'sandbox.disabled') setWorker(current => ({ ...current, sandboxed: false }));
+      if (!loaded) {
+        early.push(event);
         return;
       }
-
-      switch (event.type) {
-        case 'assistant.message_delta': {
-          const id = genId();
-          const timestamp = new Date().toISOString();
-          setMessages(prev => applyStreamEvent(prev, event, id, timestamp));
-          break;
-        }
-
-        case 'assistant.message': {
-          const id = genId();
-          const timestamp = new Date().toISOString();
-          setMessages(prev => applyStreamEvent(prev, event, id, timestamp));
-          break;
-        }
-
-        case 'assistant.reasoning_delta': {
-          const id = genId();
-          const timestamp = new Date().toISOString();
-          setMessages(prev => applyStreamEvent(prev, event, id, timestamp));
-          break;
-        }
-
-        case 'assistant.reasoning': {
-          const id = genId();
-          const timestamp = new Date().toISOString();
-          setMessages(prev => applyStreamEvent(prev, event, id, timestamp));
-          break;
-        }
-
-        case 'tool.start': {
-          setMessages(prev => prev.some(m => m.type === 'tool_call' && m.toolCallId === event.toolCallId) ? prev : [...prev, {
-            id: genId(),
-            type: 'tool_call',
-            toolCallId: event.toolCallId,
-            toolName: event.toolName,
-            args: event.args,
-            completed: false,
-            timestamp: new Date().toISOString(),
-          } as ToolCallMessage]);
-          break;
-        }
-
-        case 'tool.progress': {
-          const id = genId();
-          const timestamp = new Date().toISOString();
-          setMessages(prev => applyStreamEvent(prev, event, id, timestamp));
-          break;
-        }
-
-        case 'tool.complete': {
-          setMessages(prev => prev.map(m =>
-            m.type === 'tool_call' && m.toolCallId === event.toolCallId
-              ? { ...m, completed: true, success: event.success, result: event.result, error: event.error }
-              : m
-          ));
-          break;
-        }
-
-        case 'session.idle': {
-          // Surface a clear inline "Completed" entry as the latest item in the
-          // timeline so the user immediately sees that the agent finished —
-          // replaces the old "Completed" badge that used to live in the header.
-          // Avoid emitting a duplicate completion entry if the previous run
-          // was already terminated (e.g. by handleAbort emitting "Stopped by
-          // user" just before the SDK fires session.idle on the dead session).
-          setMessages(prev => {
-            const last = prev[prev.length - 1];
-            const alreadyTerminated =
-              last && last.type === 'session_event' &&
-              (last.eventType === 'completed' || last.eventType === 'error');
-            if (alreadyTerminated) return prev;
-            return [...prev, {
-              id: genId(),
-              type: 'session_event',
-              eventType: 'completed',
-              message: 'Completed',
-              timestamp: new Date().toISOString(),
-            } as SessionEventMessage];
-          });
-          setIsBusy(false);
-          setStatus('completed');
-          setIsWaitingForInput(false);
-          finalizeStreamingMessages();
-          break;
-        }
-
-        case 'session.error': {
-          setIsBusy(false);
-          setStatus('failed');
-          setIsWaitingForInput(false);
-          finalizeStreamingMessages();
-          setMessages(prev => [...prev, {
-            id: genId(),
-            type: 'session_event',
-            eventType: 'error',
-            message: event.message,
-            timestamp: new Date().toISOString(),
-          } as SessionEventMessage]);
-          break;
-        }
-
-        case 'session.restarted': {
-          finalizeStreamingMessages();
-          setMessages(prev => [...prev, {
-            id: genId(),
-            type: 'session_event',
-            eventType: 'info',
-            message: event.message || 'Previous session expired — started a fresh session with context.',
-            timestamp: new Date().toISOString(),
-          } as SessionEventMessage]);
-          break;
-        }
-
-        case 'sandbox.disabled': {
-          setSandboxActive(false);
-          // Mark any pending sandbox block messages as resolved with 'disable'
-          // so the user sees consistent state in the chat thread when the
-          // disable came from outside this window (Workers tab, OS toast).
-          setMessages(prev => prev.map(m =>
-            m.type === 'sandbox_block' && !m.responded
-              ? { ...m, responded: true, decision: 'disable' as const }
-              : m
-          ));
-          setMessages(prev => [...prev, {
-            id: genId(),
-            type: 'session_event',
-            eventType: 'info',
-            message: 'Sandbox disabled for this session.',
-            timestamp: new Date().toISOString(),
-          } as SessionEventMessage]);
-          break;
-        }
-
-        case 'sandbox.blocked': {
-          // Surface the block inline so the user can resolve it without
-          // switching to the Workers tab. The broker also fires the global
-          // `agent:sandbox-blocked` event (handled in app.ts) which keeps the
-          // agentStore in sync — both paths render so cross-window dismissal
-          // continues to work via `sandbox.resolved`.
-          setMessages(prev => {
-            // Guard against duplicate emission (e.g. replay race).
-            if (prev.some(m => m.type === 'sandbox_block' && m.requestId === event.requestId)) {
-              return prev;
-            }
-            return [...prev, {
-              id: genId(),
-              type: 'sandbox_block',
-              requestId: event.requestId,
-              agentId: event.agentId,
-              source: event.source,
-              kind: event.kind,
-              toolName: event.toolName,
-              target: event.target,
-              intention: event.intention,
-              allowedDecisions: event.allowedDecisions,
-              layer: event.layer,
-              personaHandle: event.personaHandle,
-              responded: false,
-              timestamp: new Date().toISOString(),
-            } as SandboxBlockMessage];
-          });
-          break;
-        }
-
-        case 'sandbox.resolved': {
-          setIsWaitingForInput(false);
-          setMessages(prev => prev.map(m =>
-            m.type === 'sandbox_block' && m.requestId === event.requestId
-              ? { ...m, responded: true, decision: event.decision }
-              : m
-          ));
-          break;
-        }
-
-        case 'approval.needed': {
-          setMessages(prev => prev.some(m => m.type === 'approval' && m.requestId === event.requestId) ? prev : [...prev, {
-            id: genId(),
-            type: 'approval',
-            requestId: event.requestId,
-            agentId: event.agentId,
-            permissionKind: event.permissionKind,
-            intention: event.intention,
-            path: event.path,
-            responded: false,
-            timestamp: new Date().toISOString(),
-          } as ApprovalMessage]);
-          break;
-        }
-
-        case 'approval.resolved': {
-          setIsWaitingForInput(false);
-          setMessages(prev => prev.map(m =>
-            m.type === 'approval' && m.requestId === event.requestId
-              ? { ...m, responded: true, approved: event.approved }
-              : m
-          ));
-          break;
-        }
-
-        case 'user_input.requested': {
-          setMessages(prev => prev.some(m => m.type === 'user_input' && m.requestId === event.requestId) ? prev : [...prev, {
-            id: genId(),
-            type: 'user_input',
-            requestId: event.requestId,
-            agentId: event.agentId,
-            question: event.question,
-            choices: event.choices,
-            allowFreeform: event.allowFreeform,
-            responded: false,
-            timestamp: new Date().toISOString(),
-          } as UserInputMessage]);
-          break;
-        }
-
-        case 'user_input.resolved': {
-          setIsWaitingForInput(false);
-          setMessages(prev => prev.map(m =>
-            m.type === 'user_input' && m.requestId === event.requestId
-              ? { ...m, responded: true, answer: event.answer, wasFreeform: event.wasFreeform }
-              : m
-          ));
-          break;
-        }
-
-        case 'elicitation.requested': {
-          setMessages(prev => prev.some(m => m.type === 'elicitation' && m.requestId === event.requestId) ? prev : [...prev, {
-            id: genId(),
-            type: 'elicitation',
-            requestId: event.requestId,
-            agentId: event.agentId,
-            message: event.message,
-            requestedSchema: event.requestedSchema,
-            mode: event.mode,
-            elicitationSource: event.elicitationSource,
-            responded: false,
-            timestamp: new Date().toISOString(),
-          } as ElicitationMessage]);
-          break;
-        }
-
-        case 'elicitation.resolved': {
-          setIsWaitingForInput(false);
-          setMessages(prev => prev.map(m =>
-            m.type === 'elicitation' && m.requestId === event.requestId
-              ? { ...m, responded: true, action: event.action, content: event.content }
-              : m
-          ));
-          break;
-        }
-
-        case 'subagent.started': {
-          setMessages(prev => replayBufferedEvents(prev, [event]));
-          break;
-        }
-
-        case 'subagent.completed': {
-          setMessages(prev => prev.map(m =>
-            m.type === 'tool_call' && m.toolCallId === event.toolCallId
-              ? {
-                  ...m,
-                  completed: true,
-                  success: true,
-                  args: {
-                    ...m.args,
-                    completed: true,
-                    success: true,
-                    agentId: event.agentId ?? m.args.agentId,
-                    durationMs: event.durationMs,
-                    model: event.model,
-                    totalTokens: event.totalTokens,
-                    totalToolCalls: event.totalToolCalls,
-                  },
-                }
-              : m
-          ));
-          break;
-        }
-
-        case 'subagent.failed': {
-          setMessages(prev => prev.map(m =>
-            m.type === 'tool_call' && m.toolCallId === event.toolCallId
-              ? {
-                  ...m,
-                  completed: true,
-                  success: false,
-                  args: {
-                    ...m.args,
-                    completed: true,
-                    success: false,
-                    error: event.error,
-                    agentId: event.agentId ?? m.args.agentId,
-                  },
-                }
-              : m
-          ));
-          break;
-        }
-      }
+      const id = newRowId();
+      const now = new Date().toISOString();
+      setMessages(rows => applyChatEvent(rows, event, id, now));
     });
+    batch.current = events;
 
-    eventBatchRef.current = batch;
-    const seen = new Set<string>();
-    const unsubscribe = whimAPI.onChatEvent(currentAgentId, event => {
+    // Listen first, so nothing that happens while the rest loads is missed.
+    const unsubscribe = [
+      whimAPI.onChatEvent(agentId, event => {
+        if (event.sequence !== undefined && event.sequence <= watermark) return;
+        if (event.eventId) {
+          if (seen.has(event.eventId)) return;
+          seen.add(event.eventId);
+          if (seen.size > 4096) seen.delete(seen.values().next().value!);
+        }
+        events.push(event);
+      }),
+      // Covers what the chat itself never hears about, like the worker being stopped from another window.
+      whimAPI.onAgentStatusChanged(data => {
+        if (data.agentId === agentId && isWorkerStatus(data.status)) noteStatus(data.status);
+      }),
+      whimAPI.onAgentYoloChanged(data => {
+        if (data.agentId === agentId) setWorker(current => ({ ...current, yoloMode: data.enabled }));
+      }),
+    ];
+
+    setLoading(true);
+    void (async () => {
+      const failed = (what: string) => (error: unknown) => {
+        console.error(`[chat] Loading ${what} failed:`, error);
+        return null;
+      };
+      const details = whimAPI.getAgent(agentId).then(found => {
+        if (active && found) {
+          setWorker(found);
+          if (!statusSeen) setStatus(shownStatus(found.status, found.source));
+        }
+        return found;
+      });
+      const [history, pending, found] = await Promise.all([
+        whimAPI.getAgentHistoryPage(agentId).catch(failed('history')),
+        whimAPI.getPendingInteractions().catch(failed('open prompts')),
+        details.catch(failed('worker details')),
+      ]);
       if (!active) return;
-      if (event.sequence !== undefined && event.sequence <= snapshotWatermark.current) return;
-      if (event.eventId) {
-        if (seen.has(event.eventId)) return;
-        seen.add(event.eventId);
-        if (seen.size > 4096) seen.delete(seen.values().next().value!);
-      }
-      eventRevision.current++;
-      batch.push(event);
-    });
+      cursor.current = history?.nextCursor ?? null;
+      setHasOlder(!!cursor.current);
+      watermark = history?.watermark ?? 0;
+      events.flush();
+      loaded = true;
+      const saved = fromHistory(history?.items ?? []);
+      const open = pending ? openPrompts(pending, agentId) : undefined;
+      const missed = early.filter(event => event.sequence === undefined || event.sequence > watermark);
+      const over = found?.status === 'completed' || found?.status === 'failed';
+      const missing = !history && givenId && (found?.source ?? agentSource) !== 'cca'
+        ? [note('info', "This worker's earlier messages aren't available.")] : [];
+      setMessages(current => {
+        const sentMeanwhile = new Set(current.filter(row => !shownBefore.has(row.id)).map(row => row.id));
+        const known = saved.length ? keepAttachments(saved, current)
+          : current.length || !found?.selectedText || found.source === 'cli' ? current : [userRow(found.selectedText)];
+        let rows = [...missing, ...mergeHistoryWithLocal(known, current, sentMeanwhile)];
+        if (over) rows = finalizeMessages(rows);
+        if (open) rows = reconcilePrompts(rows, open);
+        return replayBufferedEvents(rows, missed, stopped.current);
+      });
+      setLoading(false);
+    })();
+
     return () => {
       active = false;
-      batch.dispose();
-      eventBatchRef.current = null;
-      unsubscribe();
+      events.dispose();
+      unsubscribe.forEach(stop => stop());
     };
-  }, [currentAgentId]);
+  }, [agentId]);
 
-  const handleSend = useCallback(async (message: string, attachments?: Array<{ type: 'file'; name: string; path: string }>) => {
-    const chatAttachments: ChatAttachment[] | undefined = attachments?.map(a => ({
-      type: a.type,
-      name: a.name,
-      path: a.path,
-    }));
+  // ── What else the chat shows ───────────────────────────────
+  const [models, setModels] = useState<Array<{ id: string; name?: string }>>([]);
+  const [defaultModel, setDefaultModel] = useState('');
+  useEffect(() => {
+    whimAPI.listModels().then(setModels, error => console.warn('[chat] Loading models failed:', error));
+    whimAPI.getSetting('model').then(model => setDefaultModel(model ?? ''), () => {});
+  }, []);
 
-    // Add user message to state
-    const localId = genId();
-    setMessages(prev => [...prev, {
-      id: localId,
-      type: 'user',
-      content: message,
-      attachments: chatAttachments,
-      timestamp: new Date().toISOString(),
-    }]);
-    setIsBusy(true);
-    setStatus('running');
+  const [folder, setFolder] = useState<{ path: string; chosen?: boolean }>({ path: '' });
+  useEffect(() => {
+    let current = true;
+    void (async () => {
+      const own = agentId ? await whimAPI.getAgentWorkingDir(agentId).catch(() => null) : null;
+      const path = own ?? await whimAPI.getSetting('workspace_root').catch(() => null);
+      if (current && path) setFolder(known => !own && known.chosen ? known : { path });
+    })();
+    return () => { current = false; };
+  }, [agentId]);
 
-    // If no agent yet, create one with this first message
-    if (!currentAgentId) {
-      // Parse leading @persona mention (mirrors the workers-tab launcher in
-      // src/renderer/app.ts so chat-view first-message launches honor the
-      // persona's run location, model, sandboxing, etc.). The IPC handler
-      // validates the handle and returns `Persona @x not found` if invalid,
-      // in which case we surface the error instead of silently dropping it.
-      let prompt = message;
-      let personaHandle: string | undefined;
-      const mentionMatch = message.match(/^@([a-z0-9][a-z0-9-]{0,31})(?:\s+([\s\S]*))?$/i);
-      if (mentionMatch) {
-        personaHandle = mentionMatch[1].toLowerCase();
-        prompt = (mentionMatch[2] || '').trim();
-        if (!prompt) {
-          // "@handle" with no follow-up — keep the @mention as the prompt
-          // so the launcher has something to act on rather than failing.
-          prompt = message;
-          personaHandle = undefined;
-        }
-      }
-      const launchResult = await whimAPI.quickLaunchAgent(prompt, personaHandle);
-      if ('error' in launchResult && launchResult.error) {
-        setMessages(prev => [...prev, {
-          id: genId(),
-          type: 'session_event',
-          eventType: 'error',
-          message: launchResult.error,
-          timestamp: new Date().toISOString(),
-        } as SessionEventMessage]);
-        setIsBusy(false);
-        setStatus('failed');
-        return;
-      }
-      // Set the new agent ID — useEffect will pick up the subscription
-      setCurrentAgentId((launchResult as { agentId: string }).agentId);
-      return;
-    }
-
-    const result = await whimAPI.sendChatMessage(currentAgentId, message, chatAttachments);
-    if (result.messageId) setMessages(current => acknowledgeUserMessage(current, localId, result.messageId!));
-    if (result.error) {
-      setMessages(prev => [...prev, {
-        id: genId(),
-        type: 'session_event',
-        eventType: 'error',
-        message: result.error,
-        timestamp: new Date().toISOString(),
-      } as SessionEventMessage]);
-      setIsBusy(false);
-    }
-  }, [currentAgentId]);
-
-  const handleApprovalRespond = useCallback((requestId: string, approved: boolean) => {
-    if (!currentAgentId) return;
-    whimAPI.approveAgent(currentAgentId, requestId, approved);
-    setMessages(prev => prev.map(m =>
-      m.type === 'approval' && m.requestId === requestId
-        ? { ...m, responded: true, approved }
-        : m
-    ));
-  }, [currentAgentId]);
-
-  const handleUserInputRespond = useCallback((requestId: string, answer: string, wasFreeform: boolean) => {
-    if (!currentAgentId) return;
-    whimAPI.respondToUserInput(currentAgentId, requestId, answer, wasFreeform);
-    setMessages(prev => prev.map(m =>
-      m.type === 'user_input' && m.requestId === requestId
-        ? { ...m, responded: true, answer, wasFreeform }
-        : m
-    ));
-  }, [currentAgentId]);
-
-  const handleElicitationRespond = useCallback((requestId: string, action: 'accept' | 'decline' | 'cancel', content?: Record<string, unknown>) => {
-    if (!currentAgentId) return;
-    whimAPI.respondToElicitation(currentAgentId, requestId, action, content);
-    setMessages(prev => prev.map((m): ChatMessage =>
-      m.type === 'elicitation' && m.requestId === requestId
-        ? { ...m, responded: true, action, content: content as ElicitationMessage['content'] }
-        : m
-    ));
-  }, [currentAgentId]);
-
-  const handleSandboxResolve = useCallback((
-    agentId: string,
-    requestId: string,
-    decision: 'allow-once' | 'allow-for-session' | 'disable',
-  ) => {
-    // Optimistically mark resolved so the UI doesn't double-fire if the user
-    // clicks twice; the broker also broadcasts `sandbox.resolved` which is
-    // idempotent against this state.
-    setMessages(prev => prev.map(m =>
-      m.type === 'sandbox_block' && m.requestId === requestId
-        ? { ...m, responded: true, decision }
-        : m
-    ));
-    whimAPI.resolveSandboxBlock(agentId, requestId, decision).catch(err => {
-      console.error('[ChatView] resolveSandboxBlock failed:', err);
+  const [hasCanvas, setHasCanvas] = useState(false);
+  useEffect(() => {
+    setHasCanvas(false);
+    if (!spaceId || !onOpenCanvas) return;
+    let current = true;
+    whimAPI.canvasHasContent(spaceId).then(result => { if (current) setHasCanvas(result.hasContent); }, () => {});
+    const unsubscribe = whimAPI.onCanvasContentUpdated(data => {
+      if (data.spaceId === spaceId) setHasCanvas(data.content.trim().length > 0);
     });
-  }, []);
+    return () => { current = false; unsubscribe(); };
+  }, [spaceId, onOpenCanvas]);
 
-  const handleEditSandboxConfig = useCallback((personaHandle: string) => {
+  const [remote, setRemote] = useState<{ enabled: boolean; url?: string }>({ enabled: false });
+  const [remoteBusy, setRemoteBusy] = useState(false);
+  const [showRemote, setShowRemote] = useState(false);
+  useEffect(() => {
+    if (!agentId) return;
+    let current = true;
+    whimAPI.getAgentRemoteState(agentId).then(state => { if (current && !('error' in state)) setRemote(state); }, () => {});
+    const unsubscribe = whimAPI.onAgentRemoteChanged(data => { if (data.agentId === agentId) setRemote(data); });
+    return () => { current = false; unsubscribe(); };
+  }, [agentId]);
+
+  const isCloudJob = worker.source === 'cca';
+  const [cloudUrl, setCloudUrl] = useState<string>();
+  useEffect(() => {
+    if (!agentId || !isCloudJob) return;
+    let current = true;
+    whimAPI.getCloudJobStatus(agentId).then(job => { if (current) setCloudUrl(job.pullRequest?.url ?? job.url); }, () => {});
+    return () => { current = false; };
+  }, [agentId, isCloudJob]);
+
+  const [overlayAgentId, setOverlayAgentId] = useState<string | null>(null);
+
+  // ── Actions ────────────────────────────────────────────────
+  /** Runs something in the main process. If that fails, says so and puts back what was shown before. */
+  const attempt = useCallback(async <T,>(action: () => Promise<T>, fallback: string, undo?: () => void) => {
+    setNotice('');
     try {
-      whimAPI.openPersonaSandboxEditor(personaHandle);
-    } catch (err) {
-      console.error('[ChatView] openPersonaSandboxEditor failed:', err);
+      const result = await action();
+      const error = (result as { error?: string } | undefined)?.error;
+      if (error) throw new Error(error);
+      return result as Exclude<T, { error: string }>;
+    } catch (error) {
+      undo?.();
+      setNotice(plainFailure(error, fallback));
+      return undefined;
     }
   }, []);
 
-  const handleModelSwitch = useCallback(async (modelId: string) => {
-    setSelectedModel(modelId);
-    setModelDropdownOpen(false);
-    if (currentAgentId) await whimAPI.setChatModel(currentAgentId, modelId);
-  }, [currentAgentId]);
-
-  const handleBrowseCwd = useCallback(async () => {
-    await whimAPI.selectWorkspace();
-  }, []);
-
-  const handleToggleYolo = useCallback(async () => {
-    if (currentAgentId) {
-      await whimAPI.setAgentYolo(currentAgentId, !yoloEnabled);
-    }
-  }, [currentAgentId, yoloEnabled]);
-
-  const handleDisableSandbox = useCallback(async () => {
-    if (!currentAgentId || sandboxDisabling) return;
-    setSandboxDisabling(true);
-    try {
-      const result = await whimAPI.disableSandbox(currentAgentId);
-      if (!result?.error) setSandboxActive(false);
-    } finally {
-      setSandboxDisabling(false);
-    }
-  }, [currentAgentId, sandboxDisabling]);
-
-  const showRemoteError = useCallback((msg: string) => {
-    if (remoteErrorTimer.current) clearTimeout(remoteErrorTimer.current);
-    setRemoteError(msg);
-    remoteErrorTimer.current = setTimeout(() => setRemoteError(null), 4000);
-  }, []);
-
-  const handleToggleRemote = useCallback(async () => {
-    if (!currentAgentId) return;
-    setRemoteError(null);
-    setRemoteLoading(true);
-    try {
-      if (remoteState.enabled) {
-        await whimAPI.disableRemote(currentAgentId);
-        setShowRemoteOverlay(false);
-      } else {
-        const result = await whimAPI.enableRemote(currentAgentId);
-        if ('error' in result && result.error) {
-          console.error('[remote] Enable failed:', result.error);
-          showRemoteError(result.error);
-        } else if (result.url) {
-          setShowRemoteOverlay(true);
-        } else {
-          showRemoteError('Remote enabled but no link was returned. Is this a GitHub repository?');
-        }
-      }
-    } catch (err: any) {
-      console.error('[remote] Enable threw:', err);
-      showRemoteError(err.message || 'Failed to enable remote control');
-    } finally {
-      setRemoteLoading(false);
-    }
-  }, [currentAgentId, remoteState.enabled, showRemoteError]);
-
-  const showRemoteHint = useCallback((msg: string) => {
-    if (remoteHintTimer.current) clearTimeout(remoteHintTimer.current);
-    setRemoteHint(msg);
-    remoteHintTimer.current = setTimeout(() => setRemoteHint(null), 3000);
-  }, []);
-
-  const handleResetRemote = useCallback(async () => {
-    if (!currentAgentId) return;
-    const api = whimAPI as typeof whimAPI & {
-      resetAgentRemote?: (agentId: string) => Promise<
-        { enabled: boolean; remoteSteerable: boolean; url?: string; changed: boolean } | { error: string }
-      >;
+  const send = async (message: string, attachments: ChatAttachment[]): Promise<boolean> => {
+    const row = userRow(message, attachments);
+    const before = status;
+    const idle = before !== 'running' && before !== 'waiting-approval';
+    stopped.current = undefined;
+    setMessages(rows => [...rows, row]);
+    if (idle) setStatus(agentId ? 'running' : 'starting');
+    const undo = () => {
+      setMessages(rows => rows.filter(other => other.id !== row.id));
+      if (idle) setStatus(current => current === 'running' || current === 'starting' ? before : current);
     };
-    if (!api.resetAgentRemote) {
-      showRemoteError('Reset is not available in this build');
-      return;
-    }
-    setRemoteError(null);
-    setRemoteHint(null);
-    setRemoteResetting(true);
-    try {
-      const result = await api.resetAgentRemote(currentAgentId);
-      if ('error' in result) {
-        showRemoteError(result.error);
-      } else if (!result.url) {
-        showRemoteError('Remote was reset but no link was returned.');
-      } else {
-        showRemoteHint(result.changed ? 'Generated a new link' : 'Link is unchanged');
-      }
-    } catch (err: any) {
-      console.error('[remote] Reset threw:', err);
-      showRemoteError(err.message || 'Failed to reset remote control');
-    } finally {
-      setRemoteResetting(false);
-    }
-  }, [currentAgentId, showRemoteError, showRemoteHint]);
 
-  const finalizeStreamingMessages = useCallback(() => {
-    eventBatchRef.current?.flush();
-    setMessages(finalizeMessages);
-  }, []);
+    if (agentId) {
+      const files = attachments.map(({ type, path, name }) => ({ type, path, displayName: name }));
+      const result = await attempt(() => whimAPI.sendChatMessage(agentId, message, files.length ? files : undefined),
+        "Your message wasn't sent. It's back in the box.", undo);
+      const { messageId } = result ?? {};
+      if (messageId) setMessages(rows => acknowledgeUserMessage(rows, row.id, messageId));
+      return !!result;
+    }
 
-  const handleAbort = useCallback(async () => {
-    if (!currentAgentId) return;
-    eventBatchRef.current?.flush();
-    // Optimistic UI update — stop showing working state immediately
-    setIsBusy(false);
+    // "@agent do this" starts that agent. On its own, "@agent" is just the message.
+    const [, handle, rest] = /^@([a-z0-9][a-z0-9-]{0,31})\s+(\S[\s\S]*)$/i.exec(message) ?? [];
+    const result = await attempt(() => whimAPI.quickLaunchAgent(rest ?? message, handle?.toLowerCase(), {
+      ...(worker.model ? { model: worker.model } : {}),
+      ...(attachments.length ? { attachments: attachments.map(({ path, name }) => ({ path, displayName: name })) } : {}),
+      ...(worker.yoloMode ? { yolo: true } : {}),
+      ...(remote.enabled ? { remote: true } : {}),
+      ...(folder.chosen ? { workingDirectory: folder.path } : {}),
+    }), "The worker couldn't be started. Your message is back in the box.", undo);
+    if (!result) return false;
+    setWorker(current => ({ ...current, selectedText: message }));
+    setStatus('running');
+    setAgentId(result.agentId);
+    return true;
+  };
+
+  const stop = () => {
+    if (!agentId) return;
+    batch.current?.flush();
+    const ending = note('stopped', 'Stopped');
+    const open = messages.filter(hasPendingInteraction).map(prompt => prompt.requestId);
+    if (loading) stopped.current = ending;
     setStatus('failed');
-    setIsWaitingForInput(false);
-    finalizeStreamingMessages();
-    // Surface an inline timeline entry so the abort is visible alongside
-    // other session events (mirrors the new 'completed' entry emitted on
-    // session.idle below).
-    const stoppedMessage: SessionEventMessage = {
-      id: genId(),
-      type: 'session_event',
-      eventType: 'error',
-      message: 'Stopped by user',
-      timestamp: new Date().toISOString(),
-    };
-    if (!historyLoadedRef.current) historyTermination.current = stoppedMessage;
-    setMessages(prev => [...prev, stoppedMessage]);
-    // Fire backend abort (errors are non-fatal)
-    void whimAPI.abortAgent(currentAgentId).catch(() => {});
-  }, [currentAgentId, finalizeStreamingMessages]);
+    // Main ends the open prompts as refused. Until it says so they are at least no longer answerable.
+    setMessages(rows => [...finalizeMessages(reconcilePrompts(rows, [])), ending]);
+    void attempt(() => whimAPI.abortAgent(agentId), "This worker couldn't be stopped. Try again.", () => {
+      stopped.current = undefined;
+      setStatus(status);
+      setMessages(rows => reopenPrompts(rows.filter(row => row.id !== ending.id), open));
+    });
+  };
 
-  const selectedModelInfo = models.find(m => m.id === selectedModel);
-  const cwdFolderName = cwd ? cwd.split('/').pop() || cwd : '';
+  const answer = useCallback((requestId: string, outcome: object, reply: () => Promise<unknown>) => {
+    setMessages(rows => settlePrompt(rows, requestId, outcome));
+    void attempt(reply, "Your answer didn't reach the worker. Try again.", () => setMessages(rows => reopenPrompts(rows, [requestId])));
+  }, [attempt]);
+  const respondToApproval = useCallback((requestId: string, approved: boolean) =>
+    answer(requestId, { approved }, () => whimAPI.approveAgent(agentId!, requestId, approved)), [agentId, answer]);
+  const respondToQuestion = useCallback((requestId: string, text: string, wasFreeform: boolean) =>
+    answer(requestId, { answer: text, wasFreeform }, () => whimAPI.respondToUserInput(agentId!, requestId, text, wasFreeform)),
+  [agentId, answer]);
+  const respondToElicitation = useCallback((
+    requestId: string, action: 'accept' | 'decline' | 'cancel', content?: Record<string, ElicitationFieldValue>,
+  ) => answer(requestId, { action, content }, () => whimAPI.respondToElicitation(agentId!, requestId, action, content)),
+  [agentId, answer]);
+  const resolveSandbox = useCallback((owner: string, requestId: string, decision: SandboxDecision) =>
+    answer(requestId, { decision }, () => whimAPI.resolveSandboxBlock(owner, requestId, decision)), [answer]);
+  const editSandbox = useCallback((handle: string) => whimAPI.openPersonaSandboxEditor(handle), []);
 
-  // Derive streaming preview text from current messages (no extra state needed)
-  const streamingPreviews = useMemo(() => {
-    let thinkingPreview: string | undefined;
-    let outputPreview: string | undefined;
-    let activeToolName: string | undefined;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const m = messages[i];
-      if (!activeToolName && m.type === 'tool_call' && !m.completed && m.toolName !== '__subagent__') {
-        activeToolName = m.toolName;
+  const change = (setting: Partial<Worker>, save: (agentId: string) => Promise<unknown>) => {
+    setWorker(current => ({ ...current, ...setting }));
+    if (agentId) void attempt(() => save(agentId), "That couldn't be changed. Try again.", () => setWorker(worker));
+  };
+  const chooseFolder = async () => {
+    const result = await attempt(() => whimAPI.selectFolder({ title: 'Choose a folder for this worker' }), "That folder can't be used.");
+    if (result && 'path' in result) setFolder({ path: result.path, chosen: true });
+  };
+  const toggleRemote = async () => {
+    if (!agentId) setRemote({ enabled: !remote.enabled });
+    else if (remote.enabled) setShowRemote(true);
+    else {
+      setRemoteBusy(true);
+      const result = await attempt(() => whimAPI.enableRemote(agentId), "Remote control couldn't be turned on. Try again.");
+      setRemoteBusy(false);
+      if (result) {
+        setRemote(result);
+        setShowRemote(true);
       }
-      if (m.type === 'reasoning' && m.isStreaming && m.content) {
-        // Take last ~80 chars of thinking content
-        const text = m.content.replace(/\s+/g, ' ').trim();
-        thinkingPreview = text.length > 80 ? '…' + text.slice(-80) : text;
-        break;
-      }
-      if (m.type === 'assistant' && m.isStreaming && m.content) {
-        const text = m.content.replace(/\s+/g, ' ').trim();
-        outputPreview = text.length > 80 ? '…' + text.slice(-80) : text;
-        break;
-      }
-      // Stop scanning if we hit a non-streaming message type that isn't a tool
-      if (m.type === 'user' || (m.type === 'assistant' && !m.isStreaming)) break;
     }
-    return { thinkingPreview, outputPreview, activeToolName };
-  }, [messages]);
+  };
+  const resetRemote = async () => {
+    const result = await whimAPI.resetAgentRemote(agentId!).catch(error => ({ error: String(error) }));
+    if ('error' in result) return plainFailure(result.error, "The link couldn't be reset. Try again.");
+    return result.changed ? 'The new link is ready' : 'The link is still the same';
+  };
+  const disableRemote = async () => {
+    const result = await whimAPI.disableRemote(agentId!).catch(error => ({ error: String(error) }));
+    if ('error' in result) return plainFailure(result.error, "Remote control couldn't be turned off. Try again.");
+    setRemote({ enabled: false });
+    setShowRemote(false);
+  };
 
-  // Show working indicator only when actively running (not waiting for user input)
-  const showWorkingIndicator = isBusy && !isWaitingForInput;
+  // ── What the screen reader hears ───────────────────────────
+  const [announcement, setAnnouncement] = useState('');
+  const heard = useRef<string | undefined>(undefined);
+  const quiet = useRef(true);
+  useEffect(() => {
+    const news = latestNews(messages);
+    // Opening a chat doesn't read out how it ended last time.
+    if (!loading && !quiet.current && news && news.id !== heard.current) setAnnouncement(news.text);
+    heard.current = news?.id;
+    quiet.current = loading;
+  }, [messages, loading]);
 
-  // Toolbar above the prompt input: cwd + model picker + yolo toggle. Kept
-  // inline here (rather than its own component) so all the state and handlers
-  // stay co-located with the rest of the chat view. Order: working directory
-  // (left) → model → yolo. Cwd lives here (rather than a separate top status
-  // bar) to consolidate the agent's configuration into a single row right
-  // above the prompt, freeing up vertical space.
-  const promptToolbar = (
+  // ── Layout ─────────────────────────────────────────────────
+  const inBrowser = isWebRemote();
+  const needsAnswer = useMemo(() => messages.some(hasPendingInteraction), [messages]);
+  const busy = status === 'starting' || status === 'running' || status === 'waiting-approval' || needsAnswer;
+  const activity = useMemo(() => currentActivity(messages), [messages]);
+  const folderName = folder.path.split(/[\\/]/).filter(Boolean).pop() ?? folder.path;
+  const title = worker.selectedText || (agentId ? 'Worker' : 'New worker');
+  const modelName = (id: string) => models.find(model => model.id === id)?.name || id;
+
+  // A browser can't pass these along with the first message, so there they appear once the worker runs.
+  const toolbar = (agentId || !inBrowser) && (
     <>
-      <button
-        className={`chat-status-bar-item ${!cwd ? 'warning' : ''}`}
-        onClick={handleBrowseCwd}
-        title={cwd || 'Click to set working directory'}
-      >
-        <span className="chat-status-bar-icon">{cwd ? '📂' : '⚠️'}</span>
-        <span className="chat-status-bar-text">
-          {cwdFolderName || '(no directory)'}
-        </span>
-        <span className="chat-status-bar-chevron">▾</span>
-      </button>
-      {cwd && (
-        <button
-          className="chat-status-bar-item"
-          onClick={() => whimAPI.openPath(cwd)}
-          title="Open folder in file manager"
-        >
-          <span className="chat-status-bar-icon">↗</span>
+      {inBrowser ? folderName && <span className="chat-toolbar-item" title={folder.path}><Folder size={13} aria-hidden /> {folderName}</span> : (folder.path || !agentId) && (
+        <button type="button" className="chat-toolbar-item" title={agentId ? `Open ${folder.path}` : folder.path || undefined}
+          aria-label={agentId ? `Open folder ${folderName}` : `Folder for this worker: ${folderName || 'none'}`}
+          onClick={() => agentId ? void attempt(() => whimAPI.openPath(folder.path), "The folder couldn't be opened.") : void chooseFolder()}>
+          <Folder size={13} aria-hidden />
+          <span className="chat-toolbar-text">{folderName || 'Choose a folder'}</span>
+          {!agentId && <ChevronDown size={12} aria-hidden />}
         </button>
       )}
-
-      <span className="chat-status-bar-divider">|</span>
-
-      <div className="chat-prompt-toolbar-dropdown" ref={modelDropdownRef}>
-        <button
-          className="chat-status-bar-item"
-          onClick={() => setModelDropdownOpen(!modelDropdownOpen)}
-        >
-          <span className="chat-status-bar-icon">🧠</span>
-          <span className="chat-status-bar-text">
-            {selectedModelInfo?.name || selectedModel || 'Select model'}
-          </span>
-          <span className={`chat-status-bar-chevron ${modelDropdownOpen ? 'open' : ''}`}>▾</span>
-        </button>
-
-        {modelDropdownOpen && (
-          <div className="chat-model-dropdown chat-model-dropdown-up">
-            {models.map((m) => {
-              const isSelected = m.id === selectedModel;
-              return (
-                <button
-                  key={m.id}
-                  className={`chat-model-dropdown-item ${isSelected ? 'selected' : ''}`}
-                  onClick={() => handleModelSwitch(m.id)}
-                >
-                  <span className="chat-model-dropdown-name">
-                    {isSelected ? '✓ ' : ''}{m.name || m.id}
-                  </span>
-                </button>
-              );
-            })}
-            {models.length === 0 && (
-              <div className="chat-model-dropdown-empty">Loading…</div>
-            )}
-          </div>
-        )}
-      </div>
-
-      <span className="chat-status-bar-divider">|</span>
-
-      <button
-        className={`chat-status-bar-item chat-yolo-btn${yoloEnabled ? ' active' : ''}`}
-        onClick={handleToggleYolo}
-        title={yoloEnabled ? 'Yolo mode ON — auto-approving all permissions' : 'Enable yolo mode (auto-approve all)'}
-      >
-        <span className="chat-status-bar-icon">🔥</span>
-        <span className="chat-status-bar-text">
-          {yoloEnabled ? 'YOLO' : 'Yolo'}
-        </span>
+      <label className="chat-toolbar-item" title="Model">
+        <Cpu size={13} aria-hidden />
+        <select className="chat-toolbar-select" aria-label="Model" value={worker.model ?? ''}
+          onChange={event => change({ model: event.target.value || null }, id => whimAPI.setChatModel(id, event.target.value))}>
+          {(!agentId || !worker.model) && (
+            <option value="" disabled={!!agentId}>{defaultModel ? `Default (${modelName(defaultModel)})` : 'Default model'}</option>
+          )}
+          {worker.model && !models.some(model => model.id === worker.model) && <option value={worker.model}>{worker.model}</option>}
+          {models.map(model => <option key={model.id} value={model.id}>{model.name || model.id}</option>)}
+        </select>
+      </label>
+      <button type="button" className={`chat-toolbar-item chat-yolo${worker.yoloMode ? ' active' : ''}`} aria-pressed={worker.yoloMode}
+        title={worker.yoloMode ? 'Approves everything without asking' : 'Asks before anything risky. Turn on to approve everything without asking.'}
+        onClick={() => change({ yoloMode: !worker.yoloMode }, id => whimAPI.setAgentYolo(id, !worker.yoloMode))}>
+        <Flame size={13} aria-hidden /> YOLO
       </button>
     </>
   );
@@ -1464,154 +459,110 @@ function ChatSession({ agentId: initialAgentId, agentPrompt, agentStatus: initia
   return (
     <div className="chat-container">
       <header className="chat-header">
-        <button className="header-icon-btn" onClick={onClose} title="Back (Esc)">←</button>
-        <div className="chat-header-info">
-          {agentPrompt && (
-            <span className="chat-header-title" title={agentPrompt}>
-              {agentPrompt.length > 80 ? agentPrompt.slice(0, 77) + '…' : agentPrompt}
-            </span>
-          )}
-        </div>
+        <button type="button" className="header-icon-btn" onClick={onClose} title="Back (Esc)" aria-label="Back"><ArrowLeft size={16} aria-hidden /></button>
+        <h2 className="chat-header-title" title={title}>{title}</h2>
         <div className="header-actions">
           {spaceId && onOpenCanvas && hasCanvas && (
-            <button className="header-icon-btn" onClick={() => onOpenCanvas(spaceId)} title="Open canvas">
-              📄
-            </button>
+            <button type="button" className="header-icon-btn" onClick={() => onOpenCanvas(spaceId)} title="Open canvas" aria-label="Open canvas"><FileText size={16} aria-hidden /></button>
           )}
-          {currentAgentId && (
-            <button className="header-icon-btn" onClick={() => onOpenCli(currentAgentId)} title="Open in CLI">
-              ⌨️
-            </button>
+          {agentId && !isCloudJob && !inBrowser && (
+            <button type="button" className="header-icon-btn" onClick={() => onOpenCli(agentId)} title="Open in Copilot CLI" aria-label="Open in Copilot CLI"><SquareTerminal size={16} aria-hidden /></button>
           )}
-          {agentSource !== 'cli' && (
-            <button
-              className={`header-icon-btn chat-remote-icon-btn${remoteState.enabled ? ' active' : ''}`}
-              onClick={remoteState.enabled && remoteState.url ? () => setShowRemoteOverlay(true) : handleToggleRemote}
-              disabled={remoteLoading}
-              title={remoteState.enabled ? 'Remote control enabled — click to view link' : 'Enable remote control (Mission Control)'}
-              aria-label={remoteState.enabled ? 'Remote control enabled' : 'Enable remote control'}
-            >
-              {remoteLoading ? '⏳' : '📱'}
+          {worker.source === 'sdk' && (agentId || !inBrowser) && (
+            <button type="button" className={`header-icon-btn chat-remote-icon-btn${remote.enabled ? ' active' : ''}`}
+              onClick={() => void toggleRemote()} disabled={remoteBusy} aria-pressed={agentId ? undefined : remote.enabled} aria-label="Remote control"
+              title={!agentId ? (remote.enabled ? 'Remote control will be on for this worker' : 'Turn on remote control for this worker')
+                : remote.enabled ? 'Remote control is on. Show the link.' : 'Turn on remote control'}>
+              {remoteBusy ? <LoaderCircle size={16} className="icon-busy" aria-hidden /> : <Smartphone size={16} aria-hidden />}
             </button>
           )}
         </div>
-        {remoteError && (
-          <span className="remote-error-toast">{remoteError}</span>
-        )}
       </header>
 
-      {/* Sandbox security banner — only renders when this session is sandboxed.
-          Stretches full-width to read as a prominent trust signal (and replaces
-          the old chat-status-bar entirely; cwd/model/yolo moved into the
-          toolbar directly above the prompt input). */}
-      {sandboxActive && (
-        <button
-          className="chat-sandbox-banner"
-          onClick={handleDisableSandbox}
-          disabled={sandboxDisabling}
-          title="Sandbox active — click to disable for this session"
-        >
-          <span className="chat-sandbox-banner-icon">{sandboxDisabling ? '⏳' : '🔒'}</span>
-          <span className="chat-sandbox-banner-label">Sandbox active</span>
-          <span className="chat-sandbox-banner-sub">
-            {sandboxDisabling ? 'Disabling…' : 'Tool calls are confined for this session — click to disable'}
-          </span>
-        </button>
-      )}
-
-      {showRemoteOverlay && remoteState.enabled && (
-        <div className="remote-overlay">
-          <div className="remote-overlay-backdrop" onClick={() => setShowRemoteOverlay(false)} />
-          <div className="remote-overlay-panel">
-            <div className="remote-overlay-header">
-              <span className="remote-overlay-title">📱 Remote Control</span>
-              <button className="remote-overlay-close" onClick={() => setShowRemoteOverlay(false)}>✕</button>
-            </div>
-            <div className="remote-overlay-body">
-              {remoteState.url ? (
-                <>
-                  <p className="remote-overlay-desc">Scan the QR code or click the link to control this session from another device. Remote is enabled across all spaces in this workspace.</p>
-                  {qrDataUrl && (
-                    <div className="remote-overlay-qr">
-                      <img src={qrDataUrl} alt="QR Code for remote session" />
-                    </div>
-                  )}
-                  <a
-                    className="remote-overlay-link"
-                    href="#"
-                    onClick={(e) => { e.preventDefault(); whimAPI.openExternal(remoteState.url!); }}
-                  >
-                    {remoteState.url}
-                  </a>
-                  <button className="remote-overlay-copy" onClick={() => navigator.clipboard.writeText(remoteState.url!)}>
-                    Copy link
-                  </button>
-                </>
-              ) : (
-                <p className="remote-overlay-desc">Remote control is enabled across all spaces but no link is available for this session yet. The session may not be in a GitHub repository working directory.</p>
-              )}
-              {remoteHint && <div className="remote-overlay-hint">{remoteHint}</div>}
-              <button
-                className="remote-overlay-reset"
-                onClick={handleResetRemote}
-                disabled={remoteResetting}
-                title="Disable and re-enable remote control to recover from a stuck link"
-              >
-                {remoteResetting ? 'Resetting…' : 'Reset link'}
-              </button>
-              <button className="remote-overlay-disable" onClick={async () => { await handleToggleRemote(); setShowRemoteOverlay(false); }}>
-                Disable Remote Control
-              </button>
-            </div>
-          </div>
+      {worker.sandboxed && (
+        <div className="chat-sandbox-banner">
+          <Lock size={13} aria-hidden />
+          <strong>Sandbox on</strong>
+          <span className="chat-sandbox-banner-sub">This worker can only use what its sandbox allows.</span>
+          {agentId && !inBrowser && (
+            <button type="button" className="chat-link-btn"
+              onClick={() => void attempt(() => whimAPI.disableSandbox(agentId), "The sandbox couldn't be turned off. Try again.")}>
+              Turn off
+            </button>
+          )}
         </div>
-      )}
-
-      {isLoadingHistory && (
-        <div className="chat-loading-history">Loading conversation history...</div>
       )}
 
       <MessageList
         messages={messages}
-        historyPaging={historyPaging}
-        onApprovalRespond={handleApprovalRespond}
-        onUserInputRespond={handleUserInputRespond}
-        onElicitationRespond={handleElicitationRespond}
-        onSandboxResolve={handleSandboxResolve}
-        onEditSandboxConfig={handleEditSandboxConfig}
-        parentAgentId={currentAgentId || ''}
+        emptyText={loading ? 'Loading messages…' : agentId ? 'No messages yet.' : 'Your first message starts a worker.'}
+        historyPaging={loading ? FIRST_PAGE : historyPaging}
+        onApprovalRespond={respondToApproval}
+        onUserInputRespond={respondToQuestion}
+        onElicitationRespond={respondToElicitation}
+        onSandboxResolve={resolveSandbox}
+        onEditSandboxConfig={inBrowser ? undefined : editSandbox}
+        parentAgentId={agentId}
         onOpenSubagentDetail={setOverlayAgentId}
       />
+      <div className="chat-sr-only" aria-live="polite">{announcement}</div>
 
-      {showWorkingIndicator && (
-        <WorkingIndicator
-          thinkingPreview={streamingPreviews.thinkingPreview}
-          outputPreview={streamingPreviews.outputPreview}
-          activeToolName={streamingPreviews.activeToolName}
+      {busy && !needsAnswer && <WorkingIndicator label={status === 'starting' ? 'Starting' : 'Working'} {...activity} />}
+
+      {notice && (
+        <div className="chat-notice" role="alert">
+          <span>{notice}</span>
+          <button type="button" className="row-action" onClick={() => setNotice('')} title="Dismiss" aria-label="Dismiss"><X size={14} aria-hidden /></button>
+        </div>
+      )}
+
+      {isCloudJob ? (
+        <div className="chat-cloud-job">
+          This worker runs on GitHub, so you can follow it there.
+          {cloudUrl && <a href={cloudUrl} target="_blank" rel="noopener noreferrer">Open on GitHub</a>}
+        </div>
+      ) : (
+        <PromptBar
+          draftKey={agentId ?? 'new'}
+          initialText={givenId ? undefined : agentPrompt}
+          onSend={send}
+          onProblem={setNotice}
+          busy={busy}
+          onAbort={agentId ? stop : undefined}
+          // Also what keeps a second message from starting a second worker.
+          blocked={status === 'starting' ? 'The worker is starting. You can send this in a moment.'
+            : needsAnswer ? 'Answer the request above first.' : undefined}
+          toolbar={toolbar || undefined}
+          placeholder={!agentId ? 'What should the worker do?'
+            : needsAnswer ? 'Answer the request above to continue'
+            : busy ? 'Add something for it to do next'
+            : 'Send a follow-up'}
         />
       )}
 
-      <PromptBar
-        onSend={handleSend}
-        disabled={false}
-        isBusy={isBusy}
-        onAbort={currentAgentId ? handleAbort : undefined}
-        toolbar={promptToolbar}
-        placeholder={
-          !currentAgentId ? 'What would you like the agent to do?' :
-          isBusy ? 'Type to queue a follow-up — or press ◼ to stop' :
-          agentSource === 'cli' ? 'Continue this CLI session here...' :
-          'Send a follow-up message...'
-        }
-      />
-
-      {overlayAgentId && currentAgentId && (
-        <SubagentDetailOverlay
-          parentAgentId={currentAgentId}
-          agentId={overlayAgentId}
-          onClose={() => setOverlayAgentId(null)}
-        />
+      {showRemote && remote.enabled && (
+        <RemoteOverlay url={remote.url} onReset={resetRemote} onDisable={disableRemote} onClose={() => setShowRemote(false)} />
+      )}
+      {overlayAgentId && agentId && (
+        <SubagentDetailOverlay key={overlayAgentId} parentAgentId={agentId} agentId={overlayAgentId} onClose={() => setOverlayAgentId(null)} />
       )}
     </div>
   );
+}
+
+/** One line about what the worker is doing, taken from the rows it is still filling. */
+function currentActivity(messages: ChatMessage[]): { thinkingPreview?: string; outputPreview?: string; activeToolName?: string } {
+  const tail = (text: string) => {
+    const line = text.replace(/\s+/g, ' ').trim();
+    return line.length > 80 ? `…${line.slice(-80)}` : line;
+  };
+  let activeToolName: string | undefined;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const row = messages[index];
+    if (!activeToolName && row.type === 'tool_call' && !row.completed && row.toolName !== SUBAGENT_ROW) activeToolName = row.toolName;
+    if (row.type === 'reasoning' && row.isStreaming) return { activeToolName, thinkingPreview: tail(row.content) };
+    if (row.type === 'assistant' && row.isStreaming) return { activeToolName, outputPreview: tail(row.content) };
+    if (row.type === 'user' || row.type === 'assistant') break;
+  }
+  return { activeToolName };
 }

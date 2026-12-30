@@ -13,8 +13,8 @@ space_mode: reuse
 Find the things people are waiting on me for, across every place they might have
 asked, and put them in one report I can work through.
 
-This runs unattended on a schedule, so the run has to be self-contained: no
-questions back to me, and no work left implied but undone.
+This can run on a schedule with nobody there, so the run has to be
+self-contained: no questions back to me, and no work left implied but undone.
 
 ## What to look for
 
@@ -91,14 +91,18 @@ usually the more embarrassing one.
 Use the `headline` as the report `status` too, so I can read it from the tray
 without opening anything.
 
+On a schedule, whim asks for the findings as Markdown on the canvas of a new
+space. Do that instead of rendering this report, with the same groups, order and
+details.
+
 If nothing is open, set `empty` to true and render the report anyway. That is a
 genuine result and I want to see it, not silence.
 
 ## Refreshing
 
-This skill reuses its space, so each run updates the same report rather than
-piling up new ones. Before writing, read the previous report and its
-`data.json` if they exist, and use them to:
+When I start it myself, this skill reuses its space, so each run updates the
+same report rather than piling up new ones. Before writing, read the
+previous report and its `data.json` if they exist, and use them to:
 
 - Keep a stable id per question so items do not appear new when they are not.
 - Mark what is newly open since the last run, and what has been resolved.

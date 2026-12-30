@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, KeyboardEvent } from 'react';
 import type { Rect } from './geometry';
 
 const MARGIN = 8;
@@ -49,14 +49,34 @@ export function computeAnchoredPosition(
   return { left: Math.round(left), top: Math.round(top) };
 }
 
+/** Keep Tab inside a dialog that covers what is behind it. */
+export function keepTabInside(event: KeyboardEvent<HTMLElement>): void {
+  if (event.key !== 'Tab') return;
+  const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('input:not(:disabled), button:not(:disabled)'));
+  const edge = event.shiftKey ? controls[0] : controls[controls.length - 1];
+  if (document.activeElement !== edge) return;
+  event.preventDefault();
+  (event.shiftKey ? controls[controls.length - 1] : controls[0])?.focus();
+}
+
+/** What a floating element is attached to. */
+export interface FloatingAnchor {
+  /** Where it is now, in viewport coordinates, or null when it can't be told. */
+  rect(): Rect | null;
+  /** The area it scrolls in, and what is in there. */
+  scroller?: HTMLElement | null;
+  content?: HTMLElement;
+}
+
+const isInView = (rect: Rect, area: DOMRect) => rect.bottom > area.top && rect.top < area.bottom;
+
 /**
- * Position a floating element relative to an anchor rect (viewport coords),
- * measuring the element after render so it can be kept **fully on screen**:
- * it flips to the opposite side when there's no room, and clamps to the
- * viewport on both axes. Returns a ref to attach to the floating element and
- * the computed fixed-position style.
+ * Keep a floating element next to its anchor and fully on screen, while the page
+ * scrolls and either of them changes size. `hideOutOfView` hides it when its
+ * anchor scrolls away. Otherwise it stays at the edge, for one that holds text
+ * the user is writing.
  */
-export function useAnchoredPosition(anchor: Rect, opts: AnchoredOptions) {
+export function useAnchoredPosition(anchor: FloatingAnchor, opts: AnchoredOptions & { hideOutOfView?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const [style, setStyle] = useState<CSSProperties>({
     position: 'fixed',
@@ -67,37 +87,39 @@ export function useAnchoredPosition(anchor: Rect, opts: AnchoredOptions) {
     visibility: 'hidden',
   });
 
-  const gap = opts.gap ?? 8;
-  const { placement, align } = opts;
-  const { left: aLeft, top: aTop, width: aWidth, height: aHeight, right: aRight, bottom: aBottom } = anchor;
-
-  useLayoutEffect(() => {
+  const place = () => {
     const el = ref.current;
-    if (!el) return;
+    const rect = anchor.rect();
+    if (!el || !rect) return;
+    const { width, height } = el.getBoundingClientRect();
+    const { left, top } = computeAnchoredPosition(
+      rect, { width, height }, { width: window.innerWidth, height: window.innerHeight }, opts,
+    );
+    const hidden = opts.hideOutOfView && anchor.scroller && !isInView(rect, anchor.scroller.getBoundingClientRect());
+    const visibility = hidden ? 'hidden' : 'visible';
+    setStyle(previous => previous.left === left && previous.top === top && previous.visibility === visibility
+      ? previous : { ...previous, left, top, visibility });
+  };
+  const placeRef = useRef(place);
+  placeRef.current = place;
 
-    const compute = () => {
-      const { width, height } = el.getBoundingClientRect();
-      const { left, top } = computeAnchoredPosition(
-        { left: aLeft, top: aTop, width: aWidth, height: aHeight, right: aRight, bottom: aBottom },
-        { width, height },
-        { width: window.innerWidth, height: window.innerHeight },
-        { placement, align, gap },
-      );
-      setStyle({ position: 'fixed', left, top, zIndex: Z_INDEX, visibility: 'visible' });
-    };
+  // The anchor is a function of the document, so any render can have moved it.
+  useLayoutEffect(place);
 
-    compute();
-
-    // Re-clamp when the element resizes (e.g. a reply box grows) or the window
-    // resizes, so it can never drift off screen.
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => compute()) : null;
-    ro?.observe(el);
-    window.addEventListener('resize', compute);
+  const { content } = anchor;
+  useLayoutEffect(() => {
+    const update = () => placeRef.current();
+    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    if (ref.current) sizes?.observe(ref.current);
+    if (content) sizes?.observe(content);
+    window.addEventListener('resize', update);
+    window.addEventListener('scroll', update, true);
     return () => {
-      ro?.disconnect();
-      window.removeEventListener('resize', compute);
+      sizes?.disconnect();
+      window.removeEventListener('resize', update);
+      window.removeEventListener('scroll', update, true);
     };
-  }, [aLeft, aTop, aWidth, aHeight, aRight, aBottom, placement, align, gap]);
+  }, [content]);
 
   return { ref, style };
 }

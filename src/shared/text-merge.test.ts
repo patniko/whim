@@ -243,6 +243,20 @@ describe('merge3', () => {
     expect(r.merged.match(/\*\*Date:\*\* x/g)).toHaveLength(1);
   });
 
+  it.each([
+    ['below', 'Plan\n\nFirst.', 'Plan\n\nFirst.\n\nMine.', 'Plan\n\nFirst, rewritten.', 'Plan\n\nFirst, rewritten.\n\nMine.'],
+    ['above', 'Plan\nFirst.', 'Plan\nMine.\nFirst.', 'Plan\nFirst, rewritten.', 'Plan\nMine.\nFirst, rewritten.'],
+    ['below what is gone', 'Plan\n\nFirst.', 'Plan\n\nFirst.\n\nMine.', 'Plan\n', 'Plan\n\n\nMine.'],
+  ])('keeps a line added right %s, whichever side added it', (_where, base, added, changed, expected) => {
+    expect(merge3(base, added, changed)).toMatchObject({ merged: expected, hasConflicts: false });
+    expect(merge3(base, changed, added)).toMatchObject({ merged: expected, hasConflicts: false });
+  });
+
+  it('adds a line once when the other side rewrote what is above it and added the same line', () => {
+    expect(merge3('First.', 'First.\n\nNew.', 'First, rewritten.\n\nNew.').merged).toBe('First, rewritten.\n\nNew.');
+    expect(merge3('First.', 'First, rewritten.\n\nNew.', 'First.\n\nNew.').merged).toBe('First, rewritten.\n\nNew.');
+  });
+
   it('still keeps both versions when the sides genuinely differ at the same spot', () => {
     const base = 'A\nB';
     const ours = 'A\nMINE\nB';

@@ -9,7 +9,7 @@ const skill: Skill = {
   next_run_at: null, last_run_at: null, created_at: '', updated_at: '',
 };
 const scheduled: Skill = {
-  ...skill, schedule: 'daily', canvas: 'original-template', space_mode: 'reuse',
+  ...skill, schedule: 'daily', canvas: true,
   schedule_details: {
     id: 'schedule', skillId: skill.id, frequency: 'daily', time: '09:00', day: null,
     enabled: true, output: 'canvas', createdAt: '', updatedAt: '', nextRunAt: null,
@@ -21,7 +21,7 @@ async function mount(value = skill, overrides: Partial<SchedulePickerAPI> = {}) 
   const api = {
     listSkillScheduleSources: vi.fn(async () => [{ name: 'Slack' }, { name: 'GitHub' }]),
     setSkillSchedule: vi.fn(async () => scheduled),
-    clearSkillSchedule: vi.fn(async () => ({ success: true })),
+    clearSkillSchedule: vi.fn(async () => ({ success: true as const })),
     ...overrides,
   };
   const actions = { onClose: vi.fn(), onSaved: vi.fn(), onRunNow: vi.fn() };
@@ -69,10 +69,9 @@ describe('scheduled skill picker', () => {
     expect(input<HTMLSelectElement>(picker, '#schedule-frequency').value).toBe('daily');
     expect(input<HTMLInputElement>(picker, '#schedule-timezone').value).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
     expect(picker.querySelectorAll('#schedule-sources input:checked')).toHaveLength(2);
-    expect(picker.textContent).toContain('Creates a dated space with results on its canvas');
-    expect(picker.textContent).toContain('Messages are not sent automatically');
+    expect(picker.textContent).toContain('puts the result on its canvas');
+    expect(picker.textContent).toContain('It can\'t send messages');
     expect(picker.textContent).toContain('catches up once');
-    expect(picker.textContent).not.toContain('Publish a report');
     expect(picker.querySelector('#schedule-migrate-canvas')).toBeNull();
     expect(picker.querySelector('option[value=""]')).toBeNull();
     expect(api.setSkillSchedule).not.toHaveBeenCalled();
@@ -84,7 +83,7 @@ describe('scheduled skill picker', () => {
 
   it('preserves saved consent and disconnected sources when editing', async () => {
     const { picker, api } = await mount(scheduled);
-    expect(picker.textContent).toContain('disconnected (not configured)');
+    expect(picker.textContent).toContain('disconnected (no longer set up)');
     expect([...picker.querySelectorAll<HTMLInputElement>('#schedule-sources input:checked')].map(i => i.value)).toEqual(['disconnected']);
     expect(input<HTMLInputElement>(picker, '#schedule-timezone').value).toBe('America/New_York');
     expect(input<HTMLTextAreaElement>(picker, '#schedule-intent').value).toBe('Look for follow-ups');
@@ -94,14 +93,23 @@ describe('scheduled skill picker', () => {
     });
   });
 
-  it('preserves legacy output instead of changing canvas settings', async () => {
-    const { picker, api } = await mount({ ...scheduled, schedule_details: undefined });
-    expect(picker.textContent).toContain('legacy schedule');
-    expect(picker.querySelectorAll('#schedule-sources input:checked')).toHaveLength(0);
-    expect(input<HTMLInputElement>(picker, '#schedule-migrate-canvas').checked).toBe(false);
+  it('fills in the times a skill suggests, and says that nothing runs until they are saved', async () => {
+    const { picker, api } = await mount({ ...skill, suggested_schedule: { frequency: 'weekly', time: '08:30', day: 4 } });
+    expect(picker.querySelector('.schedule-next-run')?.textContent).toContain('won\'t run until you save');
+    expect(input<HTMLButtonElement>(picker, '.schedule-save-btn').textContent).toBe('Create schedule');
+    expect(input<HTMLButtonElement>(picker, '.schedule-clear-btn').hidden).toBe(true);
     await submit(picker);
-    expect(api.setSkillSchedule).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(api.setSkillSchedule).mock.calls[0]?.[4]).not.toHaveProperty('migrateToCanvas');
+    expect(api.setSkillSchedule).toHaveBeenCalledWith(skill.id, 'weekly', '08:30', 4, expect.anything());
+  });
+
+  it('says which day of the month a monthly schedule uses', async () => {
+    const { picker } = await mount({
+      ...scheduled, schedule_details: {
+        ...scheduled.schedule_details!, frequency: 'monthly', timeZone: 'Pacific/Auckland', nextRunAt: '2099-01-30T20:00:00.000Z',
+      },
+    });
+    const day = new Intl.DateTimeFormat(undefined, { month: 'long', day: 'numeric', timeZone: 'UTC' }).format(new Date('2099-01-31T00:00:00Z'));
+    expect(picker.querySelector('.schedule-next-run')?.textContent).toBe(`Next run: ${day}, then monthly`);
   });
 
   it('migrates a legacy schedule only on explicit opt-in with the chosen read-only sources', async () => {
@@ -111,7 +119,7 @@ describe('scheduled skill picker', () => {
     const migrate = input<HTMLInputElement>(picker, '#schedule-migrate-canvas');
     expect(migrate.checked).toBe(false);
     migrate.click();
-    expect(picker.querySelector('.schedule-preview')?.textContent).toContain('Creates a dated space');
+    expect(picker.querySelector('.schedule-preview')?.textContent).toContain('creates a space');
     expect(picker.textContent).toContain('Existing spaces and reports are kept');
     input<HTMLInputElement>(picker, '#schedule-sources input[value="Slack"]').checked = true;
     expect(api.setSkillSchedule).not.toHaveBeenCalled();
@@ -129,7 +137,7 @@ describe('scheduled skill picker', () => {
     const migrate = input<HTMLInputElement>(picker, '#schedule-migrate-canvas');
     migrate.click();
     migrate.click();
-    expect(picker.querySelector('.schedule-preview')?.textContent).toContain('legacy schedule');
+    expect(picker.querySelector('.schedule-preview')?.textContent).toContain('older version');
     await submit(picker);
     expect(vi.mocked(api.setSkillSchedule).mock.calls[0]?.[4]).not.toHaveProperty('migrateToCanvas');
     vi.mocked(api.setSkillSchedule).mockClear();
@@ -144,7 +152,7 @@ describe('scheduled skill picker', () => {
       schedule_details: { ...scheduled.schedule_details!, enabled: false, output: 'legacy' },
     });
     expect(picker.querySelector('#schedule-migrate-canvas')).toBeNull();
-    expect(picker.querySelector('.schedule-preview')?.textContent).toContain('Creates a dated space');
+    expect(picker.querySelector('.schedule-preview')?.textContent).toContain('creates a space');
     expect(input<HTMLButtonElement>(picker, '.schedule-save-btn').textContent).toBe('Create schedule');
     await submit(picker);
     expect(vi.mocked(api.setSkillSchedule).mock.calls[0]?.[4]).not.toHaveProperty('migrateToCanvas');
@@ -196,15 +204,18 @@ describe('scheduled skill picker', () => {
     expect(api.clearSkillSchedule).not.toHaveBeenCalled();
   });
 
-  it.each(['response', 'rejection'])('keeps fields and displays a save %s error', async kind => {
+  it.each([
+    ['response', 'whim doesn\'t know that time zone.'],
+    ['rejection', 'whim couldn\'t save this schedule. Try again.'],
+  ])('keeps fields and explains a save %s error in plain words', async (kind, message) => {
     const setSkillSchedule = vi.fn<SchedulePickerAPI['setSkillSchedule']>();
-    if (kind === 'response') setSkillSchedule.mockResolvedValue({ error: 'Invalid time zone' });
-    else setSkillSchedule.mockRejectedValue(new Error('Invalid time zone'));
+    if (kind === 'response') setSkillSchedule.mockResolvedValue({ error: 'invalid_time_zone', message });
+    else setSkillSchedule.mockRejectedValue(new Error('Error invoking remote method'));
     const { picker, actions } = await mount(skill, { setSkillSchedule });
     input<HTMLInputElement>(picker, '#schedule-timezone').value = 'Invalid/Zone';
     await submit(picker);
     expect(picker.isConnected).toBe(true);
-    expect(picker.querySelector('[role="alert"]')?.textContent).toBe('Invalid time zone');
+    expect(picker.querySelector('[role="alert"]')?.textContent).toBe(message);
     expect(input<HTMLInputElement>(picker, '#schedule-timezone').value).toBe('Invalid/Zone');
     expect(actions.onSaved).not.toHaveBeenCalled();
     expect(input<HTMLButtonElement>(picker, '.schedule-save-btn').disabled).toBe(false);
@@ -212,23 +223,23 @@ describe('scheduled skill picker', () => {
 
   it('shows removal errors without claiming success, and retries successfully', async () => {
     const clearSkillSchedule = vi.fn<SchedulePickerAPI['clearSkillSchedule']>()
-      .mockResolvedValueOnce({ error: 'Could not write schedule' }).mockResolvedValue({ success: true });
+      .mockResolvedValueOnce({ error: 'clear_failed', message: 'Try again.' }).mockResolvedValue({ success: true });
     const { picker, actions } = await mount(scheduled, { clearSkillSchedule });
     input<HTMLButtonElement>(picker, '.schedule-clear-btn').click();
     await new Promise(resolve => setTimeout(resolve, 0));
-    expect(picker.querySelector('[role="alert"]')?.textContent).toBe('Could not write schedule');
+    expect(picker.querySelector('[role="alert"]')?.textContent).toBe('Try again.');
     expect(actions.onSaved).not.toHaveBeenCalled();
     input<HTMLButtonElement>(picker, '.schedule-clear-btn').click();
     await new Promise(resolve => setTimeout(resolve, 0));
-    expect(actions.onSaved).toHaveBeenCalledWith(expect.objectContaining({ schedule: null, canvas: 'original-template', space_mode: 'reuse' }));
+    expect(actions.onSaved).toHaveBeenCalledWith(expect.objectContaining({ schedule: null, canvas: true }));
   });
 
   it('blocks saving until source loading succeeds and offers retry', async () => {
     const listSkillScheduleSources = vi.fn<SchedulePickerAPI['listSkillScheduleSources']>()
-      .mockResolvedValueOnce({ error: 'Connection unavailable' }).mockResolvedValue([{ name: 'Recovered' }]);
+      .mockRejectedValueOnce(new Error('Connection unavailable')).mockResolvedValue([{ name: 'Recovered' }]);
     const { picker, actions } = await mount(skill, { listSkillScheduleSources });
     expect(input<HTMLButtonElement>(picker, '.schedule-save-btn').disabled).toBe(true);
-    expect(picker.querySelector('[role="alert"]')?.textContent).toBe('Connection unavailable');
+    expect(picker.querySelector('#schedule-sources')?.textContent).toBe('whim couldn\'t load your sources.');
     await submit(picker);
     expect(actions.onSaved).not.toHaveBeenCalled();
     input<HTMLButtonElement>(picker, '.schedule-retry').click();

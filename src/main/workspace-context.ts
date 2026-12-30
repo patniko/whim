@@ -1,10 +1,7 @@
 import { AsyncLocalStorage } from 'async_hooks';
-import { randomUUID } from 'crypto';
 
 export const workspaceContext = new AsyncLocalStorage<number>();
 export let workspaceGeneration = 0;
-const processEpoch = randomUUID();
-export function getWorkspaceEpoch(): string { return `${processEpoch}:${workspaceGeneration}`; }
 
 export function advanceWorkspaceGeneration(): void { workspaceGeneration++; }
 export function withWorkspaceContext<T>(run: () => T): T {

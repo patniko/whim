@@ -25,7 +25,7 @@ export function createListWorkersTool(ctx: WhimToolContext) {
             status: agent.status,
             summary: agent.summary,
             yoloMode: agent.yoloMode ?? false,
-            pendingApprovalCount: agent.pendingApprovals.size,
+            pendingApprovalCount: ctx.broker.pendingApprovals(agent.agentId).length,
             remoteEnabled: agent.remote?.enabled ?? false,
           }));
 

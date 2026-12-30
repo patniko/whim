@@ -1,40 +1,24 @@
 /**
- * LogStore — the on-disk layout for Whim's append-only event log.
- *
- * The legacy layout used a single growing file at `<workspace>/.whim/events.jsonl`.
- * This module replaces that with a rotated tree under `<workspace>/.whim/events/`:
+ * Where the event log's files are. See `persistence/README.md` for what is in them.
  *
  *     events/
- *       snapshot.jsonl              # background-compacted state for events
- *                                   # older than the keep window (Phase 4)
- *       YYYY-MM/
- *         events-001.jsonl          # active hot logs, rotated at 25 MB
- *         events-002.jsonl
+ *       snapshot.jsonl            what older segments said, folded together
+ *       YYYY-MM/events-001.jsonl  segments; the next one starts after 25 MB
  *
- * Files inside a month bucket are numbered deterministically, so two
- * clients that roll over independently each create the same next segment
- * name and git can line-merge their appends cleanly. Replay reads files
- * in lexicographic order (which is chronological by construction) and
- * trusts the per-event `ts` to break ties.
- *
- * The 25 MB cap stays comfortably under the 50 MB guard in
- * `workspace.ts:doCommit` (so segments are never silently unstaged) and
- * leaves headroom for git merge conflicts to expand the file briefly.
- *
- * This module is pure-ish: it computes paths and enumerates files. It
- * deliberately does not own the actual write — that's `appendEvent`'s
- * job — so it stays trivial to unit-test.
+ * Segments are numbered, so two computers that start one at the same time give
+ * it the same name and Git joins what both wrote. Replay goes by month and
+ * number, not by the time in each event.
  */
 import * as fs from 'fs';
 import * as path from 'path';
 
-/** Hard cap per active segment. Rotation happens when an append would exceed this. */
+/** The next append after this size starts a new segment, well below the 50 MB that whim commits per file. */
 export const MAX_SEGMENT_BYTES = 25 * 1024 * 1024;
 
-/** Snapshot file produced by Phase 4 compaction. Lives at the tree root. */
+/** Written by compaction. */
 export const SNAPSHOT_FILENAME = 'snapshot.jsonl';
 
-/** Legacy single-file event log; migrated into the tree on first launch under the new layout. */
+/** The whole log before it was split up. It is moved into the tree when the workspace is opened. */
 export const LEGACY_LOG_FILENAME = 'events.jsonl';
 
 /** Directory name relative to `.whim/`. */
@@ -57,16 +41,7 @@ export function getLogRoot(whimDir: string): string {
   return path.join(whimDir, LOG_ROOT_DIRNAME);
 }
 
-/**
- * Pick the file to append the next event to. The result is guaranteed to
- * exist (the parent dirs are created if missing).
- *
- * Behaviour:
- *   • If the latest segment in the current month bucket is below
- *     MAX_SEGMENT_BYTES, append there.
- *   • Otherwise create the next-numbered segment in the same bucket.
- *   • If the bucket is empty (or missing), start at events-001.jsonl.
- */
+/** The segment to append the next event to: this month's last one, or a new one if there is none or it is full. */
 export function resolveActiveSegment(logRoot: string, now: Date = new Date()): string {
   const bucket = path.join(logRoot, monthBucket(now));
   if (!fs.existsSync(bucket)) {

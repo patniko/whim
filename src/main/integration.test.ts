@@ -8,19 +8,13 @@ vi.mock('electron', () => ({
   app: { getPath: () => '/mock/electron-path' },
 }));
 
-// Mock workspace — readCanvas is called by syncCanvasContent during rebuild
-vi.mock('./workspace', () => ({
-  readCanvas: vi.fn(() => ''),
-  slugify: vi.fn((text: string, spaceId: string) => {
-    const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'space';
-    return `${slug}-${spaceId.replace(/-/g, '').slice(0, 4)}`;
-  }),
-}));
-
 // Do NOT mock eventlog or database — the whole point is testing them together
 
+import { removeFolder } from './fixtures/real-workers.mjs';
 import {
   initDatabase,
+  closeDatabase,
+  getDatabase,
   createSpace,
   getSpace,
   listSpaces,
@@ -29,15 +23,11 @@ import {
   deleteSpace,
   assignSpaceFolder,
   logSpaceEvent,
-  listSpaceEvents,
-  createCanvasAgent,
-  updateCanvasAgentStatus,
-  listCanvasAgents,
   createAgentSession,
   updateAgentSessionStatus,
   getAgentSession,
 } from './database';
-import type { CanvasAgent, AgentSession } from '../shared/types';
+import type { AgentSession } from '../shared/types';
 
 let testDir: string;
 let dbPath: string;
@@ -45,8 +35,9 @@ let eventLogPath: string;
 
 function setup() {
   testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'space-integration-'));
-  dbPath = path.join(testDir, 'test.db');
-  eventLogPath = path.join(testDir, 'events');
+  dbPath = path.join(testDir, '.whim', 'spaces.db');
+  eventLogPath = path.join(testDir, '.whim', 'events');
+  fs.mkdirSync(path.dirname(dbPath));
   initDatabase(dbPath, eventLogPath);
 }
 
@@ -54,20 +45,7 @@ function rebuild() {
   initDatabase(dbPath, eventLogPath);
 }
 
-function makeCanvasAgent(spaceId: string, overrides: Partial<CanvasAgent> = {}): CanvasAgent {
-  const now = new Date().toISOString();
-  return {
-    id: `agent-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    space_id: spaceId,
-    selected_text: 'some selected text',
-    session_id: 'sess-1',
-    pid: null,
-    status: 'running',
-    created_at: now,
-    updated_at: now,
-    ...overrides,
-  };
-}
+const rowsOf = (table: string) => getDatabase().prepare(`SELECT * FROM ${table} ORDER BY rowid`).all() as any[];
 
 function makeAgentSession(overrides: Partial<AgentSession> = {}): AgentSession {
   const now = new Date().toISOString();
@@ -95,9 +73,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  try {
-    fs.rmSync(testDir, { recursive: true, force: true });
-  } catch { /* ignore cleanup errors */ }
+  closeDatabase();
+  removeFolder(testDir);
 });
 
 describe('Event log ↔ Database integration', () => {
@@ -200,33 +177,7 @@ describe('Event log ↔ Database integration', () => {
     });
   });
 
-  // ── 5. Canvas agent lifecycle via events ──────────────────
-  describe('canvas agent lifecycle via events', () => {
-    it('canvas agent survives rebuild with correct final status', () => {
-      const space = createSpace({ body: 'Agent test' });
-      const agent = makeCanvasAgent(space.id);
-      createCanvasAgent(agent);
-
-      // Verify pre-rebuild
-      const agentsBefore = listCanvasAgents(space.id);
-      expect(agentsBefore).toHaveLength(1);
-      expect(agentsBefore[0].status).toBe('running');
-
-      // Update status
-      updateCanvasAgentStatus(agent.id, 'completed');
-
-      rebuild();
-
-      const agentsAfter = listCanvasAgents(space.id);
-      expect(agentsAfter).toHaveLength(1);
-      expect(agentsAfter[0].id).toBe(agent.id);
-      expect(agentsAfter[0].status).toBe('completed');
-      expect(agentsAfter[0].space_id).toBe(space.id);
-      expect(agentsAfter[0].selected_text).toBe('some selected text');
-    });
-  });
-
-  // ── 6. Agent session lifecycle via events ─────────────────
+  // ── 5. Agent session lifecycle via events ─────────────────
   describe('agent session lifecycle via events', () => {
     it('agent session state matches after rebuild', () => {
       const space = createSpace({ body: 'Session test' });
@@ -251,7 +202,7 @@ describe('Event log ↔ Database integration', () => {
     });
   });
 
-  // ── 7. Space events survive rebuild ──────────────────────
+  // ── 6. Space events survive rebuild ──────────────────────
   describe('space events survive rebuild', () => {
     it('logSpaceEvent entries are present after rebuild', () => {
       const space = createSpace({ body: 'Event test' });
@@ -264,12 +215,12 @@ describe('Event log ↔ Database integration', () => {
         completed_at: '2025-06-15T10:00:00Z',
       });
 
-      const eventsBefore = listSpaceEvents();
+      const eventsBefore = rowsOf('space_events');
       expect(eventsBefore).toHaveLength(2);
 
       rebuild();
 
-      const eventsAfter = listSpaceEvents();
+      const eventsAfter = rowsOf('space_events');
       expect(eventsAfter).toHaveLength(2);
 
       const scheduled = eventsAfter.find(e => e.event_type === 'scheduled')!;
@@ -284,7 +235,7 @@ describe('Event log ↔ Database integration', () => {
     });
   });
 
-  // ── 8. Folder assignment survives rebuild ─────────────────
+  // ── 7. Folder assignment survives rebuild ─────────────────
   describe('folder assignment survives rebuild', () => {
     it('assigned folder is set after rebuild', () => {
       const space = createSpace({ body: 'Folder test' });

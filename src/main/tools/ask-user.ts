@@ -1,11 +1,6 @@
 import { defineTool } from '@microsoft/copilot-sdk';
+import type { AgentRecord } from '../agents/agent-registry';
 import type { InteractionBroker } from '../agents/interaction-broker';
-
-interface AskUserRegistryRecord {
-  agentId: string;
-  spaceId?: string;
-  commentContext?: { threadId: string | null };
-}
 
 interface AskUserArgs {
   question: string;
@@ -18,11 +13,7 @@ interface AskUserArgs {
  * The tool lets the agent ask the user a question and wait for a response,
  * presented via the UserInputTile in the chat UI.
  */
-export function createAskUserTool(
-  agentId: string,
-  broker: InteractionBroker,
-  registry?: { get(agentId: string): AskUserRegistryRecord | undefined },
-) {
+export function createAskUserTool(record: AgentRecord, broker: InteractionBroker) {
   return defineTool<AskUserArgs>('ask_user', {
     description: [
       'Ask the user a question and wait for their response.',
@@ -56,7 +47,7 @@ export function createAskUserTool(
     },
     overridesBuiltInTool: true,
     skipPermission: true,
-    handler: async (args: AskUserArgs): Promise<string> => {
+    handler: async (args: AskUserArgs, { toolCallId, signal }): Promise<string> => {
       const { question, choices, allow_freeform } = args;
       const allowFreeform = allow_freeform ?? true;
 
@@ -66,7 +57,10 @@ export function createAskUserTool(
       }
 
       try {
-        const response = await broker.requestUserInput(registry?.get(agentId) ?? agentId, {
+        const response = await broker.requestUserInput(record, {
+          // A reopened transcript knows the question by its tool call.
+          requestId: toolCallId,
+          signal,
           question,
           choices,
           allowFreeform,

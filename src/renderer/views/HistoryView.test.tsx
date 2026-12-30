@@ -24,14 +24,14 @@ function fixture() {
   const space = (id: string): Space => ({
     id, description: id, body: null, raw_text: null, client: null, due_at: null, due_at_utc: null,
     recurrence: null, completed_at: restored.has(id) ? null : '2026-09-10T12:00:00Z',
-    folder: null, session_id: null, source_skill_id: null, attachments: [],
+    folder: null, source_skill_id: null, attachments: [],
     status: restored.has(id) ? 'captured' : 'done', created_at: '2026-09-09T12:00:00Z', updated_at: '2026-09-10T12:00:00Z',
   });
   const row = (id: string): ActivityRow => ({
     key: `${restored.has(id) ? 'event' : 'space'}-${id}`,
     kind: restored.has(id) ? 'event' : 'space', spaceId: restored.has(id) ? null : id,
     title: id, at: Date.parse('2026-09-10T12:00:00Z'), icon: '', variant: 'completed',
-    client: null, agentCount: 0, hasSession: false, duration: '', rescheduled: 0,
+    client: null, agentCount: 0, duration: '', rescheduled: 0,
   });
   const agent = (agentId: string): AgentListAllItem => ({
     agentId, sessionId: agentId, spaceId: 'later-note', status: 'completed', summary: '',
@@ -55,16 +55,18 @@ function fixture() {
       items: [row(request.cursor ? 'later-note' : 'first-note')], total: 4,
       nextCursor: request.cursor ? null : 'NEXT', offset: request.cursor ? 2 : 0,
     })),
-    getActiveSessions: vi.fn().mockResolvedValue([]),
+    getPendingInteractions: vi.fn().mockResolvedValue({ approvals: [], userInputs: [], elicitations: [], sandboxBlocks: [] }),
     listAllCanvasArtifacts: vi.fn().mockResolvedValue({ artifacts: [] }),
     listCanvasArtifacts: vi.fn().mockResolvedValue({ artifacts: [] }),
     setSetting: vi.fn().mockResolvedValue(null),
     unarchive: vi.fn(async (id: string) => { restored.add(id); return space(id); }),
-    onSpaceIndexChanged: (callback: typeof indexChanged) => { indexChanged = callback; },
-    onAgentStatusChanged: (callback: typeof agentChanged) => { agentChanged = callback; },
+    onSpaceIndexChanged: (callback: typeof indexChanged) => { indexChanged = callback; return () => {}; },
+    onAgentStatusChanged: (callback: typeof agentChanged) => { agentChanged = callback; return () => {}; },
     onAgentApprovalNeeded: vi.fn(), onAgentApprovalResolved: vi.fn(),
     onAgentYoloChanged: vi.fn(), onAgentRemoteChanged: vi.fn(),
-    onAgentPresenceStarted: vi.fn(), onAgentPresenceEnded: vi.fn(),
+    onAgentUserInputRequested: vi.fn(), onAgentUserInputResolved: vi.fn(),
+    onAgentElicitationRequested: vi.fn(), onAgentElicitationResolved: vi.fn(),
+    onAgentSandboxBlocked: vi.fn(), onAgentSandboxResolved: vi.fn(),
     onAgentCompleted: vi.fn(), onSpaceProcessed: vi.fn(), onSpaceTitleUpdated: vi.fn(),
     onRecurrenceApplied: vi.fn(), onSkillsChanged: vi.fn(),
     onCanvasArtifactPublished: vi.fn(), onWorkspaceChanged: vi.fn(), onSpaceDeleted: vi.fn(),
@@ -100,27 +102,6 @@ afterEach(async () => {
 });
 
 describe('tracked desktop reads and live activity', () => {
-  it('shares diagnostics and history query limits across tracked and raw API identities', async () => {
-    const { api, raw, tracked } = fixture();
-    installIpcBridge(tracked.api);
-    expect(getRefreshTimings(tracked.api)).toEqual([]);
-    expect(raw.listActivityPage).not.toHaveBeenCalled();
-    let finish!: () => void;
-    raw.listActivityPage.mockImplementationOnce(() => new Promise(resolve => {
-      finish = () => resolve({ items: [], total: 0, nextCursor: null, offset: 0 });
-    }));
-    const first = loadHistorySnapshot(tracked.api, 20);
-    const expanded = loadHistorySnapshot(api, 60);
-    expect(raw.listActivityPage).toHaveBeenCalledTimes(1);
-    finish();
-    await Promise.all([first, expanded]);
-    expect(raw.listActivityPage.mock.calls.map(([request]) => request?.limit)).toEqual([20, 60]);
-    const timings = getRefreshTimings(api);
-    expect(timings).toEqual([expect.objectContaining({ collection: 'history', requests: 2, failures: 0 })]);
-    expect(getRefreshTimings(tracked.api)).toEqual(timings);
-    expect(raw.listActivityPage).toHaveBeenCalledTimes(2);
-  });
-
   it('shares flights and page cursors across the shell tracker, React API, events and visibility', async () => {
     const { api, raw, tracked, fireIndex, fireAgent } = fixture();
     let visible = true;
@@ -134,10 +115,11 @@ describe('tracked desktop reads and live activity', () => {
     expect(raw.listSpacePage).toHaveBeenCalledTimes(1);
     expect(raw.listAgentPage).toHaveBeenCalledTimes(1);
     expect(raw.listActivityPage).toHaveBeenCalledTimes(1);
+    expect(getRefreshTimings(tracked.api)).toEqual(getRefreshTimings(api));
     await Promise.all([
-      loadSpacesSnapshot(getAPI(), { cursor: 'NEXT', invalidate: true }),
-      loadAgentsSnapshot(getAPI(), { cursor: 'NEXT', invalidate: true }),
-      loadHistorySnapshot(getAPI(), 60, { cursor: 'NEXT', invalidate: true }),
+      loadSpacesSnapshot(getAPI(), { cursor: 'NEXT' }),
+      loadAgentsSnapshot(getAPI(), { cursor: 'NEXT' }),
+      loadHistorySnapshot(getAPI(), { cursor: 'NEXT' }),
     ]);
     fireIndex();
     fireAgent();
@@ -177,12 +159,13 @@ describe('tracked desktop reads and live activity', () => {
     await loadHistorySnapshot(tracked.api);
     let restore: Promise<unknown> | undefined;
     root = createRoot(container);
-    await act(async () => root!.render(<HistoryView onCardClick={vi.fn()}
-      onUnarchive={id => { restore = restoreSpace(tracked.api, id); }} />));
+    await act(async () => root!.render(<HistoryView actions={{
+      onOpen: vi.fn(), onRestore: id => { restore = restoreSpace(tracked.api, id); },
+    }} />));
     await act(async () => container.querySelector<HTMLButtonElement>('.list-navigation button')!.click());
-    expect(raw.listActivityPage).toHaveBeenLastCalledWith({ cursor: 'NEXT', limit: 60 });
+    expect(raw.listActivityPage).toHaveBeenLastCalledWith({ cursor: 'NEXT' });
     expect(container.querySelector('[data-id="later-note"]')).not.toBeNull();
-    const button = container.querySelector<HTMLButtonElement>('[aria-label="Restore later-note to Spaces"]')!;
+    const button = container.querySelector<HTMLButtonElement>('[aria-label="Move later-note back to Spaces"]')!;
     expect(button).not.toBeNull();
     if (source === 'local restore') {
       await act(async () => { button.click(); await restore; });
@@ -194,10 +177,63 @@ describe('tracked desktop reads and live activity', () => {
       });
     }
     expect(raw.unarchive).toHaveBeenCalledExactlyOnceWith('later-note');
-    expect(container.querySelector('[aria-label="Restore later-note to Spaces"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Move later-note back to Spaces"]')).toBeNull();
     expect(container.querySelector('[data-virtual-id="event-later-note"]')).not.toBeNull();
     expect(historyStore.getState().page?.offset).toBe(2);
     expect(raw.listActivityPage.mock.calls.map(([request]) => request?.cursor)).toEqual([undefined, 'NEXT', 'NEXT']);
     expect(container.querySelector('.list-navigation button')?.textContent).toBe('Previous');
+  });
+});
+
+describe('Activity', () => {
+  const install = (listActivityPage: WhimAPI['listActivityPage']): WhimAPI => {
+    const api = { ...fixture().api, listActivityPage };
+    vi.stubGlobal('whimAPI', api);
+    installIpcBridge(api);
+    return api;
+  };
+  const show = async (): Promise<void> => {
+    root = createRoot(container);
+    await act(async () => root!.render(<HistoryView actions={{ onOpen: vi.fn(), onRestore: vi.fn() }} />));
+  };
+  const row = (id: string, at: Date): ActivityRow => ({
+    key: id, kind: 'space', spaceId: id, title: id, at: at.getTime(), icon: '✓', variant: 'completed',
+    client: null, agentCount: 0, duration: '', rescheduled: 0,
+  });
+
+  it('starts each day with its name', async () => {
+    const now = new Date(2026, 4, 20, 15);
+    vi.setSystemTime(now);
+    fixture();
+    historyStore.setPage({
+      items: [
+        row('a', new Date(2026, 4, 20, 9)), row('b', new Date(2026, 4, 20, 8)),
+        row('c', new Date(2026, 4, 19, 23)), row('d', new Date(2026, 4, 17, 12)),
+      ],
+      total: 4, nextCursor: null,
+    });
+    await show();
+    const lines = [...container.querySelectorAll('.activity-day-heading, .activity-row-title')].map(node => node.textContent);
+    expect(lines).toEqual(['Today', 'a', 'b', 'Yesterday', 'c', 'Sun, May 17', 'd']);
+  });
+
+  it('says it is loading, then that there is nothing yet', async () => {
+    const api = install(async () => ({ items: [], total: 0, nextCursor: null }));
+    await show();
+    expect(container.textContent).toContain('Loading…');
+    expect(container.textContent).not.toContain('Nothing here yet');
+    await act(() => loadHistorySnapshot(api));
+    expect(container.textContent).toContain('Nothing here yet');
+  });
+
+  it('offers to try again when it could not load', async () => {
+    const read = vi.fn(async () => ({ items: [row('later', new Date())], total: 1, nextCursor: null }));
+    const api = install(read.mockRejectedValueOnce(new Error('database is locked')));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await show();
+    await act(() => loadHistorySnapshot(api));
+    expect(container.querySelector('[role=alert]')?.textContent).toContain("whim couldn't load your activity");
+    await act(async () => container.querySelector<HTMLButtonElement>('.empty-state-cta')!.click());
+    expect(container.querySelector('.activity-row-title')?.textContent).toBe('later');
   });
 });

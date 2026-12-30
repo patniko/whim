@@ -3,38 +3,16 @@
 // rest of the app (app.ts, mount.tsx) depends on the canvas contract, not on the
 // editor implementation underneath (now Milkdown / ProseMirror).
 
-export const ANCHOR_KINDS = ['text', 'code', 'tableCell'] as const;
-export type AnchorKind = (typeof ANCHOR_KINDS)[number];
+import type { CommentThread, TextAnchor } from '../../shared/canvas-document';
+import type { SandboxBlock, SandboxDecision } from '../../shared/chat-types';
 
-/**
- * Content-addressable anchor: identifies a span of text by the quote plus a
- * little surrounding context, so it can self-repair after edits without storing
- * absolute offsets.
- */
-export type TextAnchor = {
-  kind?: AnchorKind;
-  prefix?: string;
-  suffix?: string;
-};
+export type { CommentThread, TextAnchor };
 
 export type CommentThreadAnchor = {
   threadId: string;
 };
 
 export type Anchor = TextAnchor | CommentThreadAnchor;
-
-export type Comment = {
-  body: string;
-  updatedAt: string;
-};
-
-export type CommentThread = {
-  id: string;
-  quote: string;
-  comments: Comment[];
-  anchor: TextAnchor;
-  resolvedAt?: string;
-};
 
 /**
  * A user known to the host. The full set is the mention roster; the subset that
@@ -74,6 +52,8 @@ export type CanvasAgentInteraction =
       permissionKind: string;
       intention?: string;
       path?: string;
+      /** Exactly what will happen, such as the full command. */
+      detail?: string;
       responded?: boolean;
       approved?: boolean;
     }
@@ -95,6 +75,7 @@ export type CanvasAgentInteraction =
       message: string;
       requestedSchema?: any;
       mode?: 'form' | 'url';
+      url?: string;
       elicitationSource?: string;
       responded?: boolean;
       action?: 'accept' | 'decline' | 'cancel';
@@ -104,17 +85,10 @@ export type CanvasAgentInteraction =
       kind: 'sandbox_block';
       agentId: string;
       requestId: string;
-      source: 'permission' | 'pre-tool' | 'post-tool-shell';
-      blockKind: 'read' | 'write' | 'shell' | 'mcp' | 'url' | 'web-fetch';
-      toolName?: string;
-      target: string;
-      intention?: string;
-      allowedDecisions?: Array<'allow-once' | 'allow-for-session' | 'disable'>;
-      layer?: string;
-      personaHandle?: string;
+      blockKind: SandboxBlock['kind'];
       responded?: boolean;
-      decision?: 'allow-once' | 'allow-for-session' | 'disable';
-    };
+      decision?: SandboxDecision;
+    } & Omit<SandboxBlock, 'kind'>;
 
 /** Host-provided regex highlight. Not serialized back to markdown. */
 export type CanvasDecoration = {
@@ -124,39 +98,4 @@ export type CanvasDecoration = {
   pattern: RegExp;
 };
 
-export type UserMentionEvent = {
-  lineMarkdown: string;
-  lineNumber: number;
-  userId: string;
-};
-
-export type CommentChange =
-  | {
-      kind: 'added';
-      comment: Comment;
-      mentionedUserIds: string[];
-      thread: CommentThread;
-      threadId: string;
-    }
-  | {
-      kind: 'edited';
-      comment: Comment;
-      previousBody: string;
-      mentionedUserIds: string[];
-      thread: CommentThread;
-      threadId: string;
-    }
-  | {
-      kind: 'deleted';
-      comment: Comment;
-      thread: CommentThread;
-      threadId: string;
-    };
-
 export type CommentTrigger = 'hover-or-caret' | 'caret';
-
-/** A reference to a custom-protocol resource link discovered in the document. */
-export type DocumentResourceReference = {
-  protocol: string;
-  url: string;
-};

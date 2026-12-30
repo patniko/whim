@@ -9,7 +9,7 @@ const releaseWorkflow = yaml.load(
 );
 
 function checkoutRef(jobName) {
-  const checkout = releaseWorkflow.jobs[jobName].steps.find((step) => step.uses === 'actions/checkout@v4');
+  const checkout = releaseWorkflow.jobs[jobName].steps.find((step) => step.uses?.startsWith('actions/checkout@'));
   return checkout?.with?.ref;
 }
 
@@ -25,5 +25,14 @@ test('every downstream release checkout uses the immutable preflight SHA', () =>
   const immutableRef = '${{ needs.preflight.outputs.commit_sha }}';
   for (const job of ['validate-mac-package', 'release-mac', 'release-win']) {
     assert.equal(checkoutRef(job), immutableRef, `${job} must check out the validated SHA`);
+  }
+});
+
+test('the package checks load files that whim still has', () => {
+  for (const script of fs.readdirSync(__dirname).filter((name) => name.endsWith('.js') && !name.endsWith('.test.js'))) {
+    const code = fs.readFileSync(path.join(__dirname, script), 'utf8');
+    for (const [, file] of code.matchAll(/dist\/main\/([\w/-]+)/g)) {
+      assert.ok(fs.existsSync(path.join(__dirname, '..', 'src', 'main', `${file}.ts`)), `${script} uses src/main/${file}.ts`);
+    }
   }
 });

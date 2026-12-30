@@ -2,21 +2,20 @@ const STYLE_ID = 'mk-spacesboard-style';
 
 const seedSpaces = [
   { id: 'q3-report', title: 'Send Q3 report to Acme Corp', status: 'captured' },
-  { id: 'auth-refactor', title: 'Refactor auth module', status: 'in_progress', agent: true },
+  { id: 'auth-refactor', title: 'Refactor auth module', status: 'captured', agent: true },
   { id: 'offsite-venue', title: 'Book venue for offsite', status: 'captured' },
   { id: 'release-notes', title: 'Write release notes', status: 'done' }
 ];
 
 const seedActivity = [
   { time: '09:18', icon: '+', text: "Created 'Book venue for offsite'" },
-  { time: '09:31', icon: '⚡', text: "Agent run started for 'Refactor auth module'" },
+  { time: '09:31', icon: '⚡', text: "Worker started for 'Refactor auth module'" },
   { time: '09:46', icon: '✓', text: "Completed 'Write release notes'" }
 ];
 
 const statusMeta = {
-  captured: { label: 'captured', icon: '○', action: 'Start', logIcon: '⚡', logVerb: 'Started' },
-  in_progress: { label: 'in progress', icon: '⚡', action: 'Complete', logIcon: '✓', logVerb: 'Completed' },
-  done: { label: 'done', icon: '✓', action: 'Reopen', logIcon: '↻', logVerb: 'Reopened' }
+  captured: { label: 'to do', icon: '', action: 'Complete', logIcon: '✓', logVerb: 'Completed' },
+  done: { label: 'done', icon: '✓', action: 'Restore', logIcon: '↻', logVerb: 'Restored' }
 };
 
 function injectStyle() {
@@ -33,7 +32,6 @@ function injectStyle() {
   #widget-spaces-board .spaces-list { display: grid; gap: 9px; align-content: start; }
   #widget-spaces-board .space-card { position: relative; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 9px; align-items: start; padding: 11px; transition: opacity .18s ease, transform .18s ease, border-color .18s ease; }
   #widget-spaces-board .space-card.done { opacity: .62; }
-  #widget-spaces-board .space-card.in_progress { border-color: rgba(120, 160, 255, .45); box-shadow: 0 0 0 1px rgba(120, 160, 255, .08) inset; }
   #widget-spaces-board .status-toggle { width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--whim-border); background: rgba(255,255,255,.04); color: var(--whim-text-dim); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; margin-top: 1px; transition: transform .16s ease, background .16s ease, border-color .16s ease; }
   #widget-spaces-board .status-toggle:hover { transform: scale(1.08); border-color: var(--whim-accent); background: rgba(255,255,255,.08); }
   #widget-spaces-board .space-main { min-width: 0; }
@@ -81,9 +79,7 @@ function escapeHtml(value) {
 }
 
 function nextStatus(status) {
-  if (status === 'captured') return 'in_progress';
-  if (status === 'in_progress') return 'done';
-  return 'captured';
+  return status === 'captured' ? 'done' : 'captured';
 }
 
 export function init(el) {
@@ -101,19 +97,20 @@ export function init(el) {
         <div class="win-body">
           <div class="tabs" aria-label="Sections">
             <span class="tab active">Spaces</span>
+            <span class="tab">Skills</span>
             <span class="tab">Workers</span>
-            <span class="tab">Past</span>
+            <span class="tab">Activity</span>
           </div>
           <div class="spaces-layout">
             <div>
               <div class="spaces-list" data-spaces></div>
               <form class="add-space" data-add-form>
-                <input class="field" data-add-input maxlength="54" placeholder="+ Capture a new Space" aria-label="New Space title">
+                <input class="field" data-add-input maxlength="54" placeholder="What needs to get done?" aria-label="New space">
                 <button class="btn btn-primary btn-sm" type="submit">Add</button>
               </form>
             </div>
             <aside class="timeline-panel" aria-label="Activity timeline">
-              <div class="timeline-head"><span class="timeline-title">Activity log</span><span class="live-dot" title="Live"></span></div>
+              <div class="timeline-head"><span class="timeline-title">Activity</span><span class="live-dot" title="Live"></span></div>
               <div class="timeline" data-timeline></div>
             </aside>
           </div>
@@ -132,14 +129,14 @@ export function init(el) {
   function renderSpaces(changedId) {
     spacesEl.innerHTML = state.spaces.map(space => {
       const meta = statusMeta[space.status];
-      const runningChip = space.status === 'in_progress' && space.agent ? '<span class="agent-chip">⚡ running agent</span>' : '';
+      const runningChip = space.status === 'captured' && space.agent ? '<span class="agent-chip">⚡ worker running</span>' : '';
       return `
         <div class="card space-card ${space.status} ${changedId === space.id ? 'fade-in' : ''}" data-id="${space.id}">
           <button class="status-toggle" data-cycle="${space.id}" aria-label="${meta.action} ${escapeHtml(space.title)}" title="${meta.action}">${meta.icon}</button>
           <div class="space-main">
             <div class="space-title-row"><span class="space-title">${escapeHtml(space.title)}</span></div>
             <div class="space-meta">
-              <span class="badge ${space.status === 'captured' ? 'captured' : space.status === 'in_progress' ? 'running' : 'done'}">${space.status === 'in_progress' ? '⚡ ' : ''}${meta.label}</span>
+              <span class="badge ${space.status}">${meta.label}</span>
               ${runningChip}
               <span class="cycle-hint">click to ${meta.action.toLowerCase()}</span>
             </div>
@@ -177,7 +174,6 @@ export function init(el) {
 
     const previous = space.status;
     space.status = nextStatus(space.status);
-    space.agent = space.status === 'in_progress' && (space.agent || previous === 'captured');
 
     const meta = statusMeta[previous];
     renderSpaces(space.id);

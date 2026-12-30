@@ -37,14 +37,9 @@ test('rejects a preload that requires a bare package', () => {
   assert.throws(() => assertPreloadSelfContained(file), /js-yaml/);
 });
 
-test('allows the other modules the sandbox provides', () => {
-  const file = fixture('require("events"); require("url"); require("timers");');
-  assert.doesNotThrow(() => assertPreloadSelfContained(file));
-});
-
-test('allows node: prefixed built-ins', () => {
-  const file = fixture('require("node:events"); require("node:url");');
-  assert.doesNotThrow(() => assertPreloadSelfContained(file));
+test('rejects the Node shims that Electron 45 removed from the sandbox', () => {
+  const file = fixture('require("events"); require("node:url");');
+  assert.throws(() => assertPreloadSelfContained(file), /'events', 'node:url'/);
 });
 
 /*
@@ -134,7 +129,7 @@ test('editor, chat and settings are actual non-initial split outputs', async () 
     const result = await esbuild.build(options);
     const manifest = writeAssetManifest(result, options);
     const initial = new Set(manifest.initial);
-    for (const entry of ['canvas/mount.tsx', 'chat/mount.tsx', 'settings/controls.ts', 'settings/font-picker.ts']) {
+    for (const entry of ['canvas/mount.tsx', 'chat/mount.tsx', 'settings/controls.ts']) {
       const output = Object.entries(result.metafile.outputs).find(([, value]) => value.entryPoint?.endsWith(entry));
       assert.ok(output, `No split output for ${entry}`);
       const relative = path.relative(directory, path.resolve(output[0])).split(path.sep).join('/');
@@ -146,7 +141,7 @@ test('editor, chat and settings are actual non-initial split outputs', async () 
     for (const [output, metadata] of Object.entries(result.metafile.outputs)) {
       const relative = path.relative(directory, path.resolve(output)).split(path.sep).join('/');
       if (initial.has(relative)) {
-        assert.ok(!Object.keys(metadata.inputs).some(input => /settings\/(?:controls|template)\.ts$/.test(input)),
+        assert.ok(!Object.keys(metadata.inputs).some(input => /settings\/(?:controls|template|font-picker)\.ts$/.test(input)),
           'Settings controls or markup leaked into the initial graph');
       }
     }

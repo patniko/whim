@@ -89,6 +89,12 @@ describe('renderTemplate', () => {
     expect(html).toBe('Q:one Q:two ');
   });
 
+  it('shows braces in the data as they are, wherever they are filled in', () => {
+    const data = { title: 'Use {{secret}}', secret: 'x', rows: [{ text: '{{#rows}}{{secret}}{{/rows}}' }, { text: '{{.}}' }] };
+    expect(renderTemplate('{{title}}|{{#rows}}{{text}};{{/rows}}', data))
+      .toBe('Use {{secret}}|{{#rows}}{{secret}}{{/rows}};{{.}};');
+  });
+
   it('renders a missing token as empty rather than leaving template syntax visible', () => {
     expect(renderTemplate('<p>{{nope}}</p>', {})).toBe('<p></p>');
   });

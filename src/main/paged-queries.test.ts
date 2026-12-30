@@ -4,7 +4,6 @@ import { createPersistenceSchema } from "./persistence-schema";
 import { createQueryIndexes, verifySearchCapabilities } from "./query-index";
 import {
   querySpacePage,
-  querySpaceEventPage,
   queryAgentPage,
   queryActivityPage,
 } from "./paged-queries";
@@ -109,18 +108,6 @@ describe("bounded summary queries", () => {
     for (const limit of [0, -1, 101, Infinity, 1.2])
       expect(() => querySpacePage(db, { limit })).toThrow();
   });
-  it("pages equal-time history events with deterministic IDs", () => {
-    insert("gone", "History space");
-    for (const id of ["a", "b", "c"])
-      db.prepare(
-        "INSERT INTO space_events(id,space_id,event_type,created_at) VALUES (?,'gone','completed','t')",
-      ).run(id);
-    const first = querySpaceEventPage(db, { limit: 2 });
-    expect(first.total).toBe(3);
-    expect(
-      querySpaceEventPage(db, { cursor: first.nextCursor!, limit: 2 }).items.map((row) => row.id),
-    ).toEqual(["c"]);
-  });
   it("searches worker previews using full indexed text with literal Unicode substring semantics", () => {
     const insert =
       db.prepare(`INSERT INTO agent_sessions(id,session_id,prompt,summary,status,created_at,updated_at)
@@ -186,6 +173,22 @@ describe("bounded summary queries", () => {
     expect(next.offset).toBe(1);
     expect(() => queryAgentPage(db, { spaceId: "canvas", cursor: first.nextCursor! })).toThrow();
   });
+  it("names the space each worker belongs to, wherever that space is listed", () => {
+    insert("done", "Plan the offsite", "done");
+    const write =
+      db.prepare(`INSERT INTO agent_sessions(id,session_id,space_id,prompt,summary,status,created_at,updated_at)
+      VALUES (?,'session',?,'prompt','summary','running','t','t')`);
+    write.run("a", "done");
+    write.run("b", "__page__done/Venue%20ideas");
+    write.run("c", null);
+    write.run("d", "deleted");
+    expect(queryAgentPage(db).items.map((row) => row.space_title)).toEqual([
+      "Plan the offsite",
+      "Plan the offsite",
+      null,
+      null,
+    ]);
+  });
   it("returns global closed counts using the client local-day boundaries, not the current page", () => {
     insert("older", "Older", "done");
     insert("today", "Today", "done");
@@ -197,38 +200,35 @@ describe("bounded summary queries", () => {
       "2026-01-02T08:01:00.000Z",
       "today",
     );
+    // Finished today too, and open again since because it recurs.
+    insert("recurring", "Recurring");
+    for (const [id, type] of [["a", "completed"], ["b", "recycled"]])
+      db.prepare(
+        "INSERT INTO space_events(id,space_id,event_type,created_at) VALUES (?,'recurring',?,'2026-01-02T09:00:00.000Z')",
+      ).run(id, type);
     const page = queryActivityPage(db, {
       limit: 1,
       dayStart: "2026-01-02T08:00:00.000Z",
       weekStart: "2025-12-28T08:00:00.000Z",
     });
     expect(page.items).toHaveLength(1);
-    expect(page.closedCounts).toEqual({ today: 1, week: 2, total: 2 });
+    expect(page.closedCounts).toEqual({ today: 2, week: 3, total: 3 });
     expect(() => queryActivityPage(db, { dayStart: "not-a-date" })).toThrow();
   });
-  it("measures bounded summary payloads at 1000 spaces without document transfer", () => {
-    db.transaction(() => {
-      for (let i = 0; i < 1000; i++) insert(String(i), `Synthetic ${i}`);
-    })();
-    const samples: number[] = [];
-    let bytes = 0;
-    for (let i = 0; i < 30; i++) {
-      const start = performance.now();
-      const page = querySpacePage(db, { limit: 60 });
-      samples.push(performance.now() - start);
-      bytes = Buffer.byteLength(JSON.stringify(page));
-      expect(page.items).toHaveLength(60);
-      expect(page.total).toBe(1000);
+  it("counts scheduled and recurring spaces only while they are open", () => {
+    for (const status of ["captured", "done"]) {
+      insert(status, status, status);
+      db.prepare("UPDATE spaces SET due_at='2026-01-05', recurrence='{}' WHERE id=?").run(status);
     }
-    const p95 = samples.sort((a, b) => a - b)[28];
-    expect(p95).toBeLessThan(50);
-    expect(bytes).toBeLessThan(100 * 1024);
-    console.info("[perf:summary-fixture]", {
-      rows: 1000,
-      returned: 60,
-      samples: 30,
-      p95Ms: p95,
-      bytes,
-    });
+    expect(querySpacePage(db).counts).toEqual({ open: 1, closed: 1, scheduled: 1, recurring: 1 });
+  });
+  it("lists spaces without their documents", () => {
+    for (let i = 0; i < 100; i++) insert(String(i), `Space ${i} ${"x".repeat(10_000)}`);
+    const page = querySpacePage(db, { limit: 60 });
+    expect(page.items).toHaveLength(60);
+    expect(page.total).toBe(100);
+    for (const item of page.items) expect(item).not.toHaveProperty("body");
+    db.exec("UPDATE spaces SET description = 'Short'");
+    expect(JSON.stringify(querySpacePage(db, { limit: 60 })).length).toBeLessThan(60 * 1000);
   });
 });

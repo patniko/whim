@@ -1,54 +1,69 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useId } from 'react';
 import { createPortal } from 'react-dom';
-import type { Rect } from './geometry';
-import { useAnchoredPosition } from './floating';
+import { useAnchoredPosition, type FloatingAnchor } from './floating';
 import type { MentionCandidate } from './mentions';
 
 /**
- * `@`-mention suggestion popup. Selection/keyboard state is owned by the host
- * (so it can intercept Arrow/Enter/Escape before the editor consumes them); this
- * component is presentational.
+ * `@`-mention suggestion popup. The caret stays in the text, so its keyboard
+ * handling is with whoever shows it.
  */
 export function MentionPopup({
-  rect,
+  anchor,
   candidates,
   activeIndex,
   onSelect,
   onHover,
 }: {
-  rect: Rect;
+  anchor: FloatingAnchor;
   candidates: MentionCandidate[];
   activeIndex: number;
   onSelect: (handle: string) => void;
   onHover: (index: number) => void;
 }) {
+  const id = useId();
   // Anchored just below the caret, flipped above + clamped to stay on screen.
-  const { ref, style } = useAnchoredPosition(rect, { placement: 'below', align: 'start', gap: 4 });
+  const { ref, style } = useAnchoredPosition(anchor, { placement: 'below', align: 'start', gap: 4, hideOutOfView: true });
 
   useEffect(() => {
-    const el = ref.current?.querySelector<HTMLElement>(`[data-idx="${activeIndex}"]`);
-    el?.scrollIntoView({ block: 'nearest' });
-  }, [ref, activeIndex]);
+    document.getElementById(`${id}-${activeIndex}`)?.scrollIntoView({ block: 'nearest' });
+    // A screen reader follows the text field, so that has to say which agent is active.
+    const field = document.activeElement;
+    field?.setAttribute('aria-controls', id);
+    field?.setAttribute('aria-activedescendant', `${id}-${activeIndex}`);
+    return () => {
+      field?.removeAttribute('aria-controls');
+      field?.removeAttribute('aria-activedescendant');
+    };
+  }, [id, activeIndex]);
 
-  if (candidates.length === 0) return null;
-
-  const popup = (
-    <div className="md-mention-popup" style={style} ref={ref} onMouseDown={(e) => e.preventDefault()}>
+  return createPortal(
+    <div
+      ref={ref}
+      id={id}
+      className="md-mention-popup"
+      style={style}
+      role="listbox"
+      aria-label="Agents"
+      onMouseDown={(e) => e.preventDefault()}
+    >
       {candidates.map((c, i) => (
         <button
           key={c.handle}
-          data-idx={i}
+          id={`${id}-${i}`}
+          type="button"
+          role="option"
+          aria-selected={i === activeIndex}
+          tabIndex={-1}
           className={`md-mention-item${i === activeIndex ? ' active' : ''}`}
           onMouseEnter={() => onHover(i)}
           onClick={() => onSelect(c.handle)}
         >
-          <span className="md-mention-emoji">{c.emoji || '🤖'}</span>
+          <span className="md-mention-emoji" aria-hidden>{c.emoji || '🤖'}</span>
           <span className="md-mention-handle">@{c.handle}</span>
           {c.model && <span className="md-mention-model">{c.model}</span>}
         </button>
       ))}
-    </div>
+    </div>,
+    document.body,
   );
-
-  return typeof document === 'undefined' ? popup : createPortal(popup, document.body);
 }

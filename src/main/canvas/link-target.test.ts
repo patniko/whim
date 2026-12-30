@@ -9,14 +9,17 @@
  */
 import { describe, it, expect } from 'vitest';
 import * as path from 'path';
+import { pathToFileURL } from 'url';
 
 import { resolveLinkTarget } from './link-target';
 
-const BASE = '/workspace/spaces/notes';
+// Resolved, so it has a drive letter on Windows like any real path there.
+const WORKSPACE = path.resolve('/workspace');
+const BASE = path.join(WORKSPACE, 'spaces', 'notes');
 
 /** Only markdown under the workspace counts as a canvas. */
 const isWorkspaceMdFile = (filePath: string) =>
-  filePath.startsWith('/workspace/') && filePath.endsWith('.md');
+  filePath.startsWith(WORKSPACE + path.sep) && filePath.endsWith('.md');
 
 const ctx = { baseDir: BASE, isWorkspaceMdFile };
 
@@ -60,25 +63,27 @@ describe('resolveLinkTarget', () => {
     });
   });
 
-  it('decodes percent-encoded relative paths', () => {
-    expect(resolveLinkTarget('my%20notes.md', ctx)).toEqual({
-      kind: 'canvas',
-      filePath: path.join(BASE, 'my notes.md'),
-    });
+  it.each([
+    ['my%20notes.md', 'my notes.md'],
+    ['100%25%20done.md', '100% done.md'],
+    ['100% done.md', '100% done.md'],
+    ['a%2520b.md', 'a%20b.md'],
+  ])('decodes %s once', (url, name) => {
+    expect(resolveLinkTarget(url, ctx)).toEqual({ kind: 'canvas', filePath: path.join(BASE, name) });
   });
 
   it('resolves an absolute path', () => {
-    expect(resolveLinkTarget('/workspace/other/plan.md', ctx)).toEqual({
-      kind: 'canvas',
-      filePath: '/workspace/other/plan.md',
-    });
+    const filePath = path.join(WORKSPACE, 'other', 'plan.md');
+    expect(resolveLinkTarget(filePath, ctx)).toEqual({ kind: 'canvas', filePath });
   });
 
   it('resolves a file:// URL', () => {
-    expect(resolveLinkTarget('file:///workspace/other/plan.md', ctx)).toEqual({
-      kind: 'canvas',
-      filePath: '/workspace/other/plan.md',
-    });
+    const filePath = path.join(WORKSPACE, 'other', '50% plan #2.md');
+    expect(resolveLinkTarget(pathToFileURL(filePath).href, ctx)).toEqual({ kind: 'canvas', filePath });
+  });
+
+  it('does not take a heading in the same document for a file', () => {
+    expect(resolveLinkTarget('#section', ctx)).toEqual({ kind: 'none', reason: 'unresolved' });
   });
 
   it('treats a non-markdown file as a plain file', () => {
@@ -89,10 +94,8 @@ describe('resolveLinkTarget', () => {
   });
 
   it('treats markdown outside the workspace as a plain file', () => {
-    expect(resolveLinkTarget('/elsewhere/notes.md', ctx)).toEqual({
-      kind: 'file',
-      filePath: '/elsewhere/notes.md',
-    });
+    const filePath = path.resolve('/elsewhere/notes.md');
+    expect(resolveLinkTarget(filePath, ctx)).toEqual({ kind: 'file', filePath });
   });
 
   it('resolves nothing for a relative link with no base directory', () => {

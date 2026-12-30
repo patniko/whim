@@ -1,282 +1,129 @@
-import { BrowserWindow, Notification } from 'electron';
+import { BrowserWindow } from 'electron';
+import { showNotification, type NotificationButton } from '../notifications';
 import { mirrorRendererEvent } from '../web/event-hub';
+import { getMainWindow, showMainWindow } from '../window-manager';
 import { assertWorkspaceContext, workspaceCallback } from '../workspace-context';
+import type { ChatEvent } from '../../shared/chat-types';
+import type { IpcEventArgs, IpcEventChannel } from '../../shared/ipc-contract';
 
-export interface ApprovalNotificationOptions {
+interface Prompt {
   agentId: string;
   requestId: string;
+}
+
+export interface ApprovalNotificationOptions extends Prompt {
   permissionKind: string;
   intention?: string;
   path?: string;
+  /** Exactly what would happen, such as the full command. */
+  detail?: string;
   onApprove?: () => void;
   onDeny?: () => void;
 }
 
-export interface SandboxBlockNotificationOptions {
-  agentId: string;
-  requestId: string;
+export interface SandboxBlockNotificationOptions extends Prompt {
   kind: string;
   target: string;
   intention?: string;
   onAllowOnce?: () => void;
 }
 
-export interface UserInputNotificationOptions {
-  agentId: string;
-  requestId: string;
+export interface UserInputNotificationOptions extends Prompt {
   question?: string;
 }
 
-export interface ElicitationNotificationOptions {
-  agentId: string;
-  requestId: string;
+export interface ElicitationNotificationOptions extends Prompt {
   message?: string;
 }
 
-/** Escape XML special characters for use in Windows toast XML. */
-function escapeXml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
 /**
- * Build Windows Toast XML with optional action buttons.
- * On Windows, Electron's Notification `actions` property is ignored —
- * `toastXml` is the only way to show interactive buttons.
+ * Whether a notification shows all of this text. A long one is cut off, and
+ * then nobody could tell what they would be agreeing to.
  */
-export function buildToastXml(
-  title: string,
-  body: string,
-  actions?: { label: string; argument: string }[],
-): string {
-  const actionsXml = actions?.length
-    ? `<actions>${actions.map(a =>
-        `<action content="${escapeXml(a.label)}" arguments="${escapeXml(a.argument)}" activationType="foreground"/>`
-      ).join('')}</actions>`
-    : '';
-
-  return `<toast launch="click" activationType="foreground">
-  <visual>
-    <binding template="ToastGeneric">
-      <text>${escapeXml(title)}</text>
-      <text>${escapeXml(body)}</text>
-    </binding>
-  </visual>
-  ${actionsXml}
-</toast>`;
+function fitsNotification(text: string): boolean {
+  return text.length <= 120 && !/\p{C}/u.test(text);
 }
 
 export class AgentNotifier {
-  /** Send an event to all renderer windows */
-  notifyRenderer(channel: string, ...args: any[]): void {
+  /** Takes down the notification of a prompt, by request id. */
+  private prompts = new Map<string, () => void>();
+
+  /** Send an event to every window and browser. What happens in a chat goes by the name of its agent. */
+  notifyRenderer<C extends IpcEventChannel>(channel: C, ...args: IpcEventArgs<C>): void;
+  notifyRenderer(channel: `chat:event:${string}`, event: ChatEvent): void;
+  notifyRenderer(channel: `subagent:changed:${string}`): void;
+  notifyRenderer(channel: string, payload?: unknown): void {
     assertWorkspaceContext();
+    const args = payload === undefined ? [] : [payload];
     mirrorRendererEvent(channel, ...args);
     for (const win of BrowserWindow.getAllWindows()) {
       win.webContents.send(channel, ...args);
     }
+    // Answered, wherever that happened, so there is nothing left to ask.
+    if (channel.endsWith('-resolved')) this.takeDown((payload as Prompt).requestId);
   }
 
-  /** Bring the first window to front and notify it of the click. */
-  private bringWindowToFront(agentId: string): void {
-    const win = BrowserWindow.getAllWindows()[0];
-    if (win) {
-      win.show();
-      win.focus();
-      win.webContents.send('notification:approval-clicked', { agentId });
-    }
-  }
-
-  /** Show native OS notification for permission approval when window is unfocused */
   showApprovalNotification(options: ApprovalNotificationOptions): void {
-    assertWorkspaceContext();
-    const wins = BrowserWindow.getAllWindows();
-    const anyFocused = wins.some(w => w.isFocused());
-    if (anyFocused) return;
-
-    const { agentId, permissionKind, intention, path, onApprove, onDeny } = options;
-
-    const kindLabel = permissionKind
-      .replace(/_/g, ' ')
-      .replace(/\b\w/g, c => c.toUpperCase());
-
-    const bodyParts: string[] = [kindLabel || 'An agent needs your permission to continue'];
-    if (intention) bodyParts.push(intention);
-    if (path) bodyParts.push(path);
-
-    const title = 'Approval Needed';
-    const body = bodyParts.join('\n');
-
-    const isWindows = process.platform === 'win32';
-
-    const notification = new Notification({
-      title,
-      body,
-      silent: false,
-      // macOS-only: action buttons via the actions property
-      ...(!isWindows ? {
-        actions: [
-          { type: 'button' as const, text: 'Approve' },
-          { type: 'button' as const, text: 'Deny' },
-        ],
-      } : {}),
-      // Windows-only: use toast XML for action buttons
-      ...(isWindows ? {
-        toastXml: buildToastXml(title, body, [
-          { label: 'Approve', argument: 'approve' },
-          { label: 'Deny', argument: 'deny' },
-        ]),
-      } : {}),
+    const { intention, path, detail, onApprove, onDeny } = options;
+    this.notifyPrompt(options, {
+      title: 'A worker needs your permission',
+      lines: [intention, detail ?? path],
+      buttons: open => [
+        detail && fitsNotification(detail)
+          ? { text: 'Approve', press: () => onApprove?.() }
+          : { text: 'Open', press: open },
+        { text: 'Deny', press: () => onDeny?.() },
+      ],
     });
-
-    notification.on('action', workspaceCallback((_event, index) => {
-      if (index === 0) {
-        onApprove?.();
-      } else {
-        onDeny?.();
-      }
-    }));
-
-    notification.on('click', workspaceCallback(() => {
-      this.bringWindowToFront(agentId);
-    }));
-
-    notification.show();
   }
 
-  /** Show native OS notification for a sandbox block event. */
   showSandboxBlockNotification(options: SandboxBlockNotificationOptions): void {
-    assertWorkspaceContext();
-    const wins = BrowserWindow.getAllWindows();
-    const anyFocused = wins.some(w => w.isFocused());
-    if (anyFocused) return;
-
-    const { agentId, kind, target, intention, onAllowOnce } = options;
-
-    const bodyParts: string[] = [`Blocked: ${kind}`];
-    if (intention) bodyParts.push(intention);
-    if (target) bodyParts.push(target);
-
-    const title = 'Sandbox Blocked';
-    const body = bodyParts.join('\n');
-
-    const isWindows = process.platform === 'win32';
-
-    const notification = new Notification({
-      title,
-      body,
-      silent: false,
-      ...(!isWindows ? {
-        actions: [
-          { type: 'button' as const, text: 'Allow Once' },
-          { type: 'button' as const, text: 'Open' },
-        ],
-      } : {}),
-      ...(isWindows ? {
-        toastXml: buildToastXml(title, body, [
-          { label: 'Allow Once', argument: 'allow-once' },
-          { label: 'Open', argument: 'open' },
-        ]),
-      } : {}),
+    const { target, intention, onAllowOnce } = options;
+    this.notifyPrompt(options, {
+      title: 'The sandbox stopped a worker',
+      lines: [intention, target],
+      buttons: open => [
+        ...(fitsNotification(target) ? [{ text: 'Allow once', press: () => onAllowOnce?.() }] : []),
+        { text: 'Open', press: open },
+      ],
     });
-
-    notification.on('action', workspaceCallback((_event, index) => {
-      if (index === 0) {
-        onAllowOnce?.();
-      } else {
-        this.bringWindowToFront(agentId);
-      }
-    }));
-
-    notification.on('click', workspaceCallback(() => {
-      this.bringWindowToFront(agentId);
-    }));
-
-    notification.show();
   }
 
-  /** Show native OS notification when an agent asks the user a question. */
   showUserInputNotification(options: UserInputNotificationOptions): void {
-    assertWorkspaceContext();
-    const wins = BrowserWindow.getAllWindows();
-    const anyFocused = wins.some(w => w.isFocused());
-    if (anyFocused) return;
-
-    const { agentId, question } = options;
-
-    const title = 'Question from Agent';
-    const body = question || 'An agent needs your input to continue.';
-
-    const isWindows = process.platform === 'win32';
-
-    const notification = new Notification({
-      title,
-      body,
-      silent: false,
-      ...(!isWindows ? {
-        actions: [
-          { type: 'button' as const, text: 'Open' },
-        ],
-      } : {}),
-      ...(isWindows ? {
-        toastXml: buildToastXml(title, body, [
-          { label: 'Open', argument: 'open' },
-        ]),
-      } : {}),
+    this.notifyPrompt(options, {
+      title: 'A worker has a question', lines: [options.question], buttons: open => [{ text: 'Answer', press: open }],
     });
-
-    notification.on('action', workspaceCallback(() => {
-      this.bringWindowToFront(agentId);
-    }));
-
-    notification.on('click', workspaceCallback(() => {
-      this.bringWindowToFront(agentId);
-    }));
-
-    notification.show();
   }
 
-  /** Show native OS notification when an agent needs elicitation input. */
   showElicitationNotification(options: ElicitationNotificationOptions): void {
-    assertWorkspaceContext();
-    const wins = BrowserWindow.getAllWindows();
-    const anyFocused = wins.some(w => w.isFocused());
-    if (anyFocused) return;
-
-    const { agentId, message } = options;
-
-    const title = 'Input Needed';
-    const body = message || 'An agent needs additional information to continue.';
-
-    const isWindows = process.platform === 'win32';
-
-    const notification = new Notification({
-      title,
-      body,
-      silent: false,
-      ...(!isWindows ? {
-        actions: [
-          { type: 'button' as const, text: 'Open' },
-        ],
-      } : {}),
-      ...(isWindows ? {
-        toastXml: buildToastXml(title, body, [
-          { label: 'Open', argument: 'open' },
-        ]),
-      } : {}),
+    this.notifyPrompt(options, {
+      title: 'A worker needs more information', lines: [options.message], buttons: open => [{ text: 'Answer', press: open }],
     });
+  }
 
-    notification.on('action', workspaceCallback(() => {
-      this.bringWindowToFront(agentId);
-    }));
+  /** Tell the user about a prompt they can't see. Clicking it opens the worker that asked. */
+  private notifyPrompt(
+    { agentId, requestId }: Prompt,
+    { title, lines, buttons }: {
+      title: string;
+      lines: Array<string | undefined>;
+      buttons: (open: () => void) => NotificationButton[];
+    },
+  ): void {
+    assertWorkspaceContext();
+    if (getMainWindow()?.isVisible() && BrowserWindow.getAllWindows().some(win => win.isFocused())) return;
+    const open = () => showMainWindow({ agentId });
+    const takeDown = showNotification(
+      { title, body: lines.filter(Boolean).join('\n') || 'Open whim to answer.' },
+      workspaceCallback(open),
+      buttons(open).map(({ text, press }) => ({ text, press: workspaceCallback(press) })),
+    );
+    this.takeDown(requestId);
+    this.prompts.set(requestId, takeDown);
+  }
 
-    notification.on('click', workspaceCallback(() => {
-      this.bringWindowToFront(agentId);
-    }));
-
-    notification.show();
+  private takeDown(requestId: string): void {
+    this.prompts.get(requestId)?.();
+    this.prompts.delete(requestId);
   }
 }

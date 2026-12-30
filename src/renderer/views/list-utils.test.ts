@@ -1,10 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
   timeAgo,
-  formatDueDate,
   basename,
+  dueInfo,
   humanizeToolName,
   describeApproval,
+  workerPlace,
 } from './list-utils';
 
 describe('list-utils', () => {
@@ -40,45 +41,10 @@ describe('list-utils', () => {
     });
   });
 
-  describe('formatDueDate', () => {
-    it('returns empty when no due dates', () => {
-      expect(formatDueDate(null, null)).toEqual({ text: '', overdue: false });
-    });
-
-    it('returns raw due_at text when no due_at_utc', () => {
-      expect(formatDueDate(null, 'sometime')).toEqual({ text: 'sometime', overdue: false });
-    });
-
-    it('formats due today when exactly now', () => {
-      vi.setSystemTime(new Date('2024-01-01T12:00:00Z'));
-      expect(formatDueDate('2024-01-01T12:00:00Z', null)).toEqual({ text: 'due today', overdue: false });
-      vi.useRealTimers();
-    });
-
-    it('formats overdue', () => {
-      vi.setSystemTime(new Date('2024-01-05T12:00:00Z'));
-      expect(formatDueDate('2024-01-03T12:00:00Z', null)).toEqual({ text: '2d overdue', overdue: true });
-      vi.useRealTimers();
-    });
-
-    it('formats tomorrow', () => {
-      vi.setSystemTime(new Date('2024-01-01T12:00:00Z'));
-      expect(formatDueDate('2024-01-02T12:00:00Z', null)).toEqual({ text: 'tomorrow', overdue: false });
-      vi.useRealTimers();
-    });
-
-    it('formats near-future days', () => {
-      vi.setSystemTime(new Date('2024-01-01T12:00:00Z'));
-      expect(formatDueDate('2024-01-04T12:00:00Z', null)).toEqual({ text: 'in 3d', overdue: false });
-      vi.useRealTimers();
-    });
-
-    it('formats far-future as date', () => {
-      vi.setSystemTime(new Date('2024-01-01T12:00:00Z'));
-      const result = formatDueDate('2024-02-15T12:00:00Z', null);
-      expect(result.overdue).toBe(false);
-      expect(result.text).toMatch(/Feb/);
-    });
+  it('shows a due date whim could not place the way it was typed', () => {
+    expect(dueInfo({ due_at: 'after the launch', due_at_utc: null })).toEqual({ label: 'after the launch', overdue: false });
+    expect(dueInfo({ due_at: null, due_at_utc: null }).label).toBe('');
+    expect(dueInfo({ due_at: 'Friday', due_at_utc: new Date().toISOString() }).label).toBe('today');
   });
 
   describe('basename', () => {
@@ -118,41 +84,22 @@ describe('list-utils', () => {
     });
   });
 
-  describe('describeApproval', () => {
-    it('describes file writes', () => {
-      const r = describeApproval({ permissionKind: 'file_write', path: '/etc/c' });
-      expect(r.label).toBe('Write to files');
-      expect(r.detail).toBe('/etc/c');
-    });
+  it('says what a worker wants, why, and exactly what it would run', () => {
+    const request = { agentId: 'a', requestId: 'r', permissionKind: 'shell', intention: 'Clean the build', path: '/repo' };
+    expect(describeApproval({ ...request, detail: 'rm -r build && npm ci' }))
+      .toEqual({ label: 'Run a command', reason: 'Clean the build', detail: 'rm -r build && npm ci' });
+    expect(describeApproval({ ...request, permissionKind: 'write' }).detail).toBe('/repo');
+    expect(describeApproval({ ...request, permissionKind: 'extension-env-access' }).label)
+      .toBe('Do something that needs your permission');
+  });
 
-    it('describes bash commands', () => {
-      const r = describeApproval({ permissionKind: 'bash_exec' });
-      expect(r.label).toBe('Execute a command');
-    });
-
-    // Note: preserves legacy app.ts behavior where `file_read` matches the
-    // 'file' branch first → "Write to files". Surgical migration intentionally
-    // keeps this; relabeling is out of scope.
-    it('treats file_read as a file-class permission (legacy parity)', () => {
-      const r = describeApproval({ permissionKind: 'file_read', path: '/a/b/c/d/e/f.txt' });
-      expect(r.label).toBe('Write to files');
-      expect(r.detail).toBe('…/d/e/f.txt');
-    });
-
-    it('describes a non-file read kind as "Read files"', () => {
-      const r = describeApproval({ permissionKind: 'read_path', path: '/a/b/c/d/e/f.txt' });
-      expect(r.label).toBe('Read files');
-      expect(r.detail).toBe('…/d/e/f.txt');
-    });
-
-    it('falls back to underscored kind', () => {
-      const r = describeApproval({ permissionKind: 'something_else' });
-      expect(r.label).toBe('something else');
-    });
-
-    it('uses intention when no path', () => {
-      const r = describeApproval({ permissionKind: 'x', intention: 'Read the README' });
-      expect(r.detail).toBe('Read the README');
-    });
+  it.each([
+    ['its space', 's1', 'Plan the offsite', 'Plan the offsite'],
+    ['a page of its space', '__page__s1/Venue%20ideas', 'Plan the offsite', 'Plan the offsite › Venue ideas'],
+    ['a space that was deleted', 's1', null, 'Deleted space'],
+    ['no space', '__workspace__', null, 'Workspace'],
+    ['a file', '__file__%2Fnotes%2Ftodo.md', null, 'todo.md'],
+  ])('names where a worker is when that is %s', (_where, spaceId, spaceTitle, place) => {
+    expect(workerPlace({ source: 'sdk', spaceId, spaceTitle })).toBe(place);
   });
 });

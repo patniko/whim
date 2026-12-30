@@ -1,4 +1,6 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useLayoutEffect } from 'react';
+import { Brain } from 'lucide-react';
+import { Chevron } from '../../views/Chevron';
 
 interface ReasoningTileProps {
   content: string;
@@ -8,40 +10,44 @@ interface ReasoningTileProps {
 export function ReasoningTile({ content, isStreaming }: ReasoningTileProps) {
   const [collapsed, setCollapsed] = useState(false);
   const contentRef = useRef<HTMLPreElement>(null);
+  // New text only pulls the box along while it is at its end, so scrolling back up in it works.
+  const atEnd = useRef(true);
 
-  // Auto-scroll to bottom when streaming and visible
-  useEffect(() => {
-    if (isStreaming && !collapsed && contentRef.current) {
-      contentRef.current.scrollTop = contentRef.current.scrollHeight;
-    }
+  useLayoutEffect(() => {
+    const box = contentRef.current;
+    if (isStreaming && !collapsed && box && atEnd.current) box.scrollTop = box.scrollHeight;
   }, [content, isStreaming, collapsed]);
 
   if (!content) return null;
 
   return (
     <div className="chat-reasoning-tile">
-      <div
+      <button
+        type="button"
         className="chat-reasoning-header"
         onClick={() => setCollapsed(!collapsed)}
-        role="button"
-        tabIndex={0}
+        aria-expanded={!collapsed}
       >
-        <span className={`chat-reasoning-icon ${isStreaming ? 'pulse' : ''}`}>🧠</span>
+        <Brain className={`chat-reasoning-icon ${isStreaming ? 'pulse' : ''}`} size={14} aria-hidden />
         <span className="chat-reasoning-label">
           {isStreaming ? 'Thinking…' : 'Thought process'}
         </span>
-        <span className={`chat-tool-chevron ${collapsed ? '' : 'expanded'}`}>
-          {collapsed ? '▸' : '▾'}
-        </span>
-      </div>
+        <Chevron open={!collapsed} />
+      </button>
 
-      {/* Content — visible by default, collapsible */}
-      <div className={`chat-reasoning-content-wrapper ${collapsed ? '' : 'expanded'}`}>
-        <pre ref={contentRef} className="chat-reasoning-content">
+      {!collapsed && (
+        <pre
+          ref={contentRef}
+          className="chat-reasoning-content"
+          onScroll={event => {
+            const box = event.currentTarget;
+            atEnd.current = box.scrollHeight - box.scrollTop - box.clientHeight < 8;
+          }}
+        >
           {content}
-          {isStreaming && <span className="chat-reasoning-cursor">▍</span>}
+          {isStreaming && <span className="chat-reasoning-cursor" aria-hidden="true">▍</span>}
         </pre>
-      </div>
+      )}
     </div>
   );
 }

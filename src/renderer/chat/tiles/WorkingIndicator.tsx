@@ -1,6 +1,8 @@
 import React from 'react';
+import { toolKind } from '../tool-names';
 
 interface WorkingIndicatorProps {
+  label: string;
   /** One-line preview of streaming thinking tokens */
   thinkingPreview?: string;
   /** One-line preview of streaming assistant tokens */
@@ -10,15 +12,16 @@ interface WorkingIndicatorProps {
 }
 
 function friendlyToolName(name: string): string {
-  const lower = name.toLowerCase();
-  if (lower === 'bash' || lower === 'shell' || lower === 'powershell') return 'running a command';
-  if (lower.includes('write') || lower.includes('edit') || lower.includes('create')) return 'editing files';
-  if (lower.includes('read') || lower === 'view' || lower === 'grep' || lower === 'glob') return 'reading files';
-  if (lower === 'web_fetch' || lower === 'web_search') return 'searching the web';
-  return name.replace(/_/g, ' ');
+  if (name === 'web_fetch' || name === 'web_search') return 'searching the web';
+  switch (toolKind(name)) {
+    case 'shell': return 'running a command';
+    case 'edit': return 'editing files';
+    case 'read': return 'reading files';
+    default: return name.replace(/[_-]+/g, ' ');
+  }
 }
 
-export function WorkingIndicator({ thinkingPreview, outputPreview, activeToolName }: WorkingIndicatorProps) {
+export function WorkingIndicator({ label, thinkingPreview, outputPreview, activeToolName }: WorkingIndicatorProps) {
   const preview = outputPreview || thinkingPreview;
   const subLabel = activeToolName ? friendlyToolName(activeToolName) : undefined;
 
@@ -29,11 +32,11 @@ export function WorkingIndicator({ thinkingPreview, outputPreview, activeToolNam
         <span className="chat-working-pulse-ring" />
       </span>
       <span className="chat-working-label">
-        Working
+        {label}
         {subLabel && <span className="chat-working-sublabel"> · {subLabel}</span>}
       </span>
       {preview && (
-        <span className="chat-working-preview">
+        <span className="chat-working-preview" aria-hidden="true">
           <span className="chat-working-preview-text">{preview}</span>
         </span>
       )}

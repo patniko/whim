@@ -136,7 +136,7 @@ export function ActivityGraph({ days }: { days: ActivityDay[] }): React.ReactEle
                   key={day.date}
                   className="activity-dot"
                   data-level={intensityLevel(dayWeight(day), max)}
-                  title={`${formatDayLabel(day.date)} — ${day.spaces} space${day.spaces === 1 ? '' : 's'}, ${day.agents} agent${day.agents === 1 ? '' : 's'}${day.tokens > 0 ? `, ${compactNumber(day.tokens)} tokens` : ''}`}
+                  title={`${formatDayLabel(day.date)}: ${day.spaces} space${day.spaces === 1 ? '' : 's'}, ${day.agents} worker${day.agents === 1 ? '' : 's'}${day.tokens > 0 ? `, ${compactNumber(day.tokens)} tokens` : ''}`}
                 />
               ) : (
                 <div key={`pad-${wi}-${di}`} className="activity-dot activity-dot--pad" />
@@ -182,17 +182,17 @@ export function ActivityStatsPanel(): React.ReactElement | null {
         <StatTile
           value={compactNumber(totals.tokens)}
           label="tokens"
-          hint="Tokens spent by agents and their sub-agents over the last six months."
+          hint="Tokens your workers and their sub-agents used in the last six months."
         />
         <StatTile
           value={compactNumber(totals.agents)}
-          label={totals.agents === 1 ? 'agent run' : 'agent runs'}
+          label={totals.agents === 1 ? 'worker' : 'workers'}
           hint={totals.subagents > 0 ? `Plus ${totals.subagents} sub-agents.` : undefined}
         />
         <StatTile
           value={String(totals.peakParallelAgents)}
-          label="peak parallel"
-          hint="The most agents you had running at the same moment."
+          label="most at once"
+          hint="The most workers you had running at the same moment."
         />
         <StatTile
           value={compactNumber(totals.toolCalls)}
@@ -200,7 +200,7 @@ export function ActivityStatsPanel(): React.ReactElement | null {
         />
         <StatTile
           value={String(totals.currentStreak)}
-          label={totals.currentStreak === 1 ? 'day streak' : 'day streak'}
+          label="day streak"
           hint={totals.longestStreak > 0 ? `Your best is ${totals.longestStreak} days.` : undefined}
         />
         <StatTile

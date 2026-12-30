@@ -2,6 +2,7 @@ import React, { forwardRef, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Bold, Italic, Strikethrough, Code, Link, List, ListOrdered, ListTodo, Quote, IndentIncrease, IndentDecrease, Undo2, Redo2 } from 'lucide-react';
 import { formatAccelerator } from '../../lib/hotkeys';
+import { keepTabInside } from './floating';
 import { TEXT_STYLES, type FormatAction, type FormattingState, type TextStyle } from './formatting';
 import { normalizeLinkUrl, type LinkTarget } from './links';
 
@@ -155,18 +156,7 @@ export function LinkEditor({
             event.preventDefault();
             onCancel();
           }
-          if (event.key === 'Tab') {
-            const controls = Array.from(event.currentTarget.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input:not(:disabled), button:not(:disabled)'));
-            const first = controls[0];
-            const last = controls[controls.length - 1];
-            if (event.shiftKey && document.activeElement === first) {
-              event.preventDefault();
-              last?.focus();
-            } else if (!event.shiftKey && document.activeElement === last) {
-              event.preventDefault();
-              first?.focus();
-            }
-          }
+          keepTabInside(event);
         }}
       >
         <h2 id={`${id}-title`}>{target.hasLink ? 'Edit link' : 'Insert link'}</h2>

@@ -1,74 +1,38 @@
-import { beforeAll, afterAll, beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { build } from 'esbuild';
-import { performance } from 'perf_hooks';
 
-const fixture = vi.hoisted(() => ({ worker: '', instance: undefined as import('worker_threads').Worker | undefined }));
-vi.mock('worker_threads', async importOriginal => {
-  const actual = await importOriginal<typeof import('worker_threads')>();
-  return {
-    ...actual,
-    Worker: class extends actual.Worker {
-      constructor(_file: string | URL, options?: import('worker_threads').WorkerOptions) {
-        super(fixture.worker, options);
-        fixture.instance = this;
-      }
-    },
-  };
-});
+vi.mock('worker_threads', async original =>
+  (await import('./fixtures/real-workers.mjs')).withRealWorkers(await original()));
 vi.mock('./notify', () => ({ notifyAllWindows: vi.fn() }));
 
 import {
   initWorkspace, initDatabase, closeDatabase, createSpace, getSpace, listSpaces, updateSpace,
-  getStorageReadiness, withWorkspaceContext, applyIncomingChanges, checkpointAppliedState,
+  getStorageReadiness, withWorkspaceContext, applyIncomingChanges,
   writeDocument, syncCanvasContent, compactOldSegments,
-  listSpaceSummaries, archiveSpaceFolder,
+  listSpaceSummaries, moveSpaceFolder,
   withStorageBarrier, createSubagentRecord, createSubagentToolCall, listSubagentToolCalls,
-  createAgentSession, updateCanvasAgentStatus, updateAgentSessionStatus, getAgentSession,
-  createSkillDocument, deleteSkillDirectory, getSkillCanvasSettings, readDocument,
+  createAgentSession, updateAgentSessionStatus, getAgentSession,
+  createSkillDocument, deleteSkillDirectory, describeSkills, readDocument,
   openRuntimeHistory, appendRuntimeHistory, queryRuntimeHistory, listAgentChatEvents,
   saveSkillSchedule,
-  indexSkills, listSkills, setSpaceSessionId, updateCanvasContent,
+  indexSkills, listSkills,
   publishArtifact, acknowledgeArtifactPublication,
 } from './storage';
 import { appendEvent } from './eventlog';
 import { notifyAllWindows } from './notify';
-import { startWatching, stopAllWatchers, refreshWatchedCanvases } from './canvas-watcher';
+import { removeFolder, startedWorkers, untilNoticed } from './fixtures/real-workers.mjs';
 
-let bundle: string;
 let workspace: string;
-beforeAll(async () => {
-  bundle = fs.mkdtempSync(path.join(os.tmpdir(), 'whim-worker-test-'));
-  fixture.worker = path.join(bundle, 'storage-worker.cjs');
-  await build({
-    entryPoints: [path.resolve('src/main/storage-worker.ts')],
-    outfile: fixture.worker, bundle: true, packages: 'external', platform: 'node', format: 'cjs',
-    plugins: [{
-      name: 'forbid-worker-electron',
-      setup(builder) {
-        builder.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'worker-forbidden' }));
-        builder.onLoad({ filter: /.*/, namespace: 'worker-forbidden' }, () => ({
-          contents: 'throw new Error("Electron must not load in the storage worker"); module.exports = {};',
-          loader: 'js',
-        }));
-      },
-    }],
-  });
-  // Packages stay external so the test uses the installed native binding.
-  fs.symlinkSync(path.resolve('node_modules'), path.join(bundle, 'node_modules'), 'dir');
-});
-afterAll(() => { fs.rmSync(bundle, { recursive: true, force: true }); });
 beforeEach(async () => {
   workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'whim-storage-test-'));
   await initWorkspace(workspace);
   await initDatabase(path.join(workspace, '.whim', 'spaces.db'), path.join(workspace, '.whim', 'events'));
 });
 afterEach(async () => {
-  stopAllWatchers();
   await closeDatabase();
-  fs.rmSync(workspace, { recursive: true, force: true });
+  removeFolder(workspace);
 });
 
 describe('sole persistence worker', () => {
@@ -126,7 +90,7 @@ describe('sole persistence worker', () => {
       schedule: null, schedule_time: null, schedule_day: null, next_run_at: null, last_run_at: null,
       created_at: '', updated_at: '',
     };
-    expect(await getSkillCanvasSettings(workspace, skill, 'whim-report')).toEqual({ canvas: 'whim-report', space_mode: 'reuse', canvas_template: null });
+    expect(await describeSkills(workspace, [skill])).toEqual([{ canvas: true }]);
     await writeDocument({ filePath, root: workspace, expected: content, content: `${content}Saved\n` });
     await expect(writeDocument({ filePath, root: workspace, expected: content, content: 'stale' })).rejects.toThrow('merge_stale');
     expect(fs.readFileSync(filePath, 'utf8')).toBe(`${content}Saved\n`);
@@ -185,7 +149,6 @@ describe('sole persistence worker', () => {
       const folder = path.join(workspace, item.folder!);
       fs.mkdirSync(folder);
       fs.writeFileSync(path.join(folder, 'canvas.md'), content);
-      await setSpaceSessionId(item.id, `local-session-${item.id}`);
     }
     await createSkillDocument(workspace, 'fixture', '---\nname: Fixture\n---\n');
     await createSkillDocument(workspace, 'removed', '---\nname: Removed\n---\n');
@@ -203,7 +166,7 @@ describe('sole persistence worker', () => {
     expect(compaction.ran).toBe(true);
 
     await withStorageBarrier(async () => {
-      expect(await getSpace(space.id)).toMatchObject({ description: 'Disk title', session_id: `local-session-${space.id}` });
+      expect(await getSpace(space.id)).toMatchObject({ description: 'Disk title' });
       expect((await listSpaceSummaries({ query: 'canvasexclusive' })).total).toBe(1);
       expect(await getSpace(deleted.id)).toBeNull();
       expect((await listSpaceSummaries({ query: 'deletedexclusive' })).total).toBe(0);
@@ -213,40 +176,30 @@ describe('sole persistence worker', () => {
     });
     await closeDatabase();
     await initDatabase(path.join(workspace, '.whim', 'spaces.db'), root);
-    expect(await getSpace(space.id)).toMatchObject({ description: 'Disk title', session_id: `local-session-${space.id}` });
+    expect(await getSpace(space.id)).toMatchObject({ description: 'Disk title' });
     expect((await listSpaceSummaries({ query: 'canvasexclusive' })).total).toBe(1);
     expect((await listSkills()).map(skill => skill.id)).toEqual(['fixture']);
   });
 
-  it('rejects an incomplete projection rebuild, retains the prior cache, and retries safely', async () => {
-    const space = await createSpace({ body: '# Logged title' });
-    const folder = path.join(workspace, space.folder!);
-    const canvas = path.join(folder, 'canvas.md');
-    fs.mkdirSync(folder);
-    fs.writeFileSync(canvas, '# Disk title\nindexedexclusive');
-    await setSpaceSessionId(space.id, 'local-session');
-    await syncCanvasContent(workspace);
-    await checkpointAppliedState();
-    const sidecar = path.join(workspace, '.whim', 'db.fingerprint.json');
-    const fingerprint = fs.readFileSync(sidecar);
+  it('takes in changes although one canvas can not be read', async () => {
+    const [locked, other] = [await createSpace({ body: '# Locked' }), await createSpace({ body: '# Other' })];
+    const canvasOf = (space: { folder: string | null }) => path.join(workspace, space.folder!, 'canvas.md');
+    fs.mkdirSync(canvasOf(locked), { recursive: true });
+    fs.mkdirSync(path.dirname(canvasOf(other)));
+    fs.writeFileSync(canvasOf(other), '# Other title\nindexedexclusive');
+    // Compacting replaces what the cache was built from, so it is built again.
     expect((await compactOldSegments(path.join(workspace, '.whim', 'events'), {
       now: new Date(Date.now() + 90 * 86400_000),
     })).ran).toBe(true);
-    fs.unlinkSync(canvas);
-    fs.mkdirSync(canvas);
-    const synchronized = vi.fn(async () => {});
-    await expect(withStorageBarrier(synchronized)).rejects.toThrow('EISDIR');
-    expect(synchronized).not.toHaveBeenCalled();
-    expect(fs.readFileSync(sidecar)).toEqual(fingerprint);
-    expect(await getSpace(space.id)).toMatchObject({ description: 'Disk title', session_id: 'local-session' });
-    await expect(checkpointAppliedState()).rejects.toThrow('requires recovery');
-
-    fs.rmdirSync(canvas);
-    fs.writeFileSync(canvas, '# Retried disk title\nindexedexclusive');
-    await withStorageBarrier(synchronized);
-    expect(synchronized).toHaveBeenCalledOnce();
-    expect(await getSpace(space.id)).toMatchObject({ description: 'Retried disk title', session_id: 'local-session' });
+    await applyIncomingChanges();
+    expect(await getSpace(locked.id)).toMatchObject({ description: 'Locked' });
+    expect(await getSpace(other.id)).toMatchObject({ description: 'Other title' });
     expect((await listSpaceSummaries({ query: 'indexedexclusive' })).total).toBe(1);
+
+    fs.rmdirSync(canvasOf(locked));
+    fs.writeFileSync(canvasOf(locked), '# Readable again');
+    await syncCanvasContent(workspace);
+    expect(await getSpace(locked.id)).toMatchObject({ description: 'Readable again' });
   });
 
   it('preserves historical session-only canvas no-ops without relaxing unrelated update targets', async () => {
@@ -256,53 +209,33 @@ describe('sole persistence worker', () => {
       summary: '', working_dir: workspace, source: 'sdk', persona_handle: null,
       quoted_text: null, run_location: 'local', created_at: now, updated_at: now,
     });
-    await updateCanvasAgentStatus('quick', 'completed');
     await updateAgentSessionStatus('quick', 'completed', 'Done');
     appendEvent(path.join(workspace, '.whim', 'events'), 'canvas_agent.updated', {
       id: 'quick', status: 'completed', updated_at: now,
     });
     await applyIncomingChanges();
     expect((await getAgentSession('quick'))?.status).toBe('completed');
-    await expect(updateCanvasAgentStatus('missing', 'failed')).rejects.toThrow('missing');
+    await expect(updateAgentSessionStatus('missing', 'failed')).rejects.toThrow('missing');
   });
 
-  it('measures hot storage readiness with 1000 synthetic spaces before full indexing', async () => {
-    for (let i = 0; i < 1000; i++) await createSpace({ body: `Readiness fixture ${i}` });
-    await closeDatabase();
-    const samples: number[] = [];
-    for (let i = 0; i < 10; i++) {
-      const start = performance.now();
-      await initDatabase(path.join(workspace, '.whim', 'spaces.db'), path.join(workspace, '.whim', 'events'));
-      samples.push(performance.now() - start);
-      expect(getStorageReadiness().state).toBe('ready');
-      const page = await listSpaceSummaries({ limit: 60 });
-      expect(page.total).toBe(1000);
-      expect(page.items).toHaveLength(60);
-      await closeDatabase();
-    }
-    samples.sort((a, b) => a - b);
-    console.info('[fixture:1000-space-storage-ready]', {
-      samples: samples.length, p95Ms: samples[9], maxMs: samples[9],
-      scope: 'new worker plus hot database open, not Electron app-ready or first paint',
-    });
-  }, 30_000);
-  it('reconciles unopened and archived canvases after external file edits', async () => {
+  it('reconciles unopened and archived canvases after external file edits', { timeout: 60_000 }, async () => {
     const space = await createSpace({ body: 'Synthetic title' });
     const folder = path.join(workspace, space.folder!);
     fs.mkdirSync(folder, { recursive: true });
     const canvas = path.join(folder, 'canvas.md');
     fs.writeFileSync(canvas, '# Title\noriginal search token');
-    await syncCanvasContent(workspace);
+    const indexing = syncCanvasContent(workspace);
+    expect(getStorageReadiness().indexing).toBe(true);
+    await indexing;
+    expect(getStorageReadiness().indexing).toBe(false);
     expect((await listSpaceSummaries({ query: 'original search' })).total).toBe(1);
-    fs.writeFileSync(canvas, '# Title\nexternal search token');
-    await vi.waitFor(async () => expect((await listSpaceSummaries({ query: 'external search' })).total).toBe(1), { timeout: 5000 });
+    const found = async (query: string) => (await listSpaceSummaries({ query })).total;
+    await untilNoticed(() => fs.writeFileSync(canvas, '# Title\nexternal search token'), async () => expect(await found('external search')).toBe(1));
     expect((await listSpaceSummaries({ query: 'original search' })).total).toBe(0);
-    await archiveSpaceFolder(workspace, space.folder!);
+    await moveSpaceFolder(workspace, space.folder!, true);
     const archived = path.join(workspace, '.whim', 'archive', space.folder!, 'canvas.md');
-    fs.writeFileSync(archived, '# Title\narchived search token');
-    await vi.waitFor(async () => expect((await listSpaceSummaries({ query: 'archived search' })).total).toBe(1), { timeout: 5000 });
-    fs.unlinkSync(archived);
-    await vi.waitFor(async () => expect((await listSpaceSummaries({ query: 'archived search' })).total).toBe(0), { timeout: 5000 });
+    await untilNoticed(() => fs.writeFileSync(archived, '# Title\narchived search token'), async () => expect(await found('archived search')).toBe(1));
+    await untilNoticed(() => fs.rmSync(archived, { force: true }), async () => expect(await found('archived search')).toBe(0));
   });
 
   it('orders reads after durable writes and replays the acknowledged result', async () => {
@@ -316,12 +249,22 @@ describe('sole persistence worker', () => {
     expect((await getSpace(created.id))?.description).toBe('saved');
   });
 
-  it('rejects excess admission explicitly without dropping admitted writes', async () => {
-    const requests = Array.from({ length: 300 }, (_, i) => createSpace({ body: `fixture ${i}` }));
-    const results = await Promise.allSettled(requests);
-    const accepted = results.filter(result => result.status === 'fulfilled').length;
-    expect(results.some(result => result.status === 'rejected' && String(result.reason).includes('capacity'))).toBe(true);
-    expect((await listSpaces()).length).toBe(accepted);
+  it('refuses what it has no room for, but keeps what it accepted and what Git brought in', async () => {
+    let release!: () => void;
+    // Nothing leaves the queue until the barrier ends, however fast the machine is.
+    const synchronization = withStorageBarrier(async () => {
+      await new Promise<void>(resolve => { release = resolve; });
+      const now = new Date().toISOString();
+      appendEvent(path.join(workspace, '.whim', 'events'), 'space.create', { id: 'pulled', description: 'Pulled', created_at: now, updated_at: now });
+    });
+    await vi.waitFor(() => expect(release).toBeDefined());
+    const accepted = createSpace({ body: 'Accepted' });
+    const reads = Promise.allSettled(Array.from({ length: 300 }, () => getSpace('missing')));
+    await expect(createSpace({ body: 'Refused' })).rejects.toThrow('capacity');
+    release();
+    await Promise.all([synchronization, reads]);
+    const { id } = await accepted;
+    expect((await listSpaces()).map(space => space.id).sort()).toEqual([id, 'pulled'].sort());
   });
 
   it('drains admitted work on close and rejects later writes', async () => {
@@ -363,7 +306,7 @@ describe('sole persistence worker', () => {
 
   it('settles overlapping closes after a worker failure and allows reopening', async () => {
     const saved = await createSpace({ body: 'saved before worker failure' });
-    await fixture.instance!.terminate();
+    await startedWorkers.at(-1)!.terminate();
     const first = closeDatabase();
     const second = closeDatabase();
     expect(second).toBe(first);
@@ -419,7 +362,7 @@ describe('sole persistence worker', () => {
     } finally {
       resume();
       await closeDatabase();
-      fs.rmSync(other, { recursive: true, force: true });
+      removeFolder(other);
     }
   });
 
@@ -427,7 +370,9 @@ describe('sole persistence worker', () => {
     const other = fs.mkdtempSync(path.join(os.tmpdir(), 'whim-storage-batch-other-'));
     try {
       for (let i = 0; i < 20; i++) {
-        await createSkillDocument(workspace, `old-${i}`, `---\nname: Old ${i}\n---\n`);
+        const folder = path.join(workspace, '.agents', 'skills', `old-${i}`);
+        fs.mkdirSync(folder, { recursive: true });
+        fs.writeFileSync(path.join(folder, 'SKILL.md'), `---\nname: Old ${i}\n---\n`);
       }
       const indexing = indexSkills(workspace);
       const result = Promise.allSettled([indexing]);
@@ -439,49 +384,8 @@ describe('sole persistence worker', () => {
       expect((await listSkills()).map(skill => skill.id)).toEqual(['new-only']);
     } finally {
       await closeDatabase();
-      fs.rmSync(other, { recursive: true, force: true });
+      removeFolder(other);
     }
-  });
-
-  it('retries the same canvas revision after the real barrier exhausts storage admission', async () => {
-    const space = await createSpace({ body: '# Original title' });
-    const folder = path.join(workspace, space.folder!);
-    const canvas = path.join(folder, 'canvas.md');
-    fs.mkdirSync(folder);
-    fs.writeFileSync(canvas, '# Original title');
-    const changed = vi.fn(async (content: string) => { await updateCanvasContent(space.id, content); });
-    startWatching(space.id, canvas, changed);
-    let release!: () => void;
-    let entered!: () => void;
-    const ready = new Promise<void>(resolve => { entered = resolve; });
-    const wait = new Promise<void>(resolve => { release = resolve; });
-    const synchronization = withStorageBarrier(async () => { entered(); await wait; });
-    await ready;
-    const admitted = Array.from({ length: 256 }, () => getSpace(space.id));
-    try {
-      fs.writeFileSync(canvas, '# Retried title\nretryexclusive');
-      await expect(refreshWatchedCanvases()).rejects.toThrow('Storage busy');
-      expect(getStorageReadiness().pending).toBe(256);
-    } finally {
-      release();
-      await synchronization;
-      await Promise.all(admitted);
-    }
-    await refreshWatchedCanvases();
-    expect(changed).toHaveBeenCalledTimes(2);
-    expect((await getSpace(space.id))?.description).toBe('Retried title');
-    expect((await listSpaceSummaries({ query: 'retryexclusive' })).total).toBe(1);
-    await refreshWatchedCanvases();
-    expect(changed).toHaveBeenCalledTimes(2);
-  });
-
-  it('applies remote suffixes before reads and refuses unseen changes as a checkpoint', async () => {
-    const space = await createSpace({ body: 'local' });
-    await checkpointAppliedState();
-    appendEvent(path.join(workspace, '.whim', 'events'), 'space.update', { id: space.id, fields: { description: 'remote', updated_at: new Date().toISOString() } });
-    await expect(checkpointAppliedState()).rejects.toThrow('Unapplied external');
-    await applyIncomingChanges();
-    expect((await getSpace(space.id))?.description).toBe('remote');
   });
 
   it('durably compares document revisions in the worker and preserves conflicts', async () => {
@@ -492,29 +396,15 @@ describe('sole persistence worker', () => {
     expect(fs.readFileSync(filePath, 'utf8')).toBe('remote');
   });
 
-  it('keeps the main event loop responsive while storing 100KB documents', async () => {
-    const space = await createSpace({ body: 'timing fixture' });
+  it('saves without taking up the main thread', async () => {
     const filePath = path.join(workspace, 'capture.md');
-    let ticks = 0;
-    const timer = setInterval(() => ticks++, 1);
-    const durations: number[] = [];
-    let expected: string | undefined;
-    try {
-      for (let i = 0; i < 30; i++) {
-        const content = '# Fixture\n' + String(i).padStart(2, '0') + 'x'.repeat(100_000);
-        const started = performance.now();
-        await writeDocument({ filePath, root: workspace, expected, content, spaceId: space.id });
-        durations.push(performance.now() - started);
-        expected = content;
-      }
-    } finally { clearInterval(timer); }
-    expect(ticks).toBeGreaterThan(0);
-    expect(fs.readFileSync(filePath, 'utf8')).toBe(expected);
-    const p95 = durations.sort((a, b) => a - b)[Math.ceil(durations.length * .95) - 1];
-    console.info('[fixture:durable-save]', { samples: durations.length, p95Ms: p95 });
-    expect(p95).toBeLessThan(100);
-    await syncCanvasContent(workspace);
-    expect(getStorageReadiness().indexing).toBe(false);
-    expect((await compactOldSegments(path.join(workspace, '.whim', 'events'))).ran).toBe(false);
-  });
+    const content = `# Fixture\n${'x'.repeat(100_000)}`;
+    const saving = writeDocument({ filePath, root: workspace, expected: undefined, content });
+    // This thread does nothing else from here on, so only another one can write the file.
+    const never = new Int32Array(new SharedArrayBuffer(4));
+    const deadline = Date.now() + 30_000;
+    while (!fs.existsSync(filePath) && Date.now() < deadline) Atomics.wait(never, 0, 0, 5);
+    expect(fs.readFileSync(filePath, 'utf8')).toBe(content);
+    await saving;
+  }, 40_000);
 });

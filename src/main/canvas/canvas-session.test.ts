@@ -5,7 +5,6 @@ import * as path from 'path';
 import type { Canvas, CanvasAction } from '@microsoft/copilot-sdk';
 
 vi.mock('../notify', () => ({ notifyAllWindows: vi.fn() }));
-vi.mock('../canvas-watcher', () => ({ markSelfWrite: vi.fn(), clearSelfWrite: vi.fn() }));
 vi.mock('../storage', async () => {
   const artifacts = await import('./artifact-store');
   const documents = await import('../storage-documents');
@@ -13,23 +12,15 @@ vi.mock('../storage', async () => {
     ...artifacts,
     acknowledgeArtifactPublication: vi.fn(artifacts.acknowledgeArtifactPublication),
     publishArtifact: vi.fn(artifacts.publishArtifact),
-    readCanvas: (await import('../workspace')).readCanvas,
     readDocument: documents.readDocument,
-    documentMatches: documents.documentMatches,
     writeDocument: vi.fn((input: import('../storage-documents').DocumentWrite) =>
       documents.writeDocument({ ...input, spaceId: undefined })),
-  };
-});
-vi.mock('../services/canvas-editor-state', async importOriginal => {
-  const editor = await importOriginal<typeof import('../services/canvas-editor-state')>();
-  return {
-    ...editor,
-    writeMainCanvasWithMergeAsync: vi.fn(editor.writeMainCanvasWithMergeAsync),
+    getOpenWorkspace: () => workspace,
+    prepareSpaceFolder: () => folder,
   };
 });
 
 import { acknowledgeArtifactPublication, publishArtifact, writeDocument } from '../storage';
-import { writeMainCanvasWithMergeAsync } from '../services/canvas-editor-state';
 import { getArtifact, CanvasArtifactError } from './artifact-store';
 import { buildCanvasSessionConfig, type CanvasSessionHooks } from './canvas-session';
 import { linkArtifactIntoDocument, upsertArtifactLink } from './artifact-linkback';
@@ -87,16 +78,16 @@ afterEach(() => {
 });
 
 describe.each([false, true])('publication delivery (template=%s)', template => {
-  it.each([false, true])('retries merge_busy on identical content (new session=%s)', async newSession => {
+  it.each([false, true])('retries a failed delivery on identical content (new session=%s)', async newSession => {
     const deliver = vi.fn(async () => {
-      await linkArtifactIntoDocument({ workspaceRoot: workspace, folder, spaceId, link });
+      await linkArtifactIntoDocument(spaceId, link);
     });
     const changed = vi.fn();
     const hooks = { onArtifactPublished: deliver, onArtifactChanged: changed };
     const first = setup(template, hooks);
-    vi.mocked(writeMainCanvasWithMergeAsync).mockResolvedValueOnce({ success: false, error: 'merge_busy' });
+    vi.mocked(writeDocument).mockRejectedValueOnce(new Error('Disk full'));
 
-    expect(await publish(first, template)).toEqual({ ok: false, error: 'merge_busy' });
+    expect(await publish(first, template)).toEqual({ ok: false, error: 'Disk full' });
     const pending = getArtifact(workspace, folder, artifactId)!;
     expect(pending.published).toBe(true);
     expect(pending.pendingPublicationId).toEqual(expect.any(String));
@@ -112,21 +103,21 @@ describe.each([false, true])('publication delivery (template=%s)', template => {
     });
     expect(deliver).toHaveBeenCalledTimes(1);
     expect(await publish(retry, template)).toEqual({ ok: true, artifactId, changed: false });
-    expect(deliver).toHaveBeenCalledTimes(2);
+    expect(deliver).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ changed: true }));
     expect(fs.readFileSync(path.join(workspace, folder, 'canvas.md'), 'utf8')).toBe(upsertArtifactLink(edited, link));
     expect(getArtifact(workspace, folder, artifactId)?.pendingPublicationId).toBeUndefined();
-    expect(writeDocument).toHaveBeenCalledTimes(1);
 
-    // Already-delivered identical publication keeps its original no-op semantics.
+    // Filing the same report again is reported as unchanged, and touches nothing.
+    vi.mocked(writeDocument).mockClear();
     expect(await publish(setup(template, hooks), template)).toEqual({ ok: true, artifactId, changed: false });
-    expect(deliver).toHaveBeenCalledTimes(2);
-    expect(writeDocument).toHaveBeenCalledTimes(1);
+    expect(deliver).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ changed: false }));
+    expect(writeDocument).not.toHaveBeenCalled();
     expect(changed).toHaveBeenCalledTimes(4);
   });
 
   it('retries an unacknowledged delivery without rewriting or duplicating an existing link', async () => {
     const deliver = vi.fn(async () => {
-      await linkArtifactIntoDocument({ workspaceRoot: workspace, folder, spaceId, link });
+      await linkArtifactIntoDocument(spaceId, link);
     });
     vi.mocked(acknowledgeArtifactPublication).mockRejectedValueOnce(new Error('Acknowledgement write failed'));
     const canvas = setup(template, { onArtifactPublished: deliver });
@@ -134,7 +125,6 @@ describe.each([false, true])('publication delivery (template=%s)', template => {
     expect(await publish(setup(template, { onArtifactPublished: deliver }), template))
       .toEqual({ ok: true, artifactId, changed: false });
     expect(deliver).toHaveBeenCalledTimes(2);
-    expect(writeMainCanvasWithMergeAsync).toHaveBeenCalledTimes(1);
     expect(writeDocument).toHaveBeenCalledTimes(1);
     expect(fs.readFileSync(path.join(workspace, folder, 'canvas.md'), 'utf8')).toBe(upsertArtifactLink(initial, link));
   });
@@ -158,7 +148,7 @@ describe.each([false, true])('publication delivery (template=%s)', template => {
     const deliver = vi.fn(async () => {
       started();
       await blocked;
-      await linkArtifactIntoDocument({ workspaceRoot: workspace, folder, spaceId, link });
+      await linkArtifactIntoDocument(spaceId, link);
     });
     const first = publish(setup(template, { onArtifactPublished: deliver }), template);
     await delivering;
@@ -166,7 +156,6 @@ describe.each([false, true])('publication delivery (template=%s)', template => {
     release();
     expect(await first).toEqual({ ok: true, artifactId, changed: true });
     expect(await second).toEqual({ ok: true, artifactId, changed: false });
-    expect(deliver).toHaveBeenCalledTimes(1);
     expect(writeDocument).toHaveBeenCalledTimes(1);
   });
 });

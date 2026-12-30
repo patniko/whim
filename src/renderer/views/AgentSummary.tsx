@@ -3,57 +3,42 @@ import { spaceStore } from '../state/space-store';
 import { agentStore } from '../state/agent-store';
 import { useStore } from './useStore';
 
-/**
- * Summary banner above the Agents list. Mirrors renderAgentSummary() in
- * legacy app.ts. Visibility is controlled by the parent (it only renders
- * when the Agents filter is active).
- */
-export function AgentSummary(): React.ReactElement {
-  const { spaces, page: spacePage } = useStore(spaceStore);
-  const { agents, page } = useStore(agentStore);
+type Part = [count: number, one: string, many: string];
 
-  const running = page ? page.counts.running + page.counts.waiting : agents.filter(a => a.status === 'running' || a.status === 'waiting-approval').length;
-  const completed = page?.counts.completed ?? agents.filter(a => a.status === 'completed').length;
-  const failed = page?.counts.failed ?? agents.filter(a => a.status !== 'running' && a.status !== 'waiting-approval' && a.status !== 'completed').length;
-  const openTasks = spacePage?.counts.open ?? spaces.filter(s => s.status !== 'done').length;
-  const scheduled = spacePage?.counts.scheduled ?? spaces.filter(s => s.due_at_utc || s.due_at).length;
-  const recurring = spacePage?.counts.recurring ?? spaces.filter(s => s.recurrence).length;
+/** "3 workers finished and 1 needs you", leaving out what there is none of. Only the first part says what is counted. */
+function sentence(parts: Part[], [one, many] = ['', '']): string {
+  const said = parts.filter(([count]) => count > 0).map(([count, singular, plural], index) => {
+    const what = index > 0 ? '' : count === 1 ? one : many;
+    return `${count}${what && ` ${what}`} ${count === 1 ? singular : plural}`;
+  });
+  return [said.slice(0, -1).join(', '), ...said.slice(-1)].filter(Boolean).join(' and ');
+}
 
-  const lines: string[] = [];
-
-  if (running + completed + failed === 0) {
-    lines.push('No agents are active right now.');
-  } else {
-    const parts: string[] = [];
-    if (running > 0) parts.push(`${running} ${running === 1 ? 'agent is' : 'agents are'} currently working`);
-    if (completed > 0) parts.push(`${completed} recently completed`);
-    if (failed > 0) parts.push(`${failed} need${failed === 1 ? 's' : ''} attention`);
-    if (parts.length > 0) lines.push(parts.join(', and ') + '.');
-  }
-
-  const taskParts: string[] = [];
-  if (openTasks > 0) taskParts.push(`${openTasks} open ${openTasks === 1 ? 'task' : 'tasks'}`);
-  if (scheduled > 0) taskParts.push(`${scheduled} scheduled ${scheduled === 1 ? 'item' : 'items'} coming up`);
-  if (recurring > 0) taskParts.push(`${recurring} recurring`);
-
-  if (taskParts.length > 0) {
-    lines.push('You have ' + taskParts.join(", and there's ") + '.');
-  }
+/** What is going on, in a sentence or two above the list of workers. Nothing when there are none. */
+export function AgentSummary(): React.ReactElement | null {
+  const spaces = useStore(spaceStore).page?.counts;
+  const workers = useStore(agentStore).page?.counts;
+  const work = workers && sentence([
+    [workers.waiting, 'needs you', 'need you'],
+    [workers.running, 'is working', 'are working'],
+    [workers.completed, 'finished', 'finished'],
+    [workers.failed, 'failed', 'failed'],
+  ], ['worker', 'workers']);
+  if (!work) return null;
+  const details = spaces && sentence([
+    [spaces.scheduled ?? 0, 'has a due date', 'have a due date'],
+    [spaces.recurring ?? 0, 'repeats', 'repeat'],
+  ]);
 
   return (
     <>
-      <div className="agent-summary-header">
-        <span className="summary-icon">✦</span>
-        Summary
-      </div>
-      <div className="agent-summary-body">
-        {lines.map((line, i) => (
-          <React.Fragment key={i}>
-            {i > 0 ? <br /> : null}
-            {line}
-          </React.Fragment>
-        ))}
-      </div>
+      <div className="agent-summary-header"><span className="summary-icon" aria-hidden="true">✦</span> Summary</div>
+      <p className="agent-summary-body">{work}.</p>
+      {spaces && spaces.open > 0 ? (
+        <p className="agent-summary-body">
+          You have {spaces.open} open {spaces.open === 1 ? 'space' : 'spaces'}.{details ? ` ${details}.` : ''}
+        </p>
+      ) : null}
     </>
   );
 }

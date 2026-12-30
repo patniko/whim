@@ -1,8 +1,8 @@
-/**
- * Pure helpers used by the list components. Mirrors the equivalent functions
- * in legacy app.ts so the React migration can drop the duplicates from app.ts
- * in Phase 6.
- */
+import { formatDue } from '../../shared/due-date';
+import type { AgentListAllItem } from '../../shared/ipc-contract';
+import type { Space } from '../../shared/types';
+import { documentTarget } from '../document-session';
+import type { AgentPrompt } from '../state/agent-store';
 
 export function timeAgo(iso: string): string {
   const diff = Date.now() - new Date(iso).getTime();
@@ -15,37 +15,9 @@ export function timeAgo(iso: string): string {
   return `${days}d ago`;
 }
 
-export interface DueInfo {
-  text: string;
-  overdue: boolean;
-}
-
-export function formatDueDate(due_at_utc: string | null, due_at: string | null): DueInfo {
-  if (!due_at_utc) {
-    return due_at ? { text: due_at, overdue: false } : { text: '', overdue: false };
-  }
-
-  const due = new Date(due_at_utc);
-  const now = new Date();
-  const diffMs = due.getTime() - now.getTime();
-  const diffDays = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
-  const overdue = diffMs < 0;
-
-  if (overdue) {
-    const absDays = Math.abs(diffDays);
-    if (absDays === 0) return { text: 'due today', overdue: true };
-    if (absDays === 1) return { text: '1d overdue', overdue: true };
-    return { text: `${absDays}d overdue`, overdue: true };
-  }
-
-  if (diffDays === 0) return { text: 'due today', overdue: false };
-  if (diffDays === 1) return { text: 'tomorrow', overdue: false };
-  if (diffDays <= 7) return { text: `in ${diffDays}d`, overdue: false };
-
-  return {
-    text: due.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }),
-    overdue: false,
-  };
+/** A due date by calendar day, or as it was typed if whim couldn't place it. */
+export function dueInfo(space: Pick<Space, 'due_at' | 'due_at_utc'>): { label: string; overdue: boolean } {
+  return space.due_at_utc ? formatDue(space.due_at_utc) : { label: space.due_at ?? '', overdue: false };
 }
 
 export function basename(filePath: string): string {
@@ -81,32 +53,39 @@ export function humanizeToolName(toolName: string, args?: Record<string, unknown
   return map[toolName] || toolName.replace(/[-_]/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 }
 
-export interface ApprovalDescriptor {
-  permissionKind: string;
-  intention?: string;
-  path?: string;
+const APPROVAL_LABELS: Record<string, string> = {
+  shell: 'Run a command',
+  write: 'Change a file',
+  read: 'Read a file',
+  url: 'Open a web address',
+  mcp: 'Use a tool',
+  'custom-tool': 'Use a tool',
+  memory: 'Remember something',
+};
+
+/** What a worker wants to do, why, and exactly what it would run or touch. */
+export function describeApproval(
+  { permissionKind, intention, path, detail }: Extract<AgentPrompt, { kind: 'approval' }>['request'],
+): { label: string; reason: string; detail: string } {
+  return {
+    label: APPROVAL_LABELS[permissionKind] ?? 'Do something that needs your permission',
+    reason: intention ?? '',
+    detail: detail || path || '',
+  };
 }
 
-export interface ApprovalDescription {
-  label: string;
-  detail: string;
-}
-
-export function describeApproval(approval: ApprovalDescriptor): ApprovalDescription {
-  let label: string;
-  const kind = approval.permissionKind;
-  if (kind.includes('file') || kind.includes('write')) label = 'Write to files';
-  else if (kind.includes('bash') || kind.includes('exec') || kind.includes('command')) label = 'Execute a command';
-  else if (kind.includes('read')) label = 'Read files';
-  else label = kind.replace(/_/g, ' ');
-
-  let detail = '';
-  if (approval.path) {
-    const parts = approval.path.replace(/\\/g, '/').split('/').filter(Boolean);
-    detail = parts.length > 3 ? '…/' + parts.slice(-3).join('/') : approval.path;
-  } else if (approval.intention) {
-    detail = approval.intention;
+/** Where a worker's work is, in words. `knownTitle` is for workers main keeps no record of. */
+export function workerPlace(
+  agent: Pick<AgentListAllItem, 'source' | 'spaceId' | 'spaceTitle'>, knownTitle?: string,
+): string {
+  if (agent.source === 'cli') return 'Copilot CLI';
+  const target = documentTarget(agent.spaceId);
+  if (!target) return 'Workspace';
+  const space = agent.spaceTitle ?? knownTitle ?? (agent.spaceTitle === null ? 'Deleted space' : 'Space');
+  switch (target.kind) {
+    case 'space': return space;
+    case 'page': return `${space} › ${target.page}`;
+    case 'skill': return `Skill: ${target.id}`;
+    case 'file': return basename(target.filePath);
   }
-
-  return { label, detail };
 }

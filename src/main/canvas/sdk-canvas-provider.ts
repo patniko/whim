@@ -5,7 +5,7 @@
  * are allowed to produce artifacts, and the agent drives it with `open_canvas`
  * and `invoke_canvas_action`.
  *
- * Two deliberate shape decisions:
+ * Three deliberate shape decisions:
  *
  * 1. `open` is idempotent and read-mostly. The runtime re-issues `canvas.open`
  *    whenever a provider reconnects, so an `open` that published content would
@@ -36,7 +36,7 @@ import { bindArtifact, getArtifact, publishArtifact, setArtifactStatus } from '.
 
 export const WHIM_REPORT_CANVAS_ID = 'whim-report';
 export const WHIM_CANVAS_PROVIDER_ID = 'whim';
-export const WHIM_CANVAS_PROVIDER_NAME = 'Whim';
+export const WHIM_CANVAS_PROVIDER_NAME = 'whim';
 
 /** The run a canvas belongs to. Captured per session, never model-supplied. */
 export interface CanvasRunContext {
@@ -78,19 +78,22 @@ export interface CanvasProviderEvents {
 
 const DEFAULT_ARTIFACT_ID = 'report';
 
-function readString(input: Record<string, unknown> | undefined, key: string): string | undefined {
+export function readString(input: Record<string, unknown> | undefined, key: string): string | undefined {
   const value = input?.[key];
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
 /**
- * Resolve the artifact an instance refers to.
+ * Resolve the artifact a call is about. An action that names none belongs to
+ * the artifact its canvas was opened for.
  *
  * The model may name an artifact, but only within its own run's space — the
  * space itself is never model-supplied, so one run cannot write into another's
  * space by passing a different id.
  */
-function resolveArtifactId(input: Record<string, unknown> | undefined, run: CanvasRunContext): string {
+export function resolveArtifactId(
+  input: Record<string, unknown> | undefined, run: CanvasRunContext, opened?: string,
+): string {
   // A pinned id wins over anything the model supplies. Silently, and without
   // an error: the model has no way to know the id is host-assigned, so failing
   // its publish over a name it was never told is a pointless way to lose a
@@ -110,6 +113,7 @@ function resolveArtifactId(input: Record<string, unknown> | undefined, run: Canv
     }
     return requested;
   }
+  if (opened) return opened;
 
   const title = readString(input, 'title');
   if (title) return toArtifactId(title, DEFAULT_ARTIFACT_ID);
@@ -117,16 +121,18 @@ function resolveArtifactId(input: Record<string, unknown> | undefined, run: Canv
   return DEFAULT_ARTIFACT_ID;
 }
 
-function describeError(err: unknown): string {
+export function describeError(err: unknown): string {
   if (err instanceof CanvasArtifactError) return `${err.code}: ${err.message}`;
   return err instanceof Error ? err.message : String(err);
 }
 
 /** Build the `whim-report` canvas for one run. */
 export function createArtifactCanvas(run: CanvasRunContext, events: CanvasProviderEvents = {}): Canvas {
+  // The runtime opens an instance again when it reconnects, so this needs no storage.
+  const opened = new Map<string, string>();
   return createCanvas({
     id: WHIM_REPORT_CANVAS_ID,
-    displayName: 'Whim report',
+    displayName: 'whim report',
     description:
       'A durable HTML report attached to this space. Write the report to a file in the space, ' +
       'then publish it here so the user can reopen it later.',
@@ -175,7 +181,7 @@ export function createArtifactCanvas(run: CanvasRunContext, events: CanvasProvid
           }
 
           try {
-            const artifactId = resolveArtifactId(input, run);
+            const artifactId = resolveArtifactId(input, run, opened.get(ctx.instanceId));
             const title = readString(input, 'title') ?? (await getArtifact(run.workspaceRoot, run.folder, artifactId))?.title
               ?? 'Report';
             const { artifact, changed } = await publishArtifact({
@@ -224,12 +230,13 @@ export function createArtifactCanvas(run: CanvasRunContext, events: CanvasProvid
 
           let artifactId: string;
           try {
-            artifactId = resolveArtifactId(input, run);
+            artifactId = resolveArtifactId(input, run, opened.get(ctx.instanceId));
           } catch (err) {
             return { ok: false, error: describeError(err) };
           }
           try {
-            const artifact = await setArtifactStatus({              workspaceRoot: run.workspaceRoot,
+            const artifact = await setArtifactStatus({
+              workspaceRoot: run.workspaceRoot,
               folder: run.folder,
               artifactId,
               status,
@@ -260,6 +267,7 @@ export function createArtifactCanvas(run: CanvasRunContext, events: CanvasProvid
         canvasId: WHIM_REPORT_CANVAS_ID,
         ...(run.skillId ? { skillId: run.skillId } : {}),
       });
+      opened.set(ctx.instanceId, artifactId);
 
       await events.onBound?.(artifact, { instanceId: ctx.instanceId, run });
 
@@ -272,6 +280,7 @@ export function createArtifactCanvas(run: CanvasRunContext, events: CanvasProvid
       };
     },
     onClose: async ctx => {
+      opened.delete(ctx.instanceId);
       await events.onClosed?.({ instanceId: ctx.instanceId, run });
     },
   });

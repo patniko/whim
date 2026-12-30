@@ -2,13 +2,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FONT_OPTIONS } from '../shared/fonts';
 import { applyFont, initFontSetting } from './font-setting';
+import { mountFontPicker } from './settings/font-picker';
 
 function setup(stored: unknown = 'default') {
   let notify: (font: string) => void = () => {};
   const api = {
     getSetting: vi.fn(async () => stored),
-    setSetting: vi.fn(async (_key: string, value: string) => value),
-    onFontChanged: vi.fn((callback: (font: string) => void) => { notify = callback; }),
+    setSetting: vi.fn(async (_key: string, _value: string): Promise<{ ok: true } | { error: string }> => ({ ok: true })),
+    onFontChanged: vi.fn((callback: (font: string) => void) => { notify = callback; return () => {}; }),
     listInstalledFonts: vi.fn(async () => FONT_OPTIONS.slice(2).map(font => font.label as string)),
   };
   return { api, notify: (font: string) => notify(font) };
@@ -37,7 +38,7 @@ afterEach(() => {
 
 describe('font setting', () => {
   it('renders every option and the saved label in its own font', async () => {
-    await initFontSetting(setup('georgia').api);
+    await mountFontPicker(setup('georgia').api);
     const options = document.querySelectorAll<HTMLElement>('[role="option"]');
     expect(options).toHaveLength(FONT_OPTIONS.length);
     FONT_OPTIONS.forEach(font => {
@@ -56,7 +57,7 @@ describe('font setting', () => {
 
   it('saves a clicked option and closes the list', async () => {
     const { api } = setup();
-    await initFontSetting(api);
+    await mountFontPicker(api);
     trigger().click();
     expect(trigger().getAttribute('aria-expanded')).toBe('true');
     document.getElementById('font-option-fraunces')!.click();
@@ -67,7 +68,7 @@ describe('font setting', () => {
 
   it('supports arrows, Home/End, type-ahead, and keyboard selection', async () => {
     const { api } = setup();
-    await initFontSetting(api);
+    await mountFontPicker(api);
     key('ArrowDown');
     key('ArrowDown');
     expect(trigger().getAttribute('aria-activedescendant')).toBe('font-option-fraunces');
@@ -84,7 +85,7 @@ describe('font setting', () => {
 
   it('dismisses without saving on Escape, Tab, and outside clicks', async () => {
     const { api } = setup();
-    await initFontSetting(api);
+    await mountFontPicker(api);
     const bubbling = vi.fn();
     document.body.addEventListener('keydown', bubbling);
     trigger().click();
@@ -104,7 +105,7 @@ describe('font setting', () => {
 
   it('updates from other windows without writing the setting back', async () => {
     const { api, notify } = setup();
-    await initFontSetting(api);
+    await mountFontPicker(api);
     notify('verdana');
     expect(trigger().textContent).toBe('Verdana');
     expect(document.documentElement.style.getPropertyValue('--font-body')).toBe('Verdana, sans-serif');
@@ -115,23 +116,27 @@ describe('font setting', () => {
     const { api, notify } = setup();
     let resolve!: (value: unknown) => void;
     api.getSetting.mockReturnValue(new Promise(done => { resolve = done; }));
-    const loading = initFontSetting(api);
+    const loading = mountFontPicker(api);
     notify('georgia');
     resolve('default');
     await loading;
     expect(trigger().textContent).toBe('Georgia');
   });
 
-  it('reports a failed save and retains the previous selection', async () => {
+  it.each([
+    ['a refused font', () => Promise.resolve({ error: 'That font is not installed any more.' }), false],
+    // The window's own notice reports this one, with Retry and Discard.
+    ['a save that failed', () => Promise.reject(new Error('disk full')), true],
+  ])('retains the previous selection after %s', async (_case, answer, hidden) => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const { api } = setup('georgia');
-    api.setSetting.mockRejectedValue(new Error('disk full'));
-    await initFontSetting(api);
+    api.setSetting.mockImplementation(answer);
+    await mountFontPicker(api);
     trigger().click();
     document.getElementById('font-option-arial')!.click();
-    await vi.waitFor(() => expect(document.getElementById('font-setting-error')!.hidden).toBe(false));
+    await vi.waitFor(() => expect(trigger().disabled).toBe(false));
+    expect(document.getElementById('font-setting-error')!.hidden).toBe(hidden);
     expect(trigger().textContent).toBe('Georgia');
-    expect(trigger().disabled).toBe(false);
     expect(document.documentElement.style.getPropertyValue('--font-body')).toBe('Georgia, serif');
   });
 
@@ -139,7 +144,7 @@ describe('font setting', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const { api } = setup();
     api.getSetting.mockRejectedValue(new Error('unavailable'));
-    await initFontSetting(api);
+    await mountFontPicker(api);
     expect(document.getElementById('font-setting-error')!.hidden).toBe(false);
     expect(trigger().disabled).toBe(false);
   });
@@ -165,7 +170,7 @@ describe('font setting', () => {
     const { api } = setup();
     const names = Array.from({ length: 400 }, (_, i) => `Custom Font ${String(i).padStart(3, '0')}`);
     api.listInstalledFonts.mockResolvedValue([...names].reverse());
-    await initFontSetting(api);
+    await mountFontPicker(api);
     const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
     expect(options.map(option => option.textContent)).toEqual(['Default (System)', 'Fraunces', ...names]);
     options.slice(2).forEach((option, index) => {
@@ -178,7 +183,7 @@ describe('font setting', () => {
   it('jumps by a multi-word name and saves an installed font', async () => {
     const { api } = setup();
     api.listInstalledFonts.mockResolvedValue(['Apex New', 'Apex Serif']);
-    await initFontSetting(api);
+    await mountFontPicker(api);
     trigger().click();
     for (const char of 'Apex S') key(char);
     key('Enter');
@@ -187,19 +192,9 @@ describe('font setting', () => {
     expect(document.documentElement.style.getPropertyValue('--font-body')).toBe('"Apex Serif", sans-serif');
   });
 
-  it('restores and broadcasts an installed font without needing enumeration', async () => {
-    const { api, notify } = setup('local:Apex New');
-    await initFontSetting(api, false);
-    expect(trigger().textContent).toBe('Apex New');
-    expect(api.listInstalledFonts).not.toHaveBeenCalled();
-    expect(trigger().disabled).toBe(true);
-    notify('local:Apex Serif');
-    expect(document.documentElement.style.getPropertyValue('--font-heading')).toBe('"Apex Serif", sans-serif');
-  });
-
   it('marks an uninstalled saved font without discarding the preference', async () => {
     const { api } = setup('local:Removed Font');
-    await initFontSetting(api);
+    await mountFontPicker(api);
     const selected = document.querySelector('[aria-selected="true"]')!;
     expect(selected.textContent).toBe('Removed Font (not installed)');
     expect(trigger().textContent).toBe('Removed Font');
@@ -208,7 +203,7 @@ describe('font setting', () => {
 
   it('refreshes new fonts on reopening and does not reopen a dismissed popup', async () => {
     const { api } = setup();
-    await initFontSetting(api);
+    await mountFontPicker(api);
     let resolve!: (names: string[]) => void;
     api.listInstalledFonts.mockReturnValue(new Promise(done => { resolve = done; }));
     trigger().click();
@@ -222,7 +217,7 @@ describe('font setting', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const { api } = setup();
     api.listInstalledFonts.mockRejectedValueOnce(new Error('font service unavailable'));
-    await initFontSetting(api);
+    await mountFontPicker(api);
     const error = document.getElementById('font-setting-error')!;
     expect(error.hidden).toBe(false);
     expect(error.textContent).toContain('Could not load installed fonts');

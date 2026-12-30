@@ -1,41 +1,49 @@
-import React, { useCallback, useState } from 'react';
+import React, { useId, useState } from 'react';
+import { Chevron } from '../views/Chevron';
 
 export interface FrontmatterEditorProps {
   frontmatter: Record<string, unknown>;
-  personas?: Array<{ handle: string; emoji?: string }>;
+  agents: ReadonlyArray<{ handle: string; emoji?: string }>;
+  /** Offer every property whim uses, not only the ones the file has. */
+  showAll: boolean;
+  readOnly: boolean;
   onChange: (updated: Record<string, unknown>) => void;
 }
 
-const KNOWN_FIELDS: { key: string; label: string; placeholder: string }[] = [
+/** Edited here as text. The rest is shown, except what other parts of the app manage. */
+const TEXT_FIELDS = [
   { key: 'name', label: 'Name', placeholder: 'Skill name' },
   { key: 'description', label: 'Description', placeholder: 'Brief description' },
-];
+  { key: 'instructions', label: 'Instructions', placeholder: 'Instructions for Run Canvas' },
+] as const;
+const AGENT_FIELD = 'preferred_agent';
+const MANAGED_KEYS = ['skills', 'skill_invocation'];
 
-/** Fields managed by other UI — hidden from the generic extra-keys display. */
-const MANAGED_FIELDS = new Set(['name', 'description', 'instructions', 'preferred_agent', 'skills', 'skill_invocation']);
+const asText = (value: unknown) => typeof value === 'string' ? value : JSON.stringify(value);
 
-export const FrontmatterEditor: React.FC<FrontmatterEditorProps> = ({ frontmatter, personas = [], onChange }) => {
+export function FrontmatterEditor({ frontmatter, agents, showAll, readOnly, onChange }: FrontmatterEditorProps) {
+  const id = useId();
   const [expanded, setExpanded] = useState(false);
 
-  const handleFieldChange = useCallback((key: string, value: string) => {
-    const next = { ...frontmatter };
-    if (value.trim().length === 0 && (key === 'instructions' || key === 'preferred_agent')) {
-      delete next[key];
-    } else {
-      next[key] = value;
-    }
+  const isSet = (key: string) => frontmatter[key] !== undefined && frontmatter[key] !== null;
+  /** Lists and nested values have no text to edit. */
+  const isField = (key: string) => typeof frontmatter[key] !== 'object' || frontmatter[key] === null;
+  const fields = TEXT_FIELDS.filter(({ key }) => isField(key) && (showAll || isSet(key)));
+  const showAgent = isField(AGENT_FIELD) && (showAll || isSet(AGENT_FIELD));
+  const shown = [...fields.map(({ key }) => key as string), ...(showAgent ? [AGENT_FIELD] : []), ...MANAGED_KEYS];
+  const extraKeys = Object.keys(frontmatter).filter(key => !shown.includes(key) && isSet(key));
+
+  const change = (key: string, value: string) => {
+    const next = { ...frontmatter, [key]: value };
+    if (!value.trim() && (key === 'instructions' || key === AGENT_FIELD)) delete next[key];
     onChange(next);
-  }, [frontmatter, onChange]);
+  };
 
-  const extraKeys = Object.keys(frontmatter).filter(
-    k => !MANAGED_FIELDS.has(k) && frontmatter[k] !== undefined && frontmatter[k] !== null,
-  );
-
-  const name = String(frontmatter.name ?? '');
-  const desc = String(frontmatter.description ?? '');
-  const instructions = String(frontmatter.instructions ?? '');
-  const preferredAgent = String(frontmatter.preferred_agent ?? '');
-  const summary = [name, desc, instructions ? 'Runnable instructions' : '', preferredAgent ? `@${preferredAgent}` : ''].filter(Boolean).join(' — ') || 'Properties';
+  const agent = String(frontmatter[AGENT_FIELD] ?? '');
+  const summary = [
+    ...fields.filter(({ key }) => isSet(key)).map(({ key }) => key === 'instructions' ? 'Runnable instructions' : String(frontmatter[key])),
+    showAgent && agent ? `@${agent}` : '',
+  ].filter(Boolean).join(' · ') || 'Properties';
 
   return (
     <div className={`frontmatter-editor${expanded ? ' expanded' : ''}`}>
@@ -43,65 +51,64 @@ export const FrontmatterEditor: React.FC<FrontmatterEditorProps> = ({ frontmatte
         className="frontmatter-header"
         onClick={() => setExpanded(e => !e)}
         type="button"
+        aria-expanded={expanded}
+        aria-label={`Properties: ${summary}`}
       >
-        <span className={`frontmatter-chevron${expanded ? ' open' : ''}`}>›</span>
+        <Chevron open={expanded} />
         <span className="frontmatter-summary" title={summary}>{summary}</span>
       </button>
       {expanded && (
         <div className="frontmatter-fields">
-          {KNOWN_FIELDS.map(({ key, label, placeholder }) => (
-            <div key={key} className="frontmatter-field">
-              <label className="frontmatter-label">{label}</label>
-              <input
-                type="text"
+          {fields.map(({ key, label, placeholder }) => {
+            const props = {
+              id: `${id}-${key}`,
+              value: String(frontmatter[key] ?? ''),
+              placeholder,
+              readOnly,
+              onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => change(key, e.target.value),
+            };
+            const isLong = key === 'instructions';
+            return (
+              <div key={key} className={`frontmatter-field${isLong ? ' frontmatter-field-stacked' : ''}`}>
+                <label className="frontmatter-label" htmlFor={props.id}>{label}</label>
+                {isLong
+                  ? <textarea className="frontmatter-input frontmatter-textarea" rows={4} {...props} />
+                  : <input type="text" className="frontmatter-input" {...props} />}
+              </div>
+            );
+          })}
+          {showAgent && (
+            <div className="frontmatter-field">
+              <label className="frontmatter-label" htmlFor={`${id}-agent`}>Agent</label>
+              <select
+                id={`${id}-agent`}
                 className="frontmatter-input"
-                value={String(frontmatter[key] ?? '')}
-                placeholder={placeholder}
-                onChange={(e) => handleFieldChange(key, e.target.value)}
-              />
+                value={agent}
+                disabled={readOnly}
+                onChange={(e) => change(AGENT_FIELD, e.target.value)}
+              >
+                <option value="">Default agent</option>
+                {agent && !agents.some(({ handle }) => handle === agent) && <option value={agent}>@{agent}</option>}
+                {agents.map(({ handle, emoji }) => (
+                  <option key={handle} value={handle}>
+                    {emoji ? `${emoji} ` : ''}@{handle}
+                  </option>
+                ))}
+              </select>
             </div>
-          ))}
-          <div className="frontmatter-field frontmatter-field-stacked">
-            <label className="frontmatter-label">Instructions</label>
-            <textarea
-              className="frontmatter-input frontmatter-textarea"
-              value={instructions}
-              placeholder="Instructions that should drive Run Canvas"
-              rows={4}
-              onChange={(e) => handleFieldChange('instructions', e.target.value)}
-            />
-          </div>
-          <div className="frontmatter-field">
-            <label className="frontmatter-label">Agent</label>
-            <select
-              className="frontmatter-input"
-              value={preferredAgent}
-              onChange={(e) => handleFieldChange('preferred_agent', e.target.value)}
-            >
-              <option value="">Default agent</option>
-              {personas.map((persona) => (
-                <option key={persona.handle} value={persona.handle}>
-                  {persona.emoji ? `${persona.emoji} ` : ''}@{persona.handle}
-                </option>
-              ))}
-            </select>
-          </div>
+          )}
           {extraKeys.length > 0 && (
             <div className="frontmatter-extra">
-              {extraKeys.map(key => {
-                const val = frontmatter[key];
-                const display = typeof val === 'string' ? val : JSON.stringify(val);
-                return (
-                  <div key={key} className="frontmatter-extra-item">
-                    <span className="frontmatter-extra-key">{key}</span>
-                    <span className="frontmatter-extra-value" title={display}>{display}</span>
-                  </div>
-                );
-              })}
+              {extraKeys.map(key => (
+                <div key={key} className="frontmatter-extra-item">
+                  <span className="frontmatter-extra-key">{key}</span>
+                  <span className="frontmatter-extra-value" title={asText(frontmatter[key])}>{asText(frontmatter[key])}</span>
+                </div>
+              ))}
             </div>
           )}
         </div>
       )}
     </div>
   );
-};
+}

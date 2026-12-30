@@ -1,5 +1,7 @@
-import { BrowserWindow } from 'electron';
+import * as fs from 'fs';
+import * as path from 'path';
 import { v4 as uuid } from 'uuid';
+import { splitComments } from '../shared/canvas-document';
 import {
   getCloudJobStatus,
   getGitHubToken,
@@ -10,17 +12,21 @@ import {
 } from './cloud-agent';
 import {
   createAgentSession,
+  getAgentSession,
   isInitialized,
   listAgentSessions,
   updateAgentSessionCcaResult,
   updateAgentSessionStatus,
 } from './storage';
-import { mirrorRendererEvent } from './web/event-hub';
+import { notifyAllWindows } from './notify';
 import { observeProducer } from './producer-tasks';
+import type { CloudJobPollResult } from '../shared/ipc-contract';
 
 const POLL_INTERVAL_MS = 10_000;
 const MAX_POLL_BACKOFF_MS = 5 * 60_000;
 const RESTORE_RETRY_MS = 30_000;
+/** GitHub also answers "not found" while a token lacks access, so a job only counts as gone once that persists. */
+const MISSING_AFTER_ERRORS = 3;
 
 interface PollState {
   agentId: string;
@@ -29,10 +35,8 @@ interface PollState {
   jobId: string;
   token: string;
   timer: ReturnType<typeof setTimeout> | null;
-  lastStatus: CloudJobStatus | null;
   consecutiveErrors: number;
   stopped: boolean;
-  url: string;
 }
 
 export interface LaunchTrackedCloudAgentOptions {
@@ -48,13 +52,6 @@ export interface LaunchTrackedCloudAgentOptions {
 const activePollers = new Map<string, PollState>();
 let restoreRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
-function notifyAllWindows(channel: string, ...args: any[]): void {
-  mirrorRendererEvent(channel, ...args);
-  for (const win of BrowserWindow.getAllWindows()) {
-    win.webContents.send(channel, ...args);
-  }
-}
-
 function parseRepository(repository: string | null | undefined): { owner: string; repo: string } | null {
   if (!repository) return null;
   const slash = repository.indexOf('/');
@@ -66,22 +63,22 @@ function isTerminalStatus(status: string): boolean {
   return ['completed', 'succeeded', 'failed', 'error', 'cancelled'].includes(status);
 }
 
-function isCloudJobError(result: CloudJobStatus | { error: string }): result is { error: string } {
+function isCloudJobError(result: Awaited<ReturnType<typeof getCloudJobStatus>>): result is { error: string; missing?: boolean } {
   return typeof result.error === 'string';
 }
 
 function mapAgentStatus(status: CloudJobStatus): { status: 'running' | 'completed' | 'failed'; summary: string } {
   const cloudStatus = status.status;
-  let summary = status.result || status.problemStatement || '';
-
   if (cloudStatus === 'completed' || cloudStatus === 'succeeded') {
-    if (status.pullRequest?.url) summary = `PR: ${status.pullRequest.url}`;
-    return { status: 'completed', summary };
+    return {
+      status: 'completed',
+      summary: status.pullRequest?.url ? `Pull request: ${status.pullRequest.url}` : status.result || 'Finished without a pull request',
+    };
   }
   if (cloudStatus === 'failed' || cloudStatus === 'error' || cloudStatus === 'cancelled') {
-    return { status: 'failed', summary: status.error?.message || `Job ${cloudStatus}` };
+    return { status: 'failed', summary: status.error?.message || (cloudStatus === 'cancelled' ? 'Cancelled on GitHub' : 'Failed on GitHub') };
   }
-  return { status: 'running', summary };
+  return { status: 'running', summary: status.result || 'Working on GitHub' };
 }
 
 function scheduleNextPoll(state: PollState, delayMs = POLL_INTERVAL_MS): void {
@@ -92,15 +89,14 @@ function scheduleNextPoll(state: PollState, delayMs = POLL_INTERVAL_MS): void {
   state.timer.unref?.();
 }
 
-function reportTrackingError(state: PollState, message: string): void {
+function reportTrackingError(state: PollState): void {
   const retrySeconds = Math.round(
     Math.min(POLL_INTERVAL_MS * 2 ** Math.max(0, state.consecutiveErrors - 1), MAX_POLL_BACKOFF_MS) / 1000,
   );
   notifyAllWindows('agent:status-changed', {
     agentId: state.agentId,
     status: 'running',
-    summary: `Cloud tracking temporarily unavailable: ${message}. Retrying in ${retrySeconds}s.`,
-    trackingError: true,
+    summary: `Could not check this job on GitHub. Trying again in ${retrySeconds} seconds.`,
   });
 }
 
@@ -120,7 +116,7 @@ async function handlePollFailure(state: PollState, message: string, error?: unkn
   }
   if (state.stopped || activePollers.get(state.agentId) !== state) return;
 
-  reportTrackingError(state, message);
+  reportTrackingError(state);
   const delay = Math.min(POLL_INTERVAL_MS * 2 ** Math.max(0, state.consecutiveErrors - 1), MAX_POLL_BACKOFF_MS);
   scheduleNextPoll(state, delay);
 }
@@ -133,15 +129,19 @@ async function pollCloudJob(state: PollState): Promise<void> {
     if (state.stopped || activePollers.get(state.agentId) !== state) return;
 
     if (isCloudJobError(result)) {
+      if (result.missing && state.consecutiveErrors >= MISSING_AFTER_ERRORS) {
+        const summary = 'This job no longer exists on GitHub.';
+        await updateAgentSessionStatus(state.agentId, 'failed', summary);
+        stopCloudJobPoller(state.agentId);
+        notifyAllWindows('agent:status-changed', { agentId: state.agentId, status: 'failed', summary });
+        return;
+      }
       await handlePollFailure(state, result.error);
       return;
     }
 
     state.consecutiveErrors = 0;
-    state.lastStatus = result;
-    if (result.pullRequest?.url) state.url = result.pullRequest.url;
-
-    (await updateAgentSessionCcaResult(state.agentId, JSON.stringify({ ...result, url: state.url })));
+    await updateAgentSessionCcaResult(state.agentId, JSON.stringify(result));
     const mapped = mapAgentStatus(result);
     (await updateAgentSessionStatus(state.agentId, mapped.status, mapped.summary));
     notifyAllWindows('agent:status-changed', {
@@ -152,7 +152,10 @@ async function pollCloudJob(state: PollState): Promise<void> {
 
     if (isTerminalStatus(result.status)) {
       stopCloudJobPoller(state.agentId);
-      notifyAllWindows('agent:completed', { agentId: state.agentId, status: mapped.status });
+      notifyAllWindows('agent:completed', { agentId: state.agentId, summary: mapped.summary });
+      await answerComment(state.agentId, mapped.summary).catch(error => {
+        console.error(`[cloud-poller] The outcome of ${state.jobId} could not be added to its comment thread:`, error);
+      });
       return;
     }
     scheduleNextPoll(state);
@@ -161,6 +164,14 @@ async function pollCloudJob(state: PollState): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
     await handlePollFailure(state, message, error);
   }
+}
+
+/** Say how a job ended in the comment thread it was called from, as other agents do. */
+async function answerComment(agentId: string, outcome: string): Promise<void> {
+  const session = await getAgentSession(agentId);
+  if (!session?.comment_thread_id || !session.space_id) return;
+  const { replyInThread } = await import('./agents/comment-workflow');
+  await replyInThread(session.space_id, session.comment_thread_id, `@${session.persona_handle}: ${outcome}`);
 }
 
 export async function startCloudJobPoller(
@@ -179,10 +190,8 @@ export async function startCloudJobPoller(
     jobId,
     token,
     timer: null,
-    lastStatus: null,
     consecutiveErrors: 0,
     stopped: false,
-    url: `https://github.com/${owner}/${repo}`,
   };
   activePollers.set(agentId, state);
   await observeProducer(pollCloudJob(state));
@@ -197,10 +206,17 @@ export function stopCloudJobPoller(agentId: string): boolean {
   return true;
 }
 
-export function getCloudJobPollResult(agentId: string): (CloudJobStatus & { url?: string }) | null {
-  const state = activePollers.get(agentId);
-  if (!state) return null;
-  return state.lastStatus ? { ...state.lastStatus, url: state.url } : null;
+/** Where a cloud job stands and its page on GitHub, also once it has finished or after a restart. */
+export async function getCloudJobPollResult(agentId: string): Promise<CloudJobPollResult> {
+  const session = await getAgentSession(agentId);
+  if (session?.source !== 'cca') return { status: 'unknown' };
+  const { status, pullRequest }: Partial<CloudJobStatus> = JSON.parse(session.cca_result_json ?? '{}');
+  const repository = session.cca_effective_repository ?? session.cca_repository;
+  return {
+    status: status ?? session.status,
+    url: pullRequest?.url ?? (repository ? `https://github.com/${repository}` : undefined),
+    ...(pullRequest?.url ? { pullRequest: { url: pullRequest.url } } : {}),
+  };
 }
 
 export function stopAllCloudPollers(): void {
@@ -208,20 +224,29 @@ export function stopAllCloudPollers(): void {
     clearTimeout(restoreRetryTimer);
     restoreRetryTimer = null;
   }
-  for (const id of [...activePollers.keys()]) stopCloudJobPoller(id);
+  for (const id of activePollers.keys()) stopCloudJobPoller(id);
+}
+
+/**
+ * A document as part of a prompt. The job works on GitHub from the repository,
+ * which may not have the document, or not its latest version.
+ */
+export function quoteDocument(workspace: string, filePath: string): string {
+  const { body } = splitComments(fs.readFileSync(filePath, 'utf-8'));
+  return `Document (${path.relative(workspace, filePath)}):\n\n---\n${body}\n---`;
 }
 
 export async function launchTrackedCloudAgent(
   options: LaunchTrackedCloudAgentOptions,
 ): Promise<
   | { agentId: string; sessionId: string; jobId: string; fallback?: CloudJobFallbackInfo }
-  | { error: string; [key: string]: unknown }
+  | { error: string }
 > {
   const repoInfo = await getWorkspaceRepo(options.workspace);
-  if (!repoInfo) return { error: 'Could not determine repository from workspace. Ensure a git remote is configured.' };
+  if (!repoInfo) return { error: 'The Copilot cloud agent works on a GitHub repository, and this workspace is not connected to one. Add a GitHub remote named origin and try again.' };
 
   const token = await getGitHubToken();
-  if (!token) return { error: 'No GitHub token found. Run `gh auth login` or set GITHUB_TOKEN.' };
+  if (!token) return { error: 'Sign in to GitHub in Settings → Environment to use the Copilot cloud agent.' };
 
   const launch = await launchCloudAgentWithFallback(repoInfo.owner, repoInfo.repo, options.prompt, token);
   if ('error' in launch) return launch;
@@ -232,8 +257,8 @@ export async function launchTrackedCloudAgent(
   const agentId = uuid();
   const now = new Date().toISOString();
   const summary = fallback
-    ? `Cloud job ${result.jobId} on fork ${effective.owner}/${effective.repo} (upstream ${repoInfo.owner}/${repoInfo.repo} blocked by SSO)`
-    : `Cloud job ${result.jobId}`;
+    ? `Working on GitHub in your fork ${effective.owner}/${effective.repo}, because ${repoInfo.owner}/${repoInfo.repo} requires single sign-on`
+    : 'Working on GitHub';
 
   (await createAgentSession({
     id: agentId,
@@ -262,9 +287,8 @@ export async function launchTrackedCloudAgent(
     agentId,
     status: 'running',
     summary,
-    fallback,
-    spaceId: options.spaceId,
-    threadId: options.threadId ?? null,
+    spaceId: options.spaceId ?? undefined,
+    threadId: options.threadId,
   });
   return { agentId, sessionId: result.sessionId, jobId: result.jobId, fallback };
 }
@@ -290,7 +314,7 @@ export async function restoreActiveCloudPollers(): Promise<void> {
     if (activePollers.has(session.id)) continue;
     const repository = parseRepository(session.cca_effective_repository ?? session.cca_repository);
     if (!session.cca_job_id || !repository) {
-      const summary = 'Cloud tracking is unavailable for this pre-upgrade session; the remote task may still be running. Check GitHub or relaunch it from Whim.';
+      const summary = 'whim cannot follow this job because an older version started it. It may still be running: check it on GitHub.';
       (await updateAgentSessionStatus(
         session.id,
         session.status,
@@ -300,7 +324,6 @@ export async function restoreActiveCloudPollers(): Promise<void> {
         agentId: session.id,
         status: session.status,
         summary,
-        trackingError: true,
       });
       continue;
     }
@@ -308,8 +331,7 @@ export async function restoreActiveCloudPollers(): Promise<void> {
       notifyAllWindows('agent:status-changed', {
         agentId: session.id,
         status: session.status,
-        summary: 'Cloud tracking paused. Sign in with `gh auth login`; recovery will retry automatically.',
-        trackingError: true,
+        summary: 'Sign in to GitHub in Settings → Environment to keep following this job.',
       });
       continue;
     }

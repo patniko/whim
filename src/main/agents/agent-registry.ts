@@ -1,96 +1,72 @@
 import type { CopilotSession } from '@microsoft/copilot-sdk';
 import type { AgentAnchor } from '../../shared/types';
-import type { ResolvedPathPolicy } from './sandbox-policies';
-import type { SandboxConfigDirs } from '../ai';
-import type { ScheduledInvocation } from '../../shared/skill-schedule';
-import type { ScheduledResultContext } from '../services/scheduled-result';
+import type { SandboxPolicy } from '../../shared/ipc-contract';
+import type { ScheduledResultContext, UnattendedRun } from '../services/scheduled-result';
 import type { ScheduledResultEditor } from '../services/scheduled-result-editor';
 
 export type AgentStatus = 'running' | 'waiting-approval' | 'completed' | 'failed';
 
-/**
- * Per-agent sandbox state.  Lives only in memory while the agent runs.
- * Cleared on agent completion.
- */
-export interface SandboxRuntimeState {
-  /** Resolved path policy (space folder + extras, normalized). */
-  policy: ResolvedPathPolicy;
-  /** On/off configDirs materialized for this agent at launch. */
-  configs: SandboxConfigDirs;
-  /** Whether the agent currently runs sandboxed ('on') or has been disabled ('off'). */
+export interface AgentSandbox {
+  policy: SandboxPolicy;
+  /** `off` once the user turns the sandbox off for the rest of the session. */
   state: 'on' | 'off';
-  /** Whether MCP is allowed for this agent (policy.allowMcpServers). */
-  allowMcpServers: boolean;
-  /** Whether web_fetch is allowed for this agent (policy.allowWebFetch). */
-  allowWebFetch: boolean;
-  /** Whether the sandbox allows outbound network (policy.allowOutbound). */
-  allowOutbound: boolean;
-  /** Per-agent host allow list — populated by user "Allow for session" decisions. */
-  allowList: SandboxAllowList;
-}
-
-export interface SandboxAllowList {
-  /** Normalized paths the user has approved for the rest of the session. */
-  paths: Set<string>;
-  /** Tool-specific allow-once for non-path resources (e.g. mcp servers, urls). */
-  resources: Set<string>;
-  /** True when web_fetch was approved for the session. */
-  webFetch: boolean;
+  /** MCP servers the user allowed for the rest of the session. */
+  allowedServers: Set<string>;
 }
 
 export interface CommentAgentContext {
   threadId: string | null;
   personaHandle: string;
-  personaName: string;
   commentBody: string;
   quotedText: string;
   anchor: { prefix?: string; suffix?: string };
-  canvasHashBefore: string;
-  canvasPath: string;
-  documentDisplayName?: string;
-  documentLabel?: string;
+  documentDisplayName: string;
+  documentLabel: string;
   /**
-   * Reports this run published, so completion can reply with a link instead of
-   * a summary of work the user cannot see.
+   * Reports published since the last reply, so completion can reply with a link
+   * instead of a summary of work the user cannot see.
    */
-  publishedArtifacts?: Array<{ artifactId: string; title: string; status?: string }>;
-  /** Real space id the reports belong to — differs from `spaceId` on a child page. */
-  artifactSpaceId?: string;
+  publishedArtifacts: Array<{ artifactId: string; title: string; status?: string }>;
 }
 
 export interface AgentRecord {
   agentId: string;
   sessionId: string;
   session?: CopilotSession;
+  /** The folder its session works in. */
+  workingDir?: string;
   phase?: 'starting' | 'active';
   aborted?: boolean;
   spaceId: string;
   selectedText: string;
   anchor: AgentAnchor;
   status: AgentStatus;
-  pendingApprovalId: string | null;
-  pendingPermissionKind: string | null;
-  pendingApprovals: Map<string, { permissionKind: string | null; intention?: string; path?: string }>;
+  /** What an agent that is waiting for the user goes back to once every prompt is answered. */
+  resumeStatus?: AgentStatus;
   summary: string;
+  /** When the agent was launched. Only ephemeral agents have no database row to hold it. */
+  createdAt?: string;
+  /** Model the session runs on, once chosen or reported. */
+  model?: string;
+  /** The latest complete message of the agent itself: the answer a comment reply quotes. */
+  lastMessage?: string;
+  /** The user refused something in this turn, which ends it. */
+  refused?: boolean;
   commentContext?: CommentAgentContext;
-  /** Canvas hash snapshot taken before agent starts, for change detection on completion. */
-  canvasSnapshot?: { path: string; hashBefore: string };
+  /**
+   * The document the agent works on, as it was when whim last looked, to notice
+   * changes. `touched`: a tool call named the file, so a change is likely its own.
+   */
+  canvasSnapshot?: { path: string; hashBefore: string; touched?: boolean };
   scheduledResult?: ScheduledResultContext;
   scheduledResultEditor?: ScheduledResultEditor;
-  /** Pending asynchronous cleanup; failed steps are retried by the turn queue. */
-  turnCompletion?: Promise<void>;
-  scheduledOccurrence?: { workspaceRoot: string; invocation: ScheduledInvocation };
-  /** True when session was recreated after the original SDK session expired. */
-  restarted?: boolean;
-  /** Sandbox runtime state — present iff the agent was launched as sandboxed. */
-  sandbox?: SandboxRuntimeState;
-  /**
-   * Handle of the persona that launched this agent, when known. Used by the
-   * sandbox-block bubble-up so the renderer can open the persona editor on
-   * "Edit sandbox config".
-   */
+  /** Set for every scheduled run until its first turn ends. Nobody is there to answer its prompts. */
+  scheduledOccurrence?: UnattendedRun;
+  /** Present when the agent was launched in a sandbox. */
+  sandbox?: AgentSandbox;
+  /** Handle of the agent definition this worker runs as. */
   personaHandle?: string;
-  /** When true, all permission requests are auto-approved without user interaction. Session-only. */
+  /** Approve permission requests without asking. Never widens the sandbox. */
   yoloMode?: boolean;
   /**
    * When true, the canvas tools alone are auto-approved for this run.  Set for
@@ -110,7 +86,7 @@ export interface AgentRecord {
    * the app does.  Persisted by `agent-persistence` into `agent_sessions`.
    */
   runLocation?: 'local' | 'cloud';
-  /** When true, this agent is ephemeral — no DB persistence, in-memory session FS. */
+  /** Nothing about this agent is saved: no database rows, and the runtime's own records stay in memory. */
   ephemeral?: boolean;
   /** Cached routing hint; the durable history source marker survives restarts. */
   runtimeHistory?: boolean;
@@ -124,45 +100,8 @@ export interface AgentRecord {
   appRemoteSupervisor?: boolean;
 }
 
-export class AgentRegistry {
-  private agents = new Map<string, AgentRecord>();
-
-  set(agentId: string, record: AgentRecord): void {
-    this.agents.set(agentId, record);
-  }
-
-  get(agentId: string): AgentRecord | undefined {
-    return this.agents.get(agentId);
-  }
-
-  delete(agentId: string): void {
-    this.agents.delete(agentId);
-  }
-
-  has(agentId: string): boolean {
-    return this.agents.has(agentId);
-  }
-
-  findBySessionId(sessionId: string): AgentRecord | undefined {
-    for (const record of this.agents.values()) {
-      if (record.sessionId === sessionId) return record;
-    }
-    return undefined;
-  }
-
-  values(): IterableIterator<AgentRecord> {
-    return this.agents.values();
-  }
-
-  entries(): IterableIterator<[string, AgentRecord]> {
-    return this.agents.entries();
-  }
-
-  /** Remove all agents from the registry.  Intended for unit tests. */
-  clear(): void {
-    this.agents.clear();
-  }
-}
+/** The agents whim is running or can continue right away, by their id. Others are only in the database. */
+export class AgentRegistry extends Map<string, AgentRecord> {}
 
 export function truncate(s: string, maxLen: number): string {
   return s.length > maxLen ? s.slice(0, maxLen - 3) + '...' : s;

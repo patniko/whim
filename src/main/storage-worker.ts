@@ -2,22 +2,19 @@ import { parentPort, workerData } from 'worker_threads';
 import { performance } from 'perf_hooks';
 import * as database from './database';
 import { getActivityStats } from './activity-stats';
-import { initWorkspace, readCanvas, writeCanvas, initSpaceCanvas, ensureSpaceCanvas, materializeSpaceCanvas,
-  archiveSpaceFolder, unarchiveSpaceFolder, deleteSpaceFolder, saveAttachment,
-  readSpaceFile, createPage, readPage, writePage, listPages } from './workspace';
-import { getSkillSchedule, listSkillSchedules, listScheduledRuns, saveSkillSchedule,
-  migrateLegacySkillSchedule, clearSkillSchedule, claimScheduledRun,
+import { initWorkspace, readCanvas, materializeSpaceCanvas,
+  moveSpaceFolder, deleteSpaceFolder, saveAttachment, createPage, readPage, listPages } from './workspace';
+import { getSkillSchedule, listSkillSchedules, importSkillSchedules, saveSkillSchedule,
+  clearSkillSchedule, deleteSkillSchedule, claimScheduledRun,
   recordScheduledRunLaunch, completeScheduledRun, failScheduledRun } from './services/skill-schedule-store';
 import { bindArtifact, publishArtifact, acknowledgeArtifactPublication, setArtifactStatus, getArtifact, listArtifacts,
-  getPrimaryArtifact, findArtifactByInstance, deleteArtifact, writeArtifactFile } from './canvas/artifact-store';
+  writeArtifactFile } from './canvas/artifact-store';
 import { indexSkills, indexSkillsBatch } from './storage-index';
 import { resolveContent } from './subagent-content-store';
 import { compactOldSegments } from './compaction';
 import { setMaintenanceInterrupt } from './maintenance-interrupt';
-import { migrateOldDatabase } from './migration';
-import { documentMatches, writeDocument, readDocument } from './storage-documents';
+import { writeDocument, readDocument, prepareSpaceFolder } from './storage-documents';
 import * as skills from './storage-skills';
-import { appendSpaceActivity, readSpaceActivityLog } from './space-eventlog';
 import { CanvasSearchWatch } from './canvas-search-watch';
 import type { StorageCommands, StorageReply, StorageRequest } from './storage-contract';
 import { RuntimeHistory } from './runtime-history';
@@ -42,18 +39,15 @@ const commands: StorageCommands = {
     canvasSearch.start(root);
     return database.syncCanvasBatch(root, cursor);
   },
-  readCanvas, writeCanvas, initSpaceCanvas, ensureSpaceCanvas, materializeSpaceCanvas,
-  archiveSpaceFolder, unarchiveSpaceFolder, deleteSpaceFolder, saveAttachment,
-  readSpaceFile, createPage, readPage, writePage, listPages,
-  getSkillSchedule, listSkillSchedules, listScheduledRuns, saveSkillSchedule,
-  migrateLegacySkillSchedule, clearSkillSchedule, claimScheduledRun,
+  readCanvas, materializeSpaceCanvas,
+  moveSpaceFolder, deleteSpaceFolder, saveAttachment, createPage, readPage, listPages,
+  getSkillSchedule, listSkillSchedules, importSkillSchedules, saveSkillSchedule,
+  clearSkillSchedule, deleteSkillSchedule, claimScheduledRun,
   recordScheduledRunLaunch, completeScheduledRun, failScheduledRun,
   bindArtifact, publishArtifact, acknowledgeArtifactPublication, setArtifactStatus, getArtifact, listArtifacts,
-  getPrimaryArtifact, findArtifactByInstance, deleteArtifact, writeArtifactFile,
+  writeArtifactFile,
   getActivityStats, initWorkspace, indexSkills, indexSkillsBatch,
-  migrateOldDatabase,
-  documentMatches, writeDocument, readDocument,
-  appendSpaceActivity, readSpaceActivityLog,
+  writeDocument, readDocument, prepareSpaceFolder,
   compactOldSegments(root, options) {
     setMaintenanceInterrupt(interrupt);
     try {
@@ -91,7 +85,7 @@ async function dispatch(message: StorageRequest): Promise<void> {
       canvasSearch.stop();
       runtimeHistory.close();
       generation = message.generation;
-    } else if (message.method !== 'initWorkspace' && message.method !== 'migrateOldDatabase' && message.generation !== generation) {
+    } else if (message.method !== 'initWorkspace' && message.generation !== generation) {
       throw new Error('Stale workspace operation');
     }
     const command = commands[message.method] as (...args: unknown[]) => unknown;

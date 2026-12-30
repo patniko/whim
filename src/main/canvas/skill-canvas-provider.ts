@@ -15,46 +15,12 @@
  */
 import * as fs from 'fs';
 import { createCanvas, type Canvas } from '@microsoft/copilot-sdk';
-import { ARTIFACT_FILE, CANVASES_DIR, MAX_DATA_BYTES, resolveArtifactDir, resolveInsideSpace, toArtifactId, isValidArtifactId, CanvasArtifactError } from './artifact-store';
+import { ARTIFACT_FILE, CANVASES_DIR, MAX_DATA_BYTES, resolveArtifactDir, resolveInsideSpace } from './artifact-store';
 import { bindArtifact, getArtifact, publishArtifact, writeArtifactFile } from '../storage';
 import { renderSkillCanvas, type SkillCanvasDefinition } from './skill-canvas-template';
-import type { CanvasProviderEvents, CanvasRunContext } from './sdk-canvas-provider';
-
-const DEFAULT_ARTIFACT_ID = 'report';
-
-function readString(input: Record<string, unknown> | undefined, key: string): string | undefined {
-  const value = input?.[key];
-  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
-}
-
-function resolveArtifactId(
-  input: Record<string, unknown> | undefined,
-  run: CanvasRunContext,
-  fallback = DEFAULT_ARTIFACT_ID,
-): string {
-  // See `pinnedArtifactId` on CanvasRunContext: the host owns the id for runs
-  // where the model cannot know what distinguishes one report from another.
-  if (run.pinnedArtifactId) return run.pinnedArtifactId;
-
-  const requested = readString(input, 'artifactId');
-  // Validated, not slugified: slugifying makes "Q&A" and "Q A" the same
-  // directory, so one report silently overwrites another.
-  if (requested) {
-    if (!isValidArtifactId(requested)) {
-      throw new CanvasArtifactError(
-        'invalid_artifact_id',
-        `artifactId must be lowercase letters, digits and hyphens (got "${requested}")`,
-      );
-    }
-    return requested;
-  }
-  const title = readString(input, 'title');
-  return title ? toArtifactId(title, fallback) : fallback;
-}
-
-function describeError(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
+import {
+  describeError, readString, resolveArtifactId, type CanvasProviderEvents, type CanvasRunContext,
+} from './sdk-canvas-provider';
 
 /** Read the model-written JSON payload for a render. */
 function readRenderData(run: CanvasRunContext, relativePath: string): Record<string, unknown> {
@@ -79,6 +45,7 @@ export function createSkillTemplateCanvas(
   definition: SkillCanvasDefinition,
   events: CanvasProviderEvents = {},
 ): Canvas {
+  const opened = new Map<string, string>();
   return createCanvas({
     id: definition.canvasId,
     displayName: definition.displayName,
@@ -130,7 +97,7 @@ export function createSkillTemplateCanvas(
           }
 
           try {
-            const artifactId = resolveArtifactId(input, run);
+            const artifactId = resolveArtifactId(input, run, opened.get(ctx.instanceId));
             const title = readString(input, 'title')
               ?? (await getArtifact(run.workspaceRoot, run.folder, artifactId))?.title
               ?? definition.displayName;
@@ -184,6 +151,7 @@ export function createSkillTemplateCanvas(
         canvasId: definition.canvasId,
         ...(run.skillId ? { skillId: run.skillId } : {}),
       });
+      opened.set(ctx.instanceId, artifactId);
 
       await events.onBound?.(artifact, { instanceId: ctx.instanceId, run });
 
@@ -194,6 +162,7 @@ export function createSkillTemplateCanvas(
       };
     },
     onClose: async ctx => {
+      opened.delete(ctx.instanceId);
       await events.onClosed?.({ instanceId: ctx.instanceId, run });
     },
   });

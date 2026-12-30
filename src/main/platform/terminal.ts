@@ -1,8 +1,7 @@
-/**
- * Cross-platform terminal launcher.
- */
+import { execFile, execSync, spawn } from 'child_process';
+import { promisify } from 'util';
 
-import { spawn, execSync, execFileSync } from 'child_process';
+const run = promisify(execFile);
 
 export interface TerminalLaunchOptions {
   /** Executable to run (e.g. the CLI path) */
@@ -11,24 +10,14 @@ export interface TerminalLaunchOptions {
   args?: string[];
   /** Working directory for the terminal */
   cwd: string;
-  /** Optional window/tab title */
-  title?: string;
-  /** Optional file path to touch when the command exits (exit signal) */
-  signalPath?: string;
-}
-
-export interface TerminalLaunchResult {
-  /** PID of the launched process (0 on macOS where real PID is resolved async) */
-  pid?: number;
 }
 
 /**
- * Launch a command in the platform's native terminal.
- * - macOS: uses AppleScript to open Terminal.app
- * - Windows: uses PowerShell to open cmd.exe
- * - Linux: tries common terminals (gnome-terminal, konsole, xfce4-terminal, xterm, etc.)
+ * Run a command in a new window of the system's terminal: Terminal on macOS, a
+ * console window on Windows, or the first known terminal on Linux. Rejects with
+ * a message for the user when no window could be opened.
  */
-export async function launchInTerminal(options: TerminalLaunchOptions): Promise<TerminalLaunchResult> {
+export function launchInTerminal(options: TerminalLaunchOptions): Promise<void> {
   switch (process.platform) {
     case 'darwin':
       return launchMacOS(options);
@@ -76,58 +65,48 @@ function windowsCommand(options: TerminalLaunchOptions): string {
 
 // ── macOS: AppleScript + Terminal.app ───────────────────
 
-function launchMacOS(options: TerminalLaunchOptions): TerminalLaunchResult {
-  const exitSignal = options.signalPath ? ` ; touch ${shellEscape(options.signalPath)}` : '';
-  const shellCommand = `cd ${shellEscape(options.cwd)} && ${posixCommand(options)}${exitSignal}`;
+async function launchMacOS(options: TerminalLaunchOptions): Promise<void> {
+  const shellCommand = `cd ${shellEscape(options.cwd)} && ${posixCommand(options)}`;
   const script = `tell application "Terminal"
     do script ${appleScriptString(shellCommand)}
     activate
   end tell`;
 
   try {
-    execFileSync('osascript', ['-e', script], { timeout: 10_000 });
-  } catch (err) {
-    console.error('[platform/terminal] macOS launch failed:', err);
-    return {};
+    // The first time, macOS asks the user whether whim may control Terminal,
+    // and this waits for the answer.
+    await run('osascript', ['-e', script], { timeout: 120_000 });
+  } catch (error) {
+    console.error('[platform/terminal] macOS launch failed:', error);
+    throw new Error(String(error).includes('-1743') // errAEEventNotPermitted
+      ? "whim isn't allowed to open Terminal. Allow it in System Settings → Privacy & Security → Automation, then try again."
+      : 'Terminal could not be opened. Please try again.');
   }
-
-  // On macOS we cannot get the PID synchronously because Terminal.app spawns
-  // the shell process asynchronously. Return pid=0 as a placeholder — callers
-  // that need the real PID should poll with pgrep.
-  return { pid: 0 };
 }
 
 // ── Windows: PowerShell + cmd.exe ───────────────────────
 
-function launchWindows(options: TerminalLaunchOptions): TerminalLaunchResult {
-  const exitSignal = options.signalPath ? ` & echo.>${cmdQuote(options.signalPath)}` : '';
+async function launchWindows(options: TerminalLaunchOptions): Promise<void> {
   // `/s` strips only the outermost quotes, so every quoted argument survives.
-  const cmdArgs = `/s /k "${windowsCommand(options)}${exitSignal}"`;
+  const cmdArgs = `/s /k "${windowsCommand(options)}"`;
   // Stop makes a failed Start-Process exit non-zero, so its error is reported;
   // progress records would otherwise reach stderr as CLIXML noise.
-  const script = `$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; $p = Start-Process -FilePath 'cmd.exe' -ArgumentList '${powershellEscape(cmdArgs)}' -WorkingDirectory '${powershellEscape(options.cwd)}' -PassThru; $p.Id`;
+  const script = `$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; Start-Process -FilePath 'cmd.exe' -ArgumentList '${powershellEscape(cmdArgs)}' -WorkingDirectory '${powershellEscape(options.cwd)}'`;
   // Passed as UTF-16 base64, the script keeps non-ASCII paths intact (stdin
   // would be read in the console's code page) and its text never meets another
   // command line's quoting rules.
   const encoded = Buffer.from(script, 'utf16le').toString('base64');
 
   try {
-    const output = execFileSync(
+    await run(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
-      { windowsHide: true, timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'] },
-    )
-      .toString()
-      .trim();
-
-    const pid = parseInt(output, 10);
-    if (pid && !isNaN(pid)) {
-      return { pid };
-    }
-  } catch (err) {
-    console.error('[platform/terminal] Windows launch failed:', err);
+      { windowsHide: true, timeout: 30_000 },
+    );
+  } catch (error) {
+    console.error('[platform/terminal] Windows launch failed:', error);
+    throw new Error('A terminal window could not be opened. Please try again.');
   }
-  return {};
 }
 
 // ── Linux: try common terminal emulators ────────────────
@@ -160,11 +139,8 @@ const LINUX_LAUNCHERS: LinuxLauncher[] = [
   },
 ];
 
-function launchLinux(options: TerminalLaunchOptions): TerminalLaunchResult {
-  const exitSignal = options.signalPath
-    ? ` ; touch ${shellEscape(options.signalPath)}`
-    : '';
-  const command = `cd ${shellEscape(options.cwd)} && ${posixCommand(options)}${exitSignal}`;
+async function launchLinux(options: TerminalLaunchOptions): Promise<void> {
+  const command = `cd ${shellEscape(options.cwd)} && ${posixCommand(options)}`;
 
   for (const launcher of LINUX_LAUNCHERS) {
     try {
@@ -175,15 +151,10 @@ function launchLinux(options: TerminalLaunchOptions): TerminalLaunchResult {
         stdio: 'ignore',
       });
       proc.unref();
-
-      if (proc.pid) {
-        return { pid: proc.pid };
-      }
+      if (proc.pid) return;
     } catch {
       continue;
     }
   }
-
-  console.error('[platform/terminal] No terminal emulator found on Linux');
-  return {};
+  throw new Error('No terminal app was found. Install one, such as GNOME Terminal or xterm, and try again.');
 }

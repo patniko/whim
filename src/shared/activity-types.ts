@@ -8,7 +8,6 @@ export interface ActivityRow {
   title: string;
   client: string | null;
   agentCount: number;
-  hasSession: boolean;
   duration: string;
   rescheduled: number;
 }

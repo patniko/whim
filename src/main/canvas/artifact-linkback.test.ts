@@ -3,38 +3,16 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-const notified: any[] = [];
-vi.mock('../notify', () => ({
-  notifyAllWindows: (channel: string, payload: any) => { notified.push({ channel, payload }); },
-}));
+const app = vi.hoisted(() => ({ workspace: '', sent: [] as unknown[][] }));
+vi.mock('worker_threads', async original =>
+  (await import('../fixtures/real-workers.mjs')).withRealWorkers(await original()));
+vi.mock('../notify', () => ({ notifyAllWindows: (...event: unknown[]) => { app.sent.push(event); } }));
 
-const titleUpdates: any[] = [];
-vi.mock('../storage', async () => ({
-  ...(await import('../workspace')),
-  ...(await import('../services/skill-schedule-store')),
-  ...(await import('./artifact-store')),
-  documentMatches: (await import('../storage-documents')).documentMatches,
-  readDocument: (await import('../storage-documents')).readDocument,
-  writeDocument: async (input: import('../storage-documents').DocumentWrite) => {
-    (await import('../storage-documents')).writeDocument({ ...input, spaceId: undefined });
-    titleUpdates.push({ spaceId: input.spaceId, content: input.content });
-    return { titleChanged: false, title: '' };
-  },
-  getStorageGeneration: () => 0,
-  withWorkspaceContext: (run: () => unknown) => run(),
-  withStorageGeneration: (_generation: number, run: () => unknown) => run(),
-
-  updateCanvasContent: (spaceId: string, content: string) => {
-    titleUpdates.push({ spaceId, content });
-    return { titleChanged: false, title: '' };
-  },
-}));
-
-vi.mock('../canvas-watcher', () => ({
-  markSelfWrite: vi.fn(),
-  clearSelfWrite: vi.fn(),
-}));
-
+import { removeFolder } from '../fixtures/real-workers.mjs';
+import { closeDatabase, createPage, createSpace, initDatabase, prepareSpaceFolder } from '../storage';
+import { getDbPath, getLogRoot, initWorkspace } from '../workspace';
+import type { Space } from '../../shared/types';
+import { joinCanvasDocument, splitCanvasDocument } from '../../shared/canvas-document';
 import {
   REPORTS_HEADING,
   buildArtifactLinkUrl,
@@ -54,7 +32,7 @@ describe('upsertArtifactLink', () => {
   });
 
   it('produces a link the canvas can route, with the status alongside it', () => {
-    expect(buildArtifactLinkLine(link)).toBe('- [Q3 churn](whim://artifact/space-1/comment-7) — 3 drivers');
+    expect(buildArtifactLinkLine(link)).toBe('- [Q3 churn](whim://artifact/space-1/comment-7): 3 drivers');
   });
 
   it('adds to the existing section rather than starting a second one', () => {
@@ -80,6 +58,20 @@ describe('upsertArtifactLink', () => {
     expect(upsertArtifactLink(first, link)).toBe(first);
   });
 
+  it('tells reports with similar ids apart', () => {
+    const doc = upsertArtifactLink('# Notes\n', { ...link, artifactId: 'comment-71', title: 'Other' });
+    const result = upsertArtifactLink(doc, link);
+    expect(result).toContain('- [Other](whim://artifact/space-1/comment-71)');
+    expect(result).toContain('- [Q3 churn](whim://artifact/space-1/comment-7)');
+  });
+
+  it('keeps the bullet the editor uses, and a sentence the user moved the link into', () => {
+    const url = buildArtifactLinkUrl('space-1', 'comment-7');
+    expect(upsertArtifactLink(`* [Old](${url}) — 1 driver\n`, link)).toBe(`* [Q3 churn](${url}): 3 drivers\n`);
+    const sentence = `Dana, see [the churn report](${url}) before Friday.\n`;
+    expect(upsertArtifactLink(sentence, link)).toBe(sentence);
+  });
+
   it('leaves the user\'s own prose under the heading alone', () => {
     const doc = `# Notes\n\n${REPORTS_HEADING}\n\nI keep the good ones here.\n`;
     const result = upsertArtifactLink(doc, link);
@@ -97,100 +89,67 @@ describe('upsertArtifactLink', () => {
 
   it('escapes a title that would otherwise break out of the link label', () => {
     const line = buildArtifactLinkLine({ ...link, title: 'Costs [Q3](evil)' });
-    expect(line).toBe('- [Costs \\[Q3\\](evil)](whim://artifact/space-1/comment-7) — 3 drivers');
+    expect(line).toBe('- [Costs \\[Q3\\](evil)](whim://artifact/space-1/comment-7): 3 drivers');
   });
 
   it('handles an empty document without leading blank lines', () => {
     expect(upsertArtifactLink('', link)).toBe(
-      `${REPORTS_HEADING}\n\n- [Q3 churn](whim://artifact/space-1/comment-7) — 3 drivers\n`,
+      `${REPORTS_HEADING}\n\n- [Q3 churn](whim://artifact/space-1/comment-7): 3 drivers\n`,
     );
   });
 });
 
 describe('linkArtifactIntoDocument', () => {
-  let workspaceRoot: string;
+  let space: Space;
+  const file = (name: string) => path.join(app.workspace, space.folder!, name);
+  const linkInto = (documentId = space.id) => linkArtifactIntoDocument(documentId, link);
 
-  beforeEach(() => {
-    notified.length = 0;
-    titleUpdates.length = 0;
-    workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'whim-linkback-'));
+  beforeEach(async () => {
+    app.workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'whim-linkback-'));
+    initWorkspace(app.workspace);
+    await initDatabase(getDbPath(app.workspace), getLogRoot(app.workspace));
+    space = await createSpace({ body: '# Notes' });
+    await prepareSpaceFolder(app.workspace, space.id);
+    app.sent.length = 0;
+  });
+  afterEach(async () => {
+    await closeDatabase();
+    removeFolder(app.workspace);
   });
 
-  afterEach(() => {
-    fs.rmSync(workspaceRoot, { recursive: true, force: true });
-  });
-
-  // Each test uses its own space id: the editor merge cache is keyed by space
-  // id and outlives a test, which in production is right (one id, one document)
-  // but here would make two tmp workspaces look like one edited document.
-  function makeSpace(folder: string, content = '# Notes\n'): string {
-    const dir = path.join(workspaceRoot, folder);
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'canvas.md'), content);
-    return dir;
-  }
-
-  it('writes the link into the space document', async () => {
-    const dir = makeSpace('space-w');
-
-    const wrote = (await linkArtifactIntoDocument({ workspaceRoot, spaceId: 'space-w', folder: 'space-w', link }));
-
-    expect(wrote).toBe(true);
-    expect(fs.readFileSync(path.join(dir, 'canvas.md'), 'utf-8')).toContain('whim://artifact/space-1/comment-7');
-  });
-
-  it('does not rewrite the document when the link is already there', async () => {
-    makeSpace('space-x');
-    (await linkArtifactIntoDocument({ workspaceRoot, spaceId: 'space-x', folder: 'space-x', link }));
-    titleUpdates.length = 0;
-
-    expect((await linkArtifactIntoDocument({ workspaceRoot, spaceId: 'space-x', folder: 'space-x', link }))).toBe(false);
-    expect(titleUpdates).toHaveLength(0);
-  });
-
-  it('keeps writing the user did while the agent was working', async () => {
-    const dir = makeSpace('space-y', '# Notes\n');
-    (await linkArtifactIntoDocument({ workspaceRoot, spaceId: 'space-y', folder: 'space-y', link }));
-    fs.appendFileSync(path.join(dir, 'canvas.md'), '\nA thought I had meanwhile.\n');
-
-    (await linkArtifactIntoDocument({
-      workspaceRoot,
-      spaceId: 'space-y',
-      folder: 'space-y',
-      link: { ...link, artifactId: 'comment-8', title: 'Pricing' },
-    }));
-
-    const content = fs.readFileSync(path.join(dir, 'canvas.md'), 'utf-8');
+  it('adds the link to what the user wrote meanwhile, once, and tells every open editor', async () => {
+    fs.appendFileSync(file('canvas.md'), '\nA thought I had meanwhile.\n');
+    await linkInto();
+    const content = fs.readFileSync(file('canvas.md'), 'utf8');
     expect(content).toContain('A thought I had meanwhile.');
-    expect(content).toContain('comment-8');
+    expect(content).toContain('whim://artifact/space-1/comment-7');
+    await linkInto();
+    expect(fs.readFileSync(file('canvas.md'), 'utf8')).toBe(content);
+    expect(app.sent).toEqual([['canvas:content-updated', { spaceId: space.id, content }]]);
+  });
+
+  it('links in the text even when a reply in the comments already does, and leaves the comments alone', async () => {
+    const before = {
+      properties: '---\n# mine\ntitle: Notes\n---\n', body: '# Notes',
+      threads: [{ id: 't1', quote: 'Notes', anchor: {}, comments: [{ body: buildArtifactLinkLine(link), updatedAt: '2026-01-01T00:00:00.000Z' }] }],
+    };
+    fs.writeFileSync(file('canvas.md'), joinCanvasDocument(before));
+    await linkInto();
+    expect(splitCanvasDocument(fs.readFileSync(file('canvas.md'), 'utf-8')))
+      .toEqual({ ...before, body: `# Notes\n\n${REPORTS_HEADING}\n\n${buildArtifactLinkLine(link)}` });
   });
 
   it('links into the child page the comment was left on, and tells the open editor', async () => {
-    const dir = makeSpace('space-z');
-    fs.writeFileSync(path.join(dir, 'research.md'), '# Research\n');
-
-    const wrote = (await linkArtifactIntoDocument({
-      workspaceRoot,
-      spaceId: 'space-z',
-      folder: 'space-z',
-      pageName: 'research',
-      link,
-    }));
-
-    expect(wrote).toBe(true);
-    expect(fs.readFileSync(path.join(dir, 'research.md'), 'utf-8')).toContain('comment-7');
-    // Child pages have no watcher, so without this an open page editor would
-    // never show the link.
-    expect(notified.some(n => n.channel === 'canvas:content-updated')).toBe(true);
+    await createPage(app.workspace, space.folder!, 'Research');
+    await linkInto(`__page__${space.id}/research`);
+    const content = fs.readFileSync(file('research.md'), 'utf8');
+    expect(content).toContain('comment-7');
+    expect(app.sent).toEqual([['canvas:content-updated', { spaceId: `__page__${space.id}/research`, content }]]);
   });
 
-  it('rejects publication when the originating page cannot be linked', async () => {
-    await expect(linkArtifactIntoDocument({
-      workspaceRoot,
-      spaceId: 'missing',
-      folder: 'missing',
-      pageName: 'nope',
-      link,
-    })).rejects.toThrow();
+  it('rejects publication when the document is gone', async () => {
+    await expect(linkInto(`__page__${space.id}/nope`)).rejects.toThrow();
+    await expect(linkInto('missing')).rejects.toThrow('This space was deleted.');
+    expect(fs.existsSync(file('nope.md'))).toBe(false);
   });
 });

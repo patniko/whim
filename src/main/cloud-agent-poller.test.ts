@@ -1,9 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('electron', () => ({
-  BrowserWindow: { getAllWindows: () => [] },
-}));
-
 vi.mock('uuid', () => ({
   v4: vi.fn(() => 'agent-1'),
 }));
@@ -19,21 +15,19 @@ vi.mock('./storage', async () => ({
   ...(await import('./workspace')),
   ...(await import('./services/skill-schedule-store')),
   ...(await import('./canvas/artifact-store')),
-  documentMatches: (await import('./storage-documents')).documentMatches,
   getStorageGeneration: () => 0,
   withWorkspaceContext: (run: () => unknown) => run(),
   withStorageGeneration: (_generation: number, run: () => unknown) => run(),
 
   createAgentSession: vi.fn(),
+  getAgentSession: vi.fn(),
   isInitialized: vi.fn(() => true),
   listAgentSessions: vi.fn(() => []),
   updateAgentSessionCcaResult: vi.fn(),
   updateAgentSessionStatus: vi.fn(),
 }));
 
-vi.mock('./web/event-hub', () => ({
-  mirrorRendererEvent: vi.fn(),
-}));
+vi.mock('./notify', () => ({ notifyAllWindows: vi.fn() }));
 
 import {
   getCloudJobStatus,
@@ -43,6 +37,7 @@ import {
 } from './cloud-agent';
 import {
   createAgentSession,
+  getAgentSession,
   listAgentSessions,
   updateAgentSessionCcaResult,
   updateAgentSessionStatus,
@@ -55,7 +50,7 @@ import {
   stopAllCloudPollers,
   stopCloudJobPoller,
 } from './cloud-agent-poller';
-import { mirrorRendererEvent } from './web/event-hub';
+import { notifyAllWindows } from './notify';
 
 const runningStatus = {
   jobId: 'job-1',
@@ -86,7 +81,6 @@ describe('cloud-agent-poller', () => {
       'agent-1',
       expect.stringContaining('"status":"running"'),
     );
-    expect(getCloudJobPollResult('agent-1')).toMatchObject({ status: 'running' });
   });
 
   it('ignores an in-flight result after polling is stopped', async () => {
@@ -112,15 +106,43 @@ describe('cloud-agent-poller', () => {
 
     expect(getCloudJobStatus).toHaveBeenCalledTimes(4);
     expect(updateAgentSessionStatus).not.toHaveBeenCalled();
-    expect(mirrorRendererEvent).toHaveBeenCalledWith(
+    expect(notifyAllWindows).toHaveBeenCalledWith(
       'agent:status-changed',
       expect.objectContaining({
         agentId: 'agent-1',
         status: 'running',
-        trackingError: true,
       }),
     );
     expect(stopCloudJobPoller('agent-1')).toBe(true);
+  });
+
+  it('stops following a job once GitHub keeps saying it does not exist', async () => {
+    vi.mocked(getCloudJobStatus).mockResolvedValue({ error: 'Status check failed: 404', missing: true });
+    await startCloudJobPoller('agent-1', 'owner', 'repo', 'job-1', 'token');
+    expect(updateAgentSessionStatus).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+
+    expect(getCloudJobStatus).toHaveBeenCalledTimes(4);
+    expect(updateAgentSessionStatus).toHaveBeenCalledWith('agent-1', 'failed', 'This job no longer exists on GitHub.');
+  });
+
+  it('links to the repository until there is a pull request, also after the job is done', async () => {
+    const saved = () => vi.mocked(getAgentSession).mockResolvedValue({
+      source: 'cca', status: 'running', cca_repository: 'owner/repo',
+      cca_result_json: vi.mocked(updateAgentSessionCcaResult).mock.lastCall![1],
+    } as Awaited<ReturnType<typeof getAgentSession>>);
+    await startCloudJobPoller('agent-1', 'owner', 'repo', 'job-1', 'token');
+    saved();
+    expect(await getCloudJobPollResult('agent-1')).toEqual({ status: 'running', url: 'https://github.com/owner/repo' });
+
+    const url = 'https://github.com/owner/repo/pull/7';
+    vi.mocked(getCloudJobStatus).mockResolvedValue({
+      ...runningStatus, status: 'completed', pullRequest: { id: 'pr', number: 7, url },
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    saved();
+    expect(await getCloudJobPollResult('agent-1')).toEqual({ status: 'completed', url, pullRequest: { url } });
   });
 
   it('leaves active sessions persisted when auth is missing and retries recovery', async () => {
@@ -138,9 +160,9 @@ describe('cloud-agent-poller', () => {
 
     await restoreActiveCloudPollers();
     expect(updateAgentSessionStatus).not.toHaveBeenCalled();
-    expect(mirrorRendererEvent).toHaveBeenCalledWith(
+    expect(notifyAllWindows).toHaveBeenCalledWith(
       'agent:status-changed',
-      expect.objectContaining({ status: 'running', trackingError: true }),
+      expect.objectContaining({ status: 'running', summary: expect.stringContaining('Sign in to GitHub') }),
     );
 
     await vi.advanceTimersByTimeAsync(30_000);
@@ -172,14 +194,13 @@ describe('cloud-agent-poller', () => {
     expect(updateAgentSessionStatus).toHaveBeenCalledWith(
       'legacy',
       'running',
-      expect.stringContaining('remote task may still be running'),
+      expect.stringContaining('may still be running'),
     );
-    expect(mirrorRendererEvent).toHaveBeenCalledWith(
+    expect(notifyAllWindows).toHaveBeenCalledWith(
       'agent:status-changed',
       expect.objectContaining({
         agentId: 'legacy',
         status: 'running',
-        trackingError: true,
       }),
     );
   });

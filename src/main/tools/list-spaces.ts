@@ -8,7 +8,7 @@ const json = (value: unknown) => JSON.stringify(value, null, 2);
 export function createListSpacesTool(ctx: WhimToolContext) {
   return defineTool<EmptyArgs>('list_whim_spaces', {
     description:
-      "List all spaces (intents) in the current workspace. Shows each space's ID, description, status, and whether an agent is actively working on it.",
+      "List all spaces in the current workspace. Shows each space's ID, description, status, and whether an agent is actively working on it.",
     parameters: {
       type: 'object',
       properties: {},
@@ -18,7 +18,8 @@ export function createListSpacesTool(ctx: WhimToolContext) {
     handler: async (): Promise<string> => {
       try {
         const spaces = (await ctx.getSpaces()).map((space) => {
-          const workers = Array.from(ctx.registry.values()).filter((agent) => agent.spaceId === space.id);
+          const workers = Array.from(ctx.registry.values()).filter((agent) =>
+            agent.spaceId === space.id || agent.spaceId.startsWith(`__page__${space.id}/`));
           const activeWorkers = workers.filter(
             (agent) => agent.status === 'running' || agent.status === 'waiting-approval',
           );

@@ -1,141 +1,81 @@
 import React from 'react';
-import { spaceStore } from '../state/space-store';
-import { historyStore } from '../state/history-store';
-import { agentStore } from '../state/agent-store';
-import { useStore } from './useStore';
-import { EmptyState } from './EmptyState';
-import { ActivityStatsPanel } from './ActivityStatsPanel';
-import { buildActivityDays, rowTime, type ActivityRow } from './activity-rows';
-import { VirtualRows } from './VirtualRows';
-import { PageControls } from './PageControls';
-import { loadHistorySnapshot } from '../state/ipc-bridge';
+import { CalendarClock, Undo2, Zap } from 'lucide-react';
+import type { ActivityRow } from '../../shared/activity-types';
 import { getAPI } from '../ipc-client';
+import { historyStore } from '../state/history-store';
+import { loadHistorySnapshot } from '../state/ipc-bridge';
+import { ActivityStatsPanel } from './ActivityStatsPanel';
+import { dayKey, dayLabel, rowTime } from './activity-rows';
+import { EmptyState, NotLoaded } from './EmptyState';
+import { PageControls } from './PageControls';
+import { RowButton } from './RowButton';
+import { useStore } from './useStore';
+import { VirtualRows } from './VirtualRows';
 
-export interface HistoryViewProps {
-  onCardClick: (spaceId: string) => void;
-  onUnarchive: (spaceId: string) => void;
+export interface HistoryViewActions {
+  onOpen: (spaceId: string) => void;
+  onRestore: (spaceId: string) => void;
 }
 
-const ActivityRowItem = React.memo(function ActivityRowItem({
-  row,
-  onOpen,
-  onUnarchive,
-}: {
+const ActivityRowItem = React.memo(function ActivityRowItem({ row, actions }: {
   row: ActivityRow;
-  onOpen: (id: string) => void;
-  onUnarchive: (id: string) => void;
+  actions: HistoryViewActions;
 }) {
-  const clickable = row.spaceId !== null;
-  const open = () => { if (row.spaceId) onOpen(row.spaceId); };
-
+  const { spaceId } = row;
   return (
     <div
-      className={`activity-row activity-row--${row.variant}`}
-      data-id={row.spaceId ?? undefined}
-      role={clickable ? 'button' : undefined}
-      tabIndex={clickable ? 0 : undefined}
-      onClick={clickable ? open : undefined}
-      onKeyDown={clickable ? (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          open();
-        }
-      } : undefined}
+      className={`activity-row activity-row--${row.variant}${spaceId ? ' clickable' : ''}`}
+      data-row
+      data-id={spaceId ?? undefined}
+      onClick={spaceId ? () => actions.onOpen(spaceId) : undefined}
     >
       <span className="activity-row-icon" aria-hidden="true">{row.icon}</span>
-      <span className="activity-row-title" title={row.title}>{row.title}</span>
+      {spaceId
+        ? <button type="button" data-row-open className="row-open activity-row-title" title={row.title}>{row.title}</button>
+        : <span className="activity-row-title" title={row.title}>{row.title}</span>}
       <span className="activity-row-tags">
         {row.client ? <span className="activity-tag">{row.client}</span> : null}
         {row.agentCount > 0 ? (
-          <span className="activity-tag activity-tag--agents" title={`${row.agentCount} agents`}>⚡{row.agentCount}</span>
-        ) : null}
-        {row.hasSession && row.agentCount === 0 ? (
-          <span className="activity-tag activity-tag--agents" title="Had an agent session">⚡</span>
+          <span className="activity-tag activity-tag--agents" title={`${row.agentCount} ${row.agentCount === 1 ? 'worker' : 'workers'}`}><Zap size={9} aria-hidden />{row.agentCount}</span>
         ) : null}
         {row.rescheduled > 0 ? (
-          <span className="activity-tag" title={`Rescheduled ${row.rescheduled} times`}>↻{row.rescheduled}</span>
+          <span className="activity-tag" title={`Rescheduled ${row.rescheduled === 1 ? 'once' : `${row.rescheduled} times`}`}><CalendarClock size={10} aria-hidden />{row.rescheduled}</span>
         ) : null}
         {row.duration ? <span className="activity-tag">{row.duration}</span> : null}
       </span>
       <span className="activity-row-time">{rowTime(row.at)}</span>
-      {row.spaceId ? (
-        <button
-          type="button"
-          className="activity-row-restore"
-          title="Restore to Spaces"
-          aria-label={`Restore ${row.title} to Spaces`}
-          onClick={(e) => { e.stopPropagation(); onUnarchive(row.spaceId as string); }}
-        >
-          ↺
-        </button>
-      ) : (
-        <span className="activity-row-restore activity-row-restore--empty" aria-hidden="true" />
-      )}
+      {spaceId
+        ? <RowButton icon={Undo2} label={`Move ${row.title} back to Spaces`} onClick={() => actions.onRestore(spaceId)} />
+        : <span />}
     </div>
   );
 });
 
-export function HistoryView({ onCardClick, onUnarchive }: HistoryViewProps): React.ReactElement {
-  const { spaces } = useStore(spaceStore);
-  const { events, page } = useStore(historyStore);
-  const agentState = useStore(agentStore);
+export function HistoryView({ actions }: { actions: HistoryViewActions }): React.ReactElement {
+  const { page, failed } = useStore(historyStore);
 
-  const closedSpaces = React.useMemo(() => spaces.filter(s => s.status === 'done'), [spaces]);
-  const eventsBySpace = React.useMemo(() => historyStore.getEventsBySpace(), [events]);
-  const agentsBySpace = React.useMemo(() => agentStore.getAgentsBySpace(), [agentState.agents]);
+  const reload = (): void => void loadHistorySnapshot(getAPI(), { invalidate: true });
+  if (!page) return <><ActivityStatsPanel /><NotLoaded what="activity" failed={failed} retry={reload} /></>;
 
-  const days = React.useMemo(
-    () => buildActivityDays(closedSpaces, events, eventsBySpace, agentsBySpace, new Date()),
-    [closedSpaces, events, eventsBySpace, agentsBySpace],
-  );
-
-  if (page) {
-    return <>
-      <ActivityStatsPanel />
-      <PageControls nextCursor={page.nextCursor} scope="history"
-        load={cursor => loadHistorySnapshot(getAPI(), 60, { cursor, invalidate: true })} />
-      <VirtualRows rows={page.items} rowId={row => row.key} total={page.total} offset={page.offset} render={row =>
-        <section aria-label={new Date(row.at).toLocaleDateString()}>
-          <time>{new Date(row.at).toLocaleDateString()}</time>
-          <ActivityRowItem row={row} onOpen={onCardClick} onUnarchive={onUnarchive} />
-        </section>} />
-    </>;
-  }
-  if (days.length === 0) {
-    return (
-      <>
-        <ActivityStatsPanel />
-        <EmptyState
-          icon="✨"
-          title="Nothing here yet"
-          text="Completed spaces and their activity timeline will appear here."
-        />
-      </>
-    );
-  }
+  const now = new Date();
+  const startsDay = (index: number): boolean =>
+    index === 0 || dayKey(page.items[index].at) !== dayKey(page.items[index - 1].at);
 
   return (
     <>
       <ActivityStatsPanel />
-
-      {days.map(day => (
-        <div className="activity-day" key={day.key}>
-          <div className="activity-day-header">
-            <span className="activity-day-label">{day.label}</span>
-            <span className="activity-day-count">{day.rows.length}</span>
-          </div>
-          <div className="activity-day-rows">
-            {day.rows.map(row => (
-              <ActivityRowItem
-                key={row.key}
-                row={row}
-                onOpen={onCardClick}
-                onUnarchive={onUnarchive}
-              />
-            ))}
-          </div>
-        </div>
-      ))}
+      {page.items.length === 0 ? (
+        <EmptyState icon="✨" title="Nothing here yet" text="Spaces you finish show up here, day by day." />
+      ) : (
+        <VirtualRows rows={page.items} rowId={row => row.key} total={page.total} offset={page.offset} render={(row, index) => (
+          <>
+            {startsDay(index) ? <h2 className="activity-day-heading">{dayLabel(dayKey(row.at), now)}</h2> : null}
+            <ActivityRowItem row={row} actions={actions} />
+          </>
+        )} />
+      )}
+      <PageControls nextCursor={page.nextCursor} trail={page.trail} scope="activity"
+        load={cursor => loadHistorySnapshot(getAPI(), { cursor })} />
     </>
   );
 }

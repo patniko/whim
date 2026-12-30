@@ -15,6 +15,7 @@ import { EditorToolbar, LinkEditor } from './EditorControls';
 import { formatCommand, getFormattingState, setTextStyle, splitTaskItem, type FormatAction } from './formatting';
 import { applyLink, getLinkTarget, linkEditingKey, linkEditingPlugin, normalizeLinkUrl, pasteLink } from './links';
 import { createListItemNodeView } from './plugins/list-item-view';
+import { inclusiveInlineCode } from './schema';
 import { MilkdownEditor, type MilkdownEditorHandle, type MilkdownEditorProps } from './MilkdownEditor';
 
 const editors: Editor[] = [];
@@ -47,6 +48,7 @@ async function makeEditor(markdown: string) {
       }));
     })
     .use(commonmark)
+    .use(inclusiveInlineCode)
     .use(gfm)
     .use(history)
     .use($prose(() => linkEditingPlugin))
@@ -325,6 +327,7 @@ describe('link editing and clipboard commands', () => {
     ['docs/notes.md', 'docs/notes.md'],
     ['notes.md', 'notes.md'],
     ['notes.md#intro', 'notes.md#intro'],
+    ['budget.xlsx', 'budget.xlsx'],
     ['attachments/my file.pdf', 'attachments/my file.pdf'],
     ['whim://space/123', 'whim://space/123'],
     ['mailto:person@example.com', 'mailto:person@example.com'],
@@ -351,6 +354,14 @@ describe('link editing and clipboard commands', () => {
     expect(applyLink(view, null, linked.text)).toBeNull();
     expect(editor.action(getMarkdown())).toContain('**these docs**');
     expect(editor.action(getMarkdown())).not.toContain('https://');
+  });
+
+  it('keeps an address as it was written when only the text changes', async () => {
+    const { editor, view } = await makeEditor('See [Data](data.parquet)');
+    selectText(view, 'Data', true);
+    const target = beginLink(view);
+    expect(applyLink(view, target.href, 'Raw data')).toBeNull();
+    expect(editor.action(getMarkdown())).toBe('See [Raw data](data.parquet)\n');
   });
 
   it('edits an entire link spanning multiple differently formatted text nodes', async () => {
@@ -461,10 +472,13 @@ function mount(element: React.ReactNode) {
 
 async function renderEditor(initialContent: string, props: Partial<MilkdownEditorProps> = {}) {
   const ref = React.createRef<MilkdownEditorHandle>();
-  const onContentChanged = vi.fn();
-  const container = mount(<MilkdownEditor theme="light" {...props} ref={ref} initialContent={initialContent} onContentChanged={onContentChanged} />);
-  await act(async () => { await vi.waitFor(() => expect(ref.current?.isReady()).toBe(true)); });
-  return { ref, onContentChanged, container, prose: container.querySelector<HTMLElement>('.ProseMirror')! };
+  const onEdit = vi.fn();
+  const container = mount(<MilkdownEditor theme="light" {...props} ref={ref} initialContent={initialContent} onEdit={onEdit} />);
+  await act(async () => {
+    await vi.waitFor(() => expect(container.querySelector('.ProseMirror')).not.toBeNull());
+    await new Promise(resolve => setTimeout(resolve, 10));
+  });
+  return { ref, onEdit, container, prose: container.querySelector<HTMLElement>('.ProseMirror')! };
 }
 
 describe('editor controls UI', () => {
@@ -509,7 +523,7 @@ describe('editor controls UI', () => {
   });
 
   it('wires the real editor toolbar, Cmd+K, URL pasting, and plain-text paste', async () => {
-    const { ref, onContentChanged, prose } = await renderEditor('');
+    const { ref, onEdit, prose } = await renderEditor('');
     act(() => prose.dispatchEvent(pasteEvent('https://example.com')));
     expect(ref.current!.getMarkdown()).toContain('https://example.com');
     expect(prose.querySelector('a')?.getAttribute('href')).toBe('https://example.com');
@@ -519,20 +533,21 @@ describe('editor controls UI', () => {
     act(() => document.querySelector('input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
     expect(document.querySelector('[role="dialog"]')).toBeNull();
 
-    act(() => {
+    // Nothing in macOS pastes for this shortcut, so the editor reads the clipboard itself.
+    vi.spyOn(navigator.clipboard, 'readText').mockResolvedValue(' **literal** ');
+    await act(async () => {
       prose.dispatchEvent(new KeyboardEvent('keydown', { key: 'V', code: 'KeyV', metaKey: true, shiftKey: true, bubbles: true }));
-      prose.dispatchEvent(pasteEvent(' **literal** '));
     });
     expect(prose.querySelector('strong')).toBeNull();
     expect(prose.textContent).toContain('**literal**');
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 250)); });
-    expect(onContentChanged).toHaveBeenCalled();
+    expect(onEdit).toHaveBeenCalled();
   });
 
   it('keeps URL and rich HTML pastes literal when paste-as-plain-text is requested', async () => {
+    Object.defineProperty(navigator, 'platform', { value: 'Win32', configurable: true });
     const { prose } = await renderEditor('');
     act(() => {
-      prose.dispatchEvent(new KeyboardEvent('keydown', { key: 'V', code: 'KeyV', metaKey: true, shiftKey: true, bubbles: true }));
+      prose.dispatchEvent(new KeyboardEvent('keydown', { key: 'V', code: 'KeyV', ctrlKey: true, shiftKey: true, bubbles: true }));
       prose.dispatchEvent(pasteEvent('https://example.com', '<a href="https://example.com">https://example.com</a>'));
     });
     expect(prose.textContent).toBe('https://example.com');
@@ -546,21 +561,10 @@ describe('editor controls UI', () => {
     expect(prose.querySelector('code')?.textContent).toContain('https://example.com');
   });
 
-  it('leaves Markdown paste parsing and image upload intact', async () => {
-    const uploadFile = vi.fn(async () => ({ src: 'attachments/image.png' }));
-    const { ref, prose } = await renderEditor('', { uploadFile });
+  it('reads pasted text as Markdown', async () => {
+    const { prose } = await renderEditor('');
     act(() => prose.dispatchEvent(pasteEvent('**Bold**')));
     expect(prose.querySelector('strong')?.textContent).toBe('Bold');
-    const data = new DataTransfer();
-    data.items.add(new File(['image'], 'image.png', { type: 'image/png' }));
-    data.setData('text/plain', 'https://example.com');
-    await act(async () => {
-      prose.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
-      await Promise.resolve();
-    });
-    expect(uploadFile).toHaveBeenCalledOnce();
-    expect(ref.current!.getMarkdown()).toContain('attachments/image.png');
-    expect(prose.querySelector('a')).toBeNull();
   });
 
   it('opens links with Ctrl+K on Windows and reaches the toolbar with Alt+F10', async () => {
@@ -577,7 +581,7 @@ describe('editor controls UI', () => {
     const onLinkClick = vi.fn();
     const { prose } = await renderEditor('[Space](whim://space/123) [File](file:///tmp/notes.md) [Unsafe](javascript:alert)', { onLinkClick });
     const links = prose.querySelectorAll<HTMLAnchorElement>('a');
-    act(() => { links[0].click(); links[1].click(); links[2].click(); });
+    act(() => links.forEach(link => link.dispatchEvent(new MouseEvent('click', { metaKey: true, bubbles: true, cancelable: true }))));
     expect(onLinkClick.mock.calls).toEqual([['whim://space/123'], ['file:///tmp/notes.md']]);
     expect(links[2].getAttribute('href')).toBe('');
   });
@@ -587,8 +591,48 @@ describe('editor controls UI', () => {
     const { ref, container } = await renderEditor('1. First\n2. Second');
     act(() => container.querySelector<HTMLButtonElement>('[aria-label="Checklist"]')!.click());
     expect(ref.current!.getMarkdown()).toContain('[ ] First');
-    act(() => ref.current!.insertMarkdown('A longer inserted paragraph with an @mention', true));
+    act(() => ref.current!.insert('A longer inserted paragraph with an @mention'));
     expect(error).not.toHaveBeenCalled();
+  });
+
+  it('follows a click on a link, but not one that starts selecting its text', async () => {
+    const onLinkClick = vi.fn();
+    const { ref, prose } = await renderEditor('Read [the docs](guide.md) first', { onLinkClick });
+    const link = prose.querySelector('a')!;
+    const click = (detail: number) => act(() => { link.dispatchEvent(new MouseEvent('click', { detail, bubbles: true, cancelable: true })); });
+    const pause = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 320)); });
+
+    click(1);
+    click(2);
+    await pause();
+    expect(onLinkClick).not.toHaveBeenCalled();
+
+    click(1);
+    await pause();
+    expect(onLinkClick).toHaveBeenCalledExactlyOnceWith('guide.md');
+    expect(ref.current!.getMarkdown()).toBe('Read [the docs](guide.md) first');
+  });
+
+  it('deletes forward at the start of a list item instead of joining it to the one above', async () => {
+    const { ref, prose } = await renderEditor('- one\n- two\n');
+    const text = [...prose.querySelectorAll('li p')][1].firstChild!;
+    act(() => {
+      prose.focus();
+      document.getSelection()!.collapse(text, 0);
+      document.dispatchEvent(new Event('selectionchange'));
+      prose.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', keyCode: 46, bubbles: true, cancelable: true } as KeyboardEventInit));
+    });
+    expect(ref.current!.getMarkdown()).toBe('- one\n- two\n');
+  });
+
+  it('tells what to press when macOS does not let the editor read the clipboard', async () => {
+    const onProblem = vi.fn();
+    const { prose } = await renderEditor('', { onProblem });
+    vi.spyOn(navigator.clipboard, 'readText').mockRejectedValue(new Error('denied'));
+    await act(async () => {
+      prose.dispatchEvent(new KeyboardEvent('keydown', { key: 'V', code: 'KeyV', metaKey: true, shiftKey: true, bubbles: true }));
+    });
+    expect(onProblem).toHaveBeenCalledExactlyOnceWith('Couldn’t read the clipboard. Press ⌥⇧⌘V to paste without formatting.');
   });
 
   it('exits an empty checklist on Enter', async () => {

@@ -6,7 +6,6 @@ import type {
   SpaceSummary,
   Page,
 } from "../shared/paging";
-import type { SpaceEvent } from "../shared/ipc-contract";
 import type { AgentSession } from "../shared/types";
 import type {
   AgentPageRequest,
@@ -15,6 +14,25 @@ import type {
   ActivityPage,
 } from "../shared/paging";
 import type { ActivityRow } from "../shared/activity-types";
+
+/**
+ * Every time a space was completed, as `space_id` and `at`.
+ *
+ * Counting completed spaces isn't enough: a recurring one is open again a moment
+ * later. A completion only doesn't count when the next thing that happened to
+ * the space was that the user reopened it. Spaces from before completions were
+ * recorded count once.
+ */
+export const COMPLETIONS = `
+  SELECT e.space_id, COALESCE(e.completed_at, e.created_at) AS at FROM space_events e
+  WHERE e.event_type = 'completed' AND COALESCE((
+    SELECT next.event_type FROM space_events next
+    WHERE next.space_id = e.space_id AND next.event_type IN ('completed', 'recycled', 'unarchived')
+      AND (next.created_at > e.created_at OR (next.created_at = e.created_at AND next.rowid > e.rowid))
+    ORDER BY next.created_at, next.rowid LIMIT 1), '') != 'unarchived'
+  UNION ALL
+  SELECT s.id, COALESCE(s.completed_at, s.updated_at) FROM spaces s
+  WHERE s.status = 'done' AND NOT EXISTS (SELECT 1 FROM space_events e WHERE e.space_id = s.id AND e.event_type = 'completed')`;
 
 type Key = string | number;
 type Order = readonly [expression: string, direction: "ASC" | "DESC"];
@@ -69,7 +87,7 @@ function seek(order: readonly Order[], keys: Key[] | null): { sql: string; args:
 }
 
 const SPACE_COLUMNS =
-  "id, description, client, due_at, due_at_utc, recurrence, completed_at, folder, session_id, source_skill_id, status, created_at, updated_at";
+  "id, description, client, due_at, due_at_utc, recurrence, completed_at, folder, source_skill_id, status, created_at, updated_at";
 const SPACE_ORDER: readonly Order[] = [
   ["(status = 'done')", "ASC"],
   ["(status != 'in_progress')", "ASC"],
@@ -131,8 +149,8 @@ export function querySpacePage(db: Database.Database, request: SpacePageRequest 
   const counts = db
     .prepare(`SELECT count(*) FILTER (WHERE status != 'done') AS open,
     count(*) FILTER (WHERE status = 'done') AS closed,
-    count(*) FILTER (WHERE due_at_utc IS NOT NULL OR due_at IS NOT NULL) AS scheduled,
-    count(*) FILTER (WHERE recurrence IS NOT NULL AND recurrence != '') AS recurring FROM spaces`)
+    count(*) FILTER (WHERE status != 'done' AND (due_at_utc IS NOT NULL OR due_at IS NOT NULL)) AS scheduled,
+    count(*) FILTER (WHERE status != 'done' AND recurrence IS NOT NULL AND recurrence != '') AS recurring FROM spaces`)
     .get() as SpacePage["counts"];
   const items = db
     .prepare(`SELECT ${SPACE_COLUMNS} FROM spaces WHERE ${where} AND ${boundary.sql}
@@ -168,31 +186,6 @@ export function querySpacePage(db: Database.Database, request: SpacePageRequest 
   };
 }
 
-export function querySpaceEventPage(
-  db: Database.Database,
-  request: PageRequest = {},
-): Page<SpaceEvent> {
-  const limit = pageLimit(request);
-  const order: Order[] = [
-    ["e.created_at", "DESC"],
-    ["e.id", "ASC"],
-  ];
-  const boundary = seek(order, decodeCursor(request.cursor, "space-events", 2));
-  const items = db
-    .prepare(`SELECT e.*, s.description AS space_description, s.client AS space_client, s.session_id
-    FROM space_events e LEFT JOIN spaces s ON s.id = e.space_id WHERE ${boundary.sql}
-    ORDER BY e.created_at DESC, e.id ASC LIMIT ?`)
-    .all(...boundary.args, limit + 1) as SpaceEvent[];
-  const hasMore = items.length > limit;
-  if (hasMore) items.pop();
-  const last = items[items.length - 1];
-  return {
-    items,
-    total: (db.prepare("SELECT count(*) AS n FROM space_events").get() as { n: number }).n,
-    nextCursor: hasMore && last ? encodeCursor("space-events", [last.created_at, last.id]) : null,
-  };
-}
-
 export type AgentSummaryRow = Pick<
   AgentSession,
   | "id"
@@ -206,8 +199,9 @@ export type AgentSummaryRow = Pick<
   | "quoted_text"
   | "run_location"
   | "yolo_mode"
+  | "model"
   | "created_at"
->;
+> & { space_title?: string | null };
 
 export function queryAgentPage(
   db: Database.Database,
@@ -286,7 +280,10 @@ export function queryAgentPage(
   const items = db
     .prepare(`SELECT id, session_id, space_id, substr(prompt,1,160) AS prompt, status,
     substr(summary,1,300) AS summary, source, persona_handle, substr(quoted_text,1,160) AS quoted_text,
-    run_location, yolo_mode, created_at FROM agent_sessions WHERE ${predicate} AND ${boundary.sql}
+    run_location, yolo_mode, model, created_at,
+    (SELECT description FROM spaces WHERE spaces.id = CASE WHEN substr(space_id, 1, 8) = '__page__'
+      THEN substr(space_id, 9, instr(space_id, '/') - 9) ELSE space_id END) AS space_title
+    FROM agent_sessions WHERE ${predicate} AND ${boundary.sql}
     ORDER BY created_at DESC, id ASC LIMIT ?`)
     .all(...args, ...boundary.args, limit + 1) as AgentSummaryRow[];
   const hasMore = items.length > limit;
@@ -361,7 +358,7 @@ export function queryActivityPage(
             .get(...boundary.args) as { n: number }
         ).n;
   const spaceQuery =
-    db.prepare(`SELECT description, client, session_id, recurrence, created_at, completed_at,
+    db.prepare(`SELECT description, client, recurrence, created_at, completed_at,
       (SELECT count(*) FROM agent_sessions a WHERE a.space_id=s.id) AS agents,
       (SELECT count(*) FROM space_events e WHERE e.space_id=s.id AND e.event_type='recycled') AS recycled,
       EXISTS(SELECT 1 FROM space_events e WHERE e.space_id=s.id AND e.event_type='recurrence_dismissed') AS dismissed
@@ -372,7 +369,6 @@ export function queryActivityPage(
       | {
           description: string;
           client: string | null;
-          session_id: string | null;
           recurrence: string | null;
           created_at: string;
           completed_at: string | null;
@@ -384,7 +380,7 @@ export function queryActivityPage(
     const event = row.event_id
       ? (eventQuery.get(row.event_id) as { event_type: string })
       : undefined;
-    const hadWork = !!space?.session_id || !!space?.agents;
+    const hadWork = !!space?.agents;
     const dismissed = event ? event.event_type === "recurrence_dismissed" : !!space?.dismissed;
     const minutes = space?.completed_at
       ? Math.floor((Date.parse(space.completed_at) - Date.parse(space.created_at)) / 60000)
@@ -405,7 +401,6 @@ export function queryActivityPage(
             ? "recurring"
             : "completed",
       agentCount: space?.agents ?? 0,
-      hasSession: !!space?.session_id,
       rescheduled: row.event_id ? 0 : (space?.recycled ?? 0),
       duration:
         row.event_id || minutes <= 0
@@ -422,9 +417,9 @@ export function queryActivityPage(
     request.dayStart !== undefined && request.weekStart !== undefined
       ? (db
           .prepare(`SELECT count(*) AS total,
-        count(*) FILTER (WHERE unixepoch(COALESCE(completed_at,updated_at)) >= unixepoch(?)) AS today,
-        count(*) FILTER (WHERE unixepoch(COALESCE(completed_at,updated_at)) >= unixepoch(?)) AS week
-        FROM spaces WHERE status='done'`)
+        count(*) FILTER (WHERE unixepoch(at) >= unixepoch(?)) AS today,
+        count(*) FILTER (WHERE unixepoch(at) >= unixepoch(?)) AS week
+        FROM (${COMPLETIONS})`)
           .get(request.dayStart, request.weekStart) as NonNullable<ActivityPage["closedCounts"]>)
       : undefined;
   return {

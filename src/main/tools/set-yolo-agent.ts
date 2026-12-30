@@ -11,7 +11,7 @@ const json = (value: unknown) => JSON.stringify(value, null, 2);
 export function createSetYoloAgentTool(ctx: WhimToolContext) {
   return defineTool<SetYoloAgentArgs>('set_yolo_whim_agent', {
     description:
-      'Enable or disable yolo mode (automatic approval of all permission requests) on a specific agent worker.',
+      'Enable or disable yolo mode (automatic approval of permission requests) on another worker. You cannot change it on yourself.',
     parameters: {
       type: 'object',
       properties: {
@@ -26,8 +26,8 @@ export function createSetYoloAgentTool(ctx: WhimToolContext) {
       },
       required: ['agent_id', 'enabled'],
     },
-    skipPermission: true,
     handler: async (args: SetYoloAgentArgs): Promise<string> => {
+      if (args.agent_id === ctx.agentId) return json({ error: 'You cannot change your own approval mode. Only the user can.' });
       try {
         return json(await ctx.setYoloMode(args.agent_id, args.enabled));
       } catch (err: any) {

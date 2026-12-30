@@ -3,8 +3,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import Database from 'better-sqlite3';
-import { appendEvent, replayLog } from './eventlog';
+import { appendEvent, emptyReplayResult, replayLog } from './eventlog';
 import { resolveActiveSegment } from './log-store';
+import { createPersistenceSchema } from './persistence-schema';
 
 let tmpDir: string;
 /** Root of the rotated event-log tree (`<tmp>/events/`). */
@@ -14,96 +15,6 @@ let logRoot: string;
  *  enumerates every bucket. */
 let logPath: string;
 let db: Database.Database;
-
-function createSchema(db: Database.Database): void {
-  db.exec(`
-    CREATE TABLE spaces (
-      id TEXT PRIMARY KEY,
-      description TEXT NOT NULL,
-      body TEXT,
-      raw_text TEXT,
-      client TEXT,
-      due_at TEXT,
-      due_at_utc TEXT,
-      recurrence TEXT,
-      completed_at TEXT,
-      folder TEXT,
-      session_id TEXT,
-      source_skill_id TEXT,
-      attachments TEXT DEFAULT '[]',
-      canvas_content TEXT DEFAULT '',
-      status TEXT NOT NULL DEFAULT 'captured',
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    )
-  `);
-
-  db.exec(`
-    CREATE TABLE canvas_agents (
-      id TEXT PRIMARY KEY,
-      space_id TEXT NOT NULL,
-      selected_text TEXT NOT NULL,
-      session_id TEXT NOT NULL,
-      pid INTEGER,
-      status TEXT NOT NULL DEFAULT 'running',
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      FOREIGN KEY (space_id) REFERENCES spaces(id) ON DELETE CASCADE
-    )
-  `);
-
-  db.exec(`
-    CREATE TABLE agent_sessions (
-      id TEXT PRIMARY KEY,
-      session_id TEXT NOT NULL,
-      space_id TEXT,
-      prompt TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'running',
-      summary TEXT DEFAULT '',
-      working_dir TEXT,
-      source TEXT NOT NULL DEFAULT 'sdk',
-      persona_handle TEXT,
-      quoted_text TEXT,
-      comment_thread_id TEXT,
-      run_location TEXT NOT NULL DEFAULT 'local',
-      cca_job_id TEXT,
-      cca_repository TEXT,
-      cca_effective_repository TEXT,
-      cca_fallback_json TEXT,
-      cca_result_json TEXT,
-      yolo_mode INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    )
-  `);
-
-  db.exec(`
-    CREATE TABLE agent_chat_events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      agent_id TEXT NOT NULL,
-      seq INTEGER NOT NULL,
-      event_id TEXT,
-      type TEXT NOT NULL,
-      timestamp TEXT NOT NULL,
-      payload TEXT NOT NULL,
-      UNIQUE(agent_id, seq)
-    )
-  `);
-
-  db.exec(`
-    CREATE TABLE space_events (
-      id TEXT PRIMARY KEY,
-      space_id TEXT NOT NULL,
-      event_type TEXT NOT NULL,
-      due_at TEXT,
-      due_at_utc TEXT,
-      completed_at TEXT,
-      recurrence_json TEXT,
-      created_at TEXT NOT NULL,
-      FOREIGN KEY (space_id) REFERENCES spaces(id) ON DELETE CASCADE
-    )
-  `);
-}
 
 /** Write raw lines directly to the log file (for testing replayLog). */
 function writeLog(lines: object[]): void {
@@ -129,7 +40,7 @@ beforeEach(() => {
   fs.mkdirSync(bucketDir, { recursive: true });
   logPath = path.join(bucketDir, 'events-001.jsonl');
   db = new Database(':memory:');
-  createSchema(db);
+  createPersistenceSchema(db);
 });
 
 afterEach(() => {
@@ -334,55 +245,14 @@ describe('replayLog', () => {
       expect(space.body).toBe('Original body');
     });
 
-    it('fails closed on unknown update fields and rolls back replay', () => {
-      writeLog([
-        {
-          ts: '2024-01-01T00:00:00.000Z',
-          op: 'space.create',
-          data: {
-            id: 'u1', description: 'Original', body: 'Body',
-            status: 'captured',
-            created_at: '2024-01-01T00:00:00.000Z',
-            updated_at: '2024-01-01T00:00:00.000Z',
-          },
-        },
-        {
-          ts: '2024-01-02T00:00:00.000Z',
-          op: 'space.update',
-          data: {
-            id: 'u1',
-            fields: { description: 'Updated', not_a_real_field: 'bad', another_fake: 123 },
-          },
-        },
-      ]);
-
-      db.exec('DELETE FROM spaces');
-      expect(() => replayLog(logRoot, db)).toThrow('Unsupported space update field');
-      expect(getSpace('u1')).toBeUndefined();
-    });
-
-    it('rejects an update containing only unknown fields', () => {
-      writeLog([
-        {
-          ts: '2024-01-01T00:00:00.000Z',
-          op: 'space.create',
-          data: {
-            id: 'u1', description: 'Original', body: 'Body',
-            status: 'captured',
-            created_at: '2024-01-01T00:00:00.000Z',
-            updated_at: '2024-01-01T00:00:00.000Z',
-          },
-        },
-        {
-          ts: '2024-01-02T00:00:00.000Z',
-          op: 'space.update',
-          data: { id: 'u1', fields: { totally_fake: 'nope' } },
-        },
-      ]);
-
-      db.exec('DELETE FROM spaces');
-      expect(() => replayLog(logRoot, db)).toThrow('Unsupported space update field');
-      expect(getSpace('u1')).toBeUndefined();
+    it('applies what it knows of an update from a newer version', () => {
+      writeLog([{
+        ts: '2024-01-02T00:00:00.000Z',
+        op: 'space.update',
+        data: { id: 'u1', fields: { description: 'Updated', not_a_real_field: 'from the future' } },
+      }]);
+      expect(replayLog(logRoot, db)).toMatchObject({ newerVersion: true, damaged: new Map() });
+      expect(getSpace('u1').description).toBe('Updated');
     });
 
     it.each(['space.update', 'intent.update'])('replays validated legacy %s no-ops without creating rows', op => {
@@ -390,21 +260,11 @@ describe('replayLog', () => {
         ts: '2024-01-02T00:00:00.000Z', op,
         data: { id: 'missing', fields: { updated_at: '2024-01-02T00:00:00.000Z', description: 'No row' } },
       }]);
-      expect(replayLog(logRoot, db)).toEqual({ complete: true });
+      expect(replayLog(logRoot, db)).toEqual(emptyReplayResult());
       expect(getSpace('missing')).toBeUndefined();
       expect(getSpace('u1').description).toBe('Original');
     });
 
-    it.each([
-      { fields: { unsupported_field: 'not a historical update' }, error: 'Unsupported space update field' },
-      { fields: [], error: 'Invalid space update fields' },
-    ])('still rejects malformed legacy no-ops ($error)', ({ fields, error }) => {
-      writeLog([{
-        ts: '2024-01-02T00:00:00.000Z', op: 'space.update', data: { id: 'missing', fields },
-      }]);
-      expect(() => replayLog(logRoot, db)).toThrow(error);
-      expect(getSpace('missing')).toBeUndefined();
-    });
   });
 
   // ── space.delete ─────────────────────────────────────
@@ -452,14 +312,27 @@ describe('replayLog', () => {
         {
           ts: '2024-06-15T12:00:00.000Z',
           op: 'space.assign_folder',
-          data: { id: 'f1', folder: '/workspace/projects/cool' },
+          data: { id: 'f1', folder: 'projects/cool' },
         },
       ]);
 
       replayLog(logRoot, db);
       const space = getSpace('f1');
-      expect(space.folder).toBe('/workspace/projects/cool');
+      expect(space.folder).toBe('projects/cool');
       expect(space.updated_at).toBe('2024-06-15T12:00:00.000Z');
+    });
+
+    it.each(['../victim', '/etc', '.git', 'a/../../b', 'C:\\victim'])('never takes %s for the folder of a space', folder => {
+      const times = { created_at: '2024-01-01T00:00:00.000Z', updated_at: '2024-01-01T00:00:00.000Z' };
+      writeLog([
+        { ts: times.created_at, op: 'space.create', data: { id: 'created', description: 'A', folder, ...times } },
+        { ts: times.created_at, op: 'space.create', data: { id: 'assigned', description: 'B', folder: 'safe', ...times } },
+        { ts: times.created_at, op: 'space.assign_folder', data: { id: 'assigned', folder } },
+        { ts: times.created_at, op: 'space.update', data: { id: 'assigned', fields: { folder } } },
+      ]);
+      replayLog(logRoot, db);
+      expect(getSpace('created').folder).toBeNull();
+      expect(getSpace('assigned').folder).toBe('safe');
     });
   });
 
@@ -624,106 +497,59 @@ describe('replayLog', () => {
 
   // ── Corruption tolerance ──────────────────────────────
 
-  describe('corruption tolerance', () => {
-    it('ignores a corrupt final line', () => {
-      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  describe('damaged entries', () => {
+    const create = (id: string, description: string | null = id) => JSON.stringify({
+      ts: '2024-01-01T00:00:00.000Z', op: 'space.create',
+      data: { id, description, created_at: '2024-01-01T00:00:00.000Z', updated_at: '2024-01-01T00:00:00.000Z' },
+    });
+    const ids = () => (db.prepare('SELECT id FROM spaces ORDER BY rowid').all() as { id: string }[]).map(row => row.id);
 
-      const goodLine = JSON.stringify({
-        ts: '2024-01-01T00:00:00.000Z',
-        op: 'space.create',
-        data: {
-          id: 'c1', description: 'Good', body: '',
-          status: 'captured',
-          created_at: '2024-01-01T00:00:00.000Z',
-          updated_at: '2024-01-01T00:00:00.000Z',
-        },
-      });
-      fs.writeFileSync(logPath, goodLine + '\n' + '{corrupt json\n', 'utf-8');
-
-      expect(() => replayLog(logRoot, db)).not.toThrow();
-      expect(getSpace('c1')).toBeTruthy();
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Ignoring corrupt final line')
-      );
-
-      warnSpy.mockRestore();
+    it('costs only the entries that can not be read or applied', () => {
+      const lines = [create('one'), '{broken', create('two'), create('no description', null), '"not an event"', create('three')];
+      fs.writeFileSync(logPath, lines.join('\n') + '\n');
+      const { damaged, lost } = replayLog(logRoot, db);
+      expect(ids()).toEqual(['one', 'two', 'three']);
+      expect(lost).toBe(true);
+      const text = fs.readFileSync(logPath, 'utf8');
+      expect(damaged.get(logPath)!.map(({ from, to }) => text.slice(from, to))).toEqual([lines[1], lines[3], lines[4]].map(line => `${line}\n`));
     });
 
-    it('throws on corrupt line in the middle (with valid lines after)', () => {
-      const goodLine1 = JSON.stringify({
-        ts: '2024-01-01T00:00:00.000Z',
-        op: 'space.create',
-        data: {
-          id: 'c2', description: 'First', body: '',
-          status: 'captured',
-          created_at: '2024-01-01T00:00:00.000Z',
-          updated_at: '2024-01-01T00:00:00.000Z',
-        },
-      });
-      const goodLine2 = JSON.stringify({
-        ts: '2024-01-02T00:00:00.000Z',
-        op: 'space.create',
-        data: {
-          id: 'c3', description: 'Third', body: '',
-          status: 'captured',
-          created_at: '2024-01-02T00:00:00.000Z',
-          updated_at: '2024-01-02T00:00:00.000Z',
-        },
-      });
+    it('keeps the good rows of an old one-line snapshot', () => {
+      const rows = ['one', null, 'three'].map(id => ({ ...JSON.parse(create(id ?? 'two', id)).data }));
+      fs.writeFileSync(path.join(logRoot, 'snapshot.jsonl'), JSON.stringify({ ts: '2024', op: 'snapshot', data: { intents: [rows[0], 'junk', ...rows.slice(1)] } }) + '\n');
+      expect(replayLog(logRoot, db)).toMatchObject({ lost: true, snapshotBroken: true });
+      expect(ids()).toEqual(['one', 'three']);
+    });
+  });
 
-      fs.writeFileSync(
-        logPath,
-        goodLine1 + '\n' + '{broken' + '\n' + goodLine2 + '\n',
-        'utf-8',
-      );
+  // ── Logs from two computers ───────────────────────────
 
-      expect(() => replayLog(logRoot, db)).toThrow(/Corrupt event log at .*:2/);
+  describe('merged logs', () => {
+    const at = (minute: number) => `2024-01-01T00:0${minute}:00.000Z`;
+
+    it('ignores changes to what the other computer deleted', () => {
+      writeLog([
+        { ts: at(0), op: 'space.create', data: { id: 's', description: 'S', created_at: at(0), updated_at: at(0) } },
+        { ts: at(1), op: 'space.delete', data: { id: 's' } },
+        { ts: at(2), op: 'space.update', data: { id: 's', fields: { description: 'Edited', updated_at: at(2) } } },
+        { ts: at(2), op: 'space.assign_folder', data: { id: 's', folder: 'folder', updated_at: at(2) } },
+        { ts: at(2), op: 'agent_session.updated', data: { id: 'gone', status: 'completed', updated_at: at(2) } },
+        { ts: at(2), op: 'subagent.updated', data: { id: 'gone', status: 'completed', updated_at: at(2) } },
+      ]);
+      expect(replayLog(logRoot, db)).toEqual(emptyReplayResult());
+      expect(getSpace('s')).toBeUndefined();
     });
 
-    /*
-     * A snapshot is a single very long line, so when an *apply* failure was
-     * misreported as a corrupt final line the whole snapshot was silently
-     * dropped — and with it every space the user had. The list came up empty.
-     */
-    it('does not report an apply failure as a corrupt line', () => {
-      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-      // Well-formed JSON, but the row violates a NOT NULL constraint.
-      const line = JSON.stringify({
-        ts: '2024-01-01T00:00:00.000Z',
-        op: 'space.create',
-        data: {
-          id: 'apply-fail', description: null, body: '',
-          status: 'captured',
-          created_at: '2024-01-01T00:00:00.000Z',
-          updated_at: '2024-01-01T00:00:00.000Z',
-        },
+    it('keeps both parts of a chat that went on in two places, once', () => {
+      const message = (seq: number, event_id: string) => ({
+        ts: at(seq), op: 'agent_chat.appended',
+        data: { agent_id: 'a', seq, event_id, type: 'user.message', timestamp: at(seq), payload: JSON.stringify(event_id) },
       });
-      fs.writeFileSync(logPath, line + '\n', 'utf-8');
-
-      expect(() => replayLog(logRoot, db)).toThrow(/Failed to apply event at .*:1 \(op=space\.create\)/);
-      expect(warnSpy).not.toHaveBeenCalledWith(
-        expect.stringContaining('Ignoring corrupt final line')
-      );
-
-      warnSpy.mockRestore();
-    });
-    /*
-     * snapshot.jsonl is written to a temp file and renamed into place, so a
-     * malformed one is real corruption rather than a torn append — and since
-     * it is a single line, "skip the bad last line" would silently discard
-     * every space the user has.
-     */
-    it('refuses to skip a malformed snapshot', () => {
-      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-      fs.writeFileSync(path.join(logRoot, 'snapshot.jsonl'), '{"op":"snapshot","data":{trunc\n', 'utf-8');
-
-      expect(() => replayLog(logRoot, db)).toThrow(/Corrupt event log at .*snapshot\.jsonl:1/);
-      expect(warnSpy).not.toHaveBeenCalledWith(
-        expect.stringContaining('Ignoring corrupt final line')
-      );
-
-      warnSpy.mockRestore();
+      writeLog([message(1, 'shared'), message(2, 'here'), message(3, 'here too'), message(2, 'there'), message(2, 'there')]);
+      expect(replayLog(logRoot, db)).toEqual(emptyReplayResult());
+      expect(db.prepare('SELECT seq, event_id FROM agent_chat_events ORDER BY seq').all()).toEqual([
+        { seq: 1, event_id: 'shared' }, { seq: 2, event_id: 'here' }, { seq: 3, event_id: 'here too' }, { seq: 4, event_id: 'there' },
+      ]);
     });
   });
 
@@ -1245,6 +1071,21 @@ describe('replayLog', () => {
       expect(sess.status).toBe('completed');
       expect(sess.summary).toBe('All tests passed');
     });
+
+    it('keeps the model, and where a session that replaced another one runs', () => {
+      const update = (data: object) => fs.appendFileSync(logPath, JSON.stringify({
+        ts: '2024-01-02T00:00:00.000Z', op: 'agent_session.updated', data: { id: 'asu1', ...data },
+      }) + '\n');
+      update({ session_id: 'at-github', run_location: 'cloud' });
+      update({ session_id: 'here', run_location: 'local' });
+      update({ model: 'm1' });
+
+      db.exec('DELETE FROM agent_sessions');
+      replayLog(logRoot, db);
+
+      expect(db.prepare('SELECT session_id, run_location, model, status FROM agent_sessions WHERE id = ?').get('asu1'))
+        .toEqual({ session_id: 'here', run_location: 'local', model: 'm1', status: 'running' });
+    });
   });
 
   describe('agent_chat.appended', () => {
@@ -1317,14 +1158,9 @@ describe('replayLog', () => {
   // ── Unknown ops ───────────────────────────────────────
 
   describe('unknown event op', () => {
-    it('refuses an unsupported durable operation', () => {
-      writeLog([{
-        ts: '2024-01-01T00:00:00.000Z',
-        op: 'totally.unknown.operation',
-        data: { id: 'x' },
-      }]);
-
-      expect(() => replayLog(logRoot, db)).toThrow('Unsupported durable event op: totally.unknown.operation');
+    it('skips it, since a newer version of whim may know it', () => {
+      writeLog([{ ts: '2024-01-01T00:00:00.000Z', op: 'unknown.event', data: { foo: 'bar' } }]);
+      expect(replayLog(logRoot, db)).toMatchObject({ newerVersion: true, lost: false, damaged: new Map() });
     });
   });
 

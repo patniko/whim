@@ -5,36 +5,33 @@ import {
   describeUserAgent,
   DeviceSessionStore,
   extractSessionCookie,
-  parseCookies,
   SESSION_COOKIE_NAME,
   type WebRemoteDeviceRecord,
 } from './sessions';
 
-function makeStore() {
+function makeStore(now?: () => number) {
   let records: WebRemoteDeviceRecord[] = [];
+  let saves = 0;
+  const removed: string[] = [];
   const store = new DeviceSessionStore({
     load: () => records,
-    save: (next) => { records = next; },
+    save: (next) => { records = next; saves += 1; },
+    onRemoved: (ids) => removed.push(...ids),
+    now,
   });
-  return { store, all: () => records };
+  return { store, removed, all: () => records, saves: () => saves };
 }
 
-describe('parseCookies', () => {
-  it('parses a cookie header', () => {
-    expect(parseCookies('a=1; b=two')).toEqual({ a: '1', b: 'two' });
-  });
-
-  it('url-decodes values', () => {
-    expect(parseCookies('a=one%20two')).toEqual({ a: 'one two' });
-  });
-
-  it('tolerates a missing header', () => {
-    expect(parseCookies(undefined)).toEqual({});
-  });
-
-  it('extracts the session cookie', () => {
+describe('extractSessionCookie', () => {
+  it('finds the session among other cookies', () => {
     expect(extractSessionCookie({ cookie: `x=1; ${SESSION_COOKIE_NAME}=abc.def` })).toBe('abc.def');
     expect(extractSessionCookie({})).toBeNull();
+  });
+
+  // Browsers send cookies set by any port on the same hostname.
+  it('is not broken by the cookies of another app', () => {
+    expect(extractSessionCookie({ cookie: `other=100%; flag; ${SESSION_COOKIE_NAME}=abc.def` })).toBe('abc.def');
+    expect(extractSessionCookie({ cookie: `${SESSION_COOKIE_NAME}=100%` })).toBeNull();
   });
 });
 
@@ -126,20 +123,34 @@ describe('DeviceSessionStore', () => {
     expect(store.list()[0]).not.toHaveProperty('secretHash');
   });
 
-  it('refreshes last-seen metadata on use', () => {
-    let clock = 1_000;
-    let records: WebRemoteDeviceRecord[] = [];
-    const store = new DeviceSessionStore({
-      load: () => records,
-      save: (next) => { records = next; },
-      now: () => clock,
-    });
-
+  // Each save rewrites the config file, and every request verifies its session.
+  it('notes when a device was last used, at most once a minute', () => {
+    let clock = 0;
+    const { store, all, saves } = makeStore(() => clock);
     const issued = store.issue(undefined, '10.0.0.1');
+
+    for (clock = 1_000; clock < 60_000; clock += 1_000) store.verify(issued.cookieValue, '10.0.0.2');
+    expect(saves()).toBe(1);
+
     clock = 60_000;
     store.verify(issued.cookieValue, '10.0.0.2');
+    expect(saves()).toBe(2);
+    expect(all()[0]).toMatchObject({ lastSeenAt: new Date(60_000).toISOString(), lastAddress: '10.0.0.2' });
+  });
 
-    expect(records[0].lastSeenAt).toBe(new Date(60_000).toISOString());
-    expect(records[0].lastAddress).toBe('10.0.0.2');
+  it('reports every device that loses access', () => {
+    let clock = 0;
+    const { store, removed } = makeStore(() => clock++);
+    const first = store.issue(undefined, undefined).record.id;
+    const second = store.issue(undefined, undefined).record.id;
+    store.revoke(second);
+    expect(removed).toEqual([second]);
+
+    // The list holds 32, so this pushes out the one unused for longest.
+    for (let i = 0; i < 32; i += 1) store.issue(undefined, undefined);
+    expect(removed).toEqual([second, first]);
+
+    store.revokeAll();
+    expect(removed).toHaveLength(34);
   });
 });

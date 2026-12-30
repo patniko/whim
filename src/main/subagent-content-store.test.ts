@@ -7,19 +7,19 @@ import {
   INLINE_THRESHOLD,
   initContentStore,
   closeContentStore,
-  getContentDir,
   makeDigest,
   storeContent,
   readContent,
-  deleteContent,
   resolveContent,
 } from './subagent-content-store';
 
 let tmpDir: string;
+let contentDir: string;
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'subagent-content-test-'));
-  initContentStore(path.join(tmpDir, 'subagent-content'));
+  contentDir = path.join(tmpDir, 'subagent-content');
+  initContentStore(contentDir);
 });
 
 it('keeps earlier durable versions when the same logical key is written again', () => {
@@ -31,31 +31,13 @@ it('keeps earlier durable versions when the same logical key is written again', 
 });
 
 it('still reads legacy mutable-key side files', () => {
-  fs.writeFileSync(path.join(getContentDir()!, 'legacy.streaming.txt'), 'legacy bytes');
+  fs.writeFileSync(path.join(contentDir, 'legacy.streaming.txt'), 'legacy bytes');
   expect(readContent('legacy.streaming.txt')).toBe('legacy bytes');
 });
 
 afterEach(() => {
   closeContentStore();
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
-});
-
-describe('initContentStore', () => {
-  it('creates the directory if it does not exist', () => {
-    expect(fs.existsSync(path.join(tmpDir, 'subagent-content'))).toBe(true);
-  });
-
-  it('is idempotent across repeat calls', () => {
-    expect(() => initContentStore(path.join(tmpDir, 'subagent-content'))).not.toThrow();
-    expect(getContentDir()).toBe(path.join(tmpDir, 'subagent-content'));
-  });
-});
-
-describe('closeContentStore', () => {
-  it('clears the active dir', () => {
-    closeContentStore();
-    expect(getContentDir()).toBeNull();
-  });
 });
 
 describe('makeDigest', () => {
@@ -82,7 +64,7 @@ describe('storeContent', () => {
     const ref = storeContent('agent-1.streaming.txt', 'small payload');
     expect(ref.inline).toBe('small payload');
     expect(ref.path).toBeUndefined();
-    expect(fs.readdirSync(getContentDir()!)).toEqual([]);
+    expect(fs.readdirSync(contentDir)).toEqual([]);
   });
 
   it('off-loads content above the threshold to a side file', () => {
@@ -90,7 +72,7 @@ describe('storeContent', () => {
     const ref = storeContent('agent-1.streaming.txt', big);
     expect(ref.path).toBe(`agent-1.streaming.txt.${ref.digest.sha256}`);
     expect(ref.inline).toBeUndefined();
-    const disk = fs.readFileSync(path.join(getContentDir()!, ref.path!), 'utf8');
+    const disk = fs.readFileSync(path.join(contentDir, ref.path!), 'utf8');
     expect(disk).toBe(big);
   });
 
@@ -112,14 +94,13 @@ describe('storeContent', () => {
     const text = 'x'.repeat(INLINE_THRESHOLD + 1);
     for (const key of ['', '.', '..']) expect(() => storeContent(key, text)).toThrow('Invalid content key');
     expect(() => readContent('../outside.txt')).toThrow('Invalid content path');
-    expect(() => deleteContent('../outside.txt')).toThrow('Invalid content path');
   });
 
   it('sanitises unsafe characters in the key', () => {
     const big = 'z'.repeat(INLINE_THRESHOLD + 1);
     const ref = storeContent('weird/key:with*chars', big);
     expect(ref.path).toBe(`weird_key_with_chars.${ref.digest.sha256}`);
-    expect(fs.existsSync(path.join(getContentDir()!, ref.path!))).toBe(true);
+    expect(fs.existsSync(path.join(contentDir, ref.path!))).toBe(true);
   });
 
   it('falls back to inline when the store is uninitialised', () => {
@@ -134,10 +115,10 @@ describe('storeContent', () => {
     const big = 'm'.repeat(INLINE_THRESHOLD + 200);
     const ref = storeContent('atomic.txt', big);
     expect(ref.path).toBe(`atomic.txt.${ref.digest.sha256}`);
-    const disk = fs.readFileSync(path.join(getContentDir()!, ref.path!), 'utf8');
+    const disk = fs.readFileSync(path.join(contentDir, ref.path!), 'utf8');
     expect(disk).toBe(big);
     // No stray .tmp files left behind.
-    const leftover = fs.readdirSync(getContentDir()!).filter(f => f.includes('.tmp-'));
+    const leftover = fs.readdirSync(contentDir).filter(f => f.includes('.tmp-'));
     expect(leftover).toEqual([]);
   });
 });
@@ -156,20 +137,6 @@ describe('readContent', () => {
   it('returns null when the store is uninitialised', () => {
     closeContentStore();
     expect(readContent('foo.txt')).toBeNull();
-  });
-});
-
-describe('deleteContent', () => {
-  it('removes the side file', () => {
-    const big = 'h'.repeat(INLINE_THRESHOLD + 1);
-    const ref = storeContent('to-delete.txt', big);
-    expect(fs.existsSync(path.join(getContentDir()!, ref.path!))).toBe(true);
-    deleteContent(ref.path!);
-    expect(fs.existsSync(path.join(getContentDir()!, ref.path!))).toBe(false);
-  });
-
-  it('is a no-op for missing files', () => {
-    expect(() => deleteContent('nope.txt')).not.toThrow();
   });
 });
 

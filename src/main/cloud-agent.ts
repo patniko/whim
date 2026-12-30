@@ -1,13 +1,8 @@
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import { promisify } from 'util';
-import {
-  detectSSOError,
-  fetchRepoMetadata,
-  prepareForkedWriteContext,
-  type SSOErrorInfo,
-} from './github-public';
+import { detectSSOError, fetchRepoMetadata, prepareForkedWriteContext } from './github-public';
 
-const execAsync = promisify(exec);
+const run = promisify(execFile);
 
 export interface CloudJobResult {
   jobId: string;
@@ -27,7 +22,7 @@ export interface CloudJobFallbackInfo {
   forkUrl: string;
   /** True when this run created the fork; false when it already existed. */
   forkCreated: boolean;
-  reason: 'sso_blocked' | 'pre_authorized_public';
+  reason: 'sso_blocked';
 }
 
 export interface CloudJobStatus {
@@ -51,15 +46,8 @@ export interface CloudJobStatus {
  *   git@github.com:owner/repo.git
  */
 export function parseGitRemote(remoteUrl: string): { owner: string; repo: string } | null {
-  // HTTPS: https://github.com/owner/repo.git
-  const httpsMatch = remoteUrl.match(/github\.com\/([^/]+)\/([^/.]+)/);
-  if (httpsMatch) return { owner: httpsMatch[1], repo: httpsMatch[2] };
-
-  // SSH: git@github.com:owner/repo.git
-  const sshMatch = remoteUrl.match(/github\.com:([^/]+)\/([^/.]+)/);
-  if (sshMatch) return { owner: sshMatch[1], repo: sshMatch[2] };
-
-  return null;
+  const match = remoteUrl.trim().match(/github\.com(?::\d+)?[/:]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/);
+  return match ? { owner: match[1], repo: match[2] } : null;
 }
 
 /**
@@ -67,29 +55,50 @@ export function parseGitRemote(remoteUrl: string): { owner: string; repo: string
  */
 export async function getWorkspaceRepo(workspacePath: string): Promise<{ owner: string; repo: string } | null> {
   try {
-    const { stdout } = await execAsync('git remote get-url origin', { cwd: workspacePath });
-    return parseGitRemote(stdout.trim());
+    const { stdout } = await run('git', ['remote', 'get-url', 'origin'], { cwd: workspacePath });
+    return parseGitRemote(stdout);
   } catch {
     return null;
   }
 }
 
+/** The token behind whim's own GitHub sign-in. */
+async function getSignedInToken(): Promise<string | undefined> {
+  const { getCopilotClient } = await import('./ai');
+  const account = getCopilotClient()?.rpc.account;
+  const { authInfo } = await account?.getCurrentAuth() ?? {};
+  // The job API lives on github.com: a token for another host is no use there, and not ours to send.
+  if (!authInfo || !/^(https:\/\/)?github\.com\/?$/.test(authInfo.host)) return undefined;
+  if ('token' in authInfo) return authInfo.token;
+  if (authInfo.type !== 'user') return undefined;
+  const users = await account!.getAllUsers();
+  return users.find(user => user.authInfo.type === 'user'
+    && user.authInfo.login === authInfo.login && user.authInfo.host === authInfo.host)?.token;
+}
+
 /**
- * Get a GitHub token. Tries `gh auth token` first, then env vars.
+ * A GitHub token: from whim's own sign-in, then the environment, then the
+ * GitHub CLI. An app opened from Finder does not get the shell's PATH, so the
+ * places Homebrew installs `gh` are tried by name.
  */
 export async function getGitHubToken(): Promise<string | null> {
-  // Try environment variables first
-  for (const envVar of ['GITHUB_TOKEN', 'GH_TOKEN', 'COPILOT_GITHUB_TOKEN']) {
-    if (process.env[envVar]) return process.env[envVar]!;
+  try {
+    const token = await getSignedInToken();
+    if (token) return token;
+  } catch (error) {
+    console.warn('[cloud-agent] Could not read the GitHub sign-in:', error);
   }
 
-  // Try gh CLI
-  try {
-    const { stdout } = await execAsync('gh auth token');
-    const token = stdout.trim();
-    if (token) return token;
-  } catch { /* gh not available */ }
+  for (const variable of ['GITHUB_TOKEN', 'GH_TOKEN', 'COPILOT_GITHUB_TOKEN']) {
+    if (process.env[variable]) return process.env[variable]!;
+  }
 
+  for (const gh of ['gh', ...(process.platform === 'darwin' ? ['/opt/homebrew/bin/gh', '/usr/local/bin/gh'] : [])]) {
+    try {
+      const token = (await run(gh, ['auth', 'token'])).stdout.trim();
+      if (token) return token;
+    } catch { /* not installed there, or not signed in */ }
+  }
   return null;
 }
 
@@ -118,67 +127,7 @@ async function getCopilotApiBaseUrl(token: string): Promise<string> {
   return 'https://api.githubcopilot.com';
 }
 
-/**
- * Launch a cloud agent job via the Copilot SWE API.
- */
-export async function launchCloudAgent(
-  owner: string,
-  repo: string,
-  prompt: string,
-  token: string,
-): Promise<CloudJobResult | { error: string }> {
-  try {
-    const baseUrl = await getCopilotApiBaseUrl(token);
-    const url = `${baseUrl}/agents/swe/v1/jobs/${owner}/${repo}`;
-
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Authorization': `token ${token}`,
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-      },
-      body: JSON.stringify({
-        problem_statement: prompt,
-        pull_request: {
-          body_suffix: 'Created from whim app.',
-        },
-        event_type: 'intent_app',
-      }),
-    });
-
-    if (!response.ok) {
-      const text = await response.text();
-      console.error(`[cloud-agent] Job creation failed (${response.status}): ${text}`);
-      return { error: `Cloud agent launch failed: ${response.status} ${response.statusText}` };
-    }
-
-    const data = await response.json() as {
-      job_id: string;
-      session_id: string;
-      actor: { id: string; login: string };
-      created_at: string;
-      updated_at: string;
-    };
-
-    return {
-      jobId: data.job_id,
-      sessionId: data.session_id,
-      actor: data.actor,
-      createdAt: data.created_at,
-      updatedAt: data.updated_at,
-    };
-  } catch (err: any) {
-    console.error('[cloud-agent] Launch error:', err);
-    return { error: err.message || 'Failed to launch cloud agent' };
-  }
-}
-
-/**
- * Internal: low-level launch that returns the raw HTTP response so callers
- * can inspect status/headers and decide whether to fall back. Mirrors
- * launchCloudAgent but does not swallow the response on failure.
- */
+/** Start a job, returning the raw response on failure so the caller can decide whether to fall back. */
 async function launchCloudAgentRaw(
   owner: string,
   repo: string,
@@ -223,19 +172,13 @@ async function launchCloudAgentRaw(
   };
 }
 
-export interface LaunchCloudAgentWithFallbackOptions {
-  /**
-   * If true (the default), when the upstream POST fails with an SSO-gated
-   * 401/403 AND the upstream repo is public, automatically fork into the
-   * user's namespace and retry against the fork. Set false to disable
-   * fallback (e.g. when the caller specifically wants to push to upstream).
-   */
-  enableForkFallback?: boolean;
-}
-
 export interface LaunchCloudAgentWithFallbackResult {
   result: CloudJobResult;
   fallback?: CloudJobFallbackInfo;
+}
+
+function refusedMessage(owner: string, repo: string): string {
+  return `GitHub did not start the Copilot cloud agent for ${owner}/${repo}. Check that it is turned on for that repository and that your account can use it there.`;
 }
 
 /**
@@ -253,16 +196,13 @@ export async function launchCloudAgentWithFallback(
   repo: string,
   prompt: string,
   token: string,
-  options: LaunchCloudAgentWithFallbackOptions = {},
-): Promise<LaunchCloudAgentWithFallbackResult | { error: string; sso?: SSOErrorInfo; suggestion?: string }> {
-  const enableForkFallback = options.enableForkFallback ?? true;
-
+): Promise<LaunchCloudAgentWithFallbackResult | { error: string }> {
   let attempt: Awaited<ReturnType<typeof launchCloudAgentRaw>>;
   try {
     attempt = await launchCloudAgentRaw(owner, repo, prompt, token);
   } catch (err: any) {
     console.error('[cloud-agent] Launch error:', err);
-    return { error: err?.message || 'Failed to launch cloud agent' };
+    return { error: 'Could not reach GitHub to start the Copilot cloud agent. Check your connection and try again.' };
   }
 
   if (attempt.ok) {
@@ -271,57 +211,42 @@ export async function launchCloudAgentWithFallback(
 
   // Non-OK upstream response. Decide whether to fall back.
   const sso = detectSSOError(attempt.response);
-  if (!sso || !enableForkFallback) {
+  if (!sso) {
     console.error(`[cloud-agent] Job creation failed (${attempt.response.status}): ${attempt.bodyText}`);
-    return {
-      error: `Cloud agent launch failed: ${attempt.response.status} ${attempt.response.statusText}`,
-      ...(sso ? { sso } : {}),
-    };
+    return { error: refusedMessage(owner, repo) };
   }
 
   // SSO-gated. Check if the upstream is public — if so we can fork.
+  const authorize = sso.authorizeUrl
+    ? `Authorize your GitHub sign-in for that organization at ${sso.authorizeUrl}, then try again.`
+    : 'Authorize your GitHub sign-in for that organization on GitHub, then try again.';
   const meta = await fetchRepoMetadata(owner, repo, null);
   if ('error' in meta) {
-    return {
-      error: `Cloud agent launch blocked by org SSO and could not verify upstream visibility: ${meta.error}`,
-      sso,
-      suggestion: sso.authorizeUrl
-        ? `Authorize the token at ${sso.authorizeUrl} or use a personal token without org SSO restrictions.`
-        : 'Use a personal token without org SSO restrictions for this repository.',
-    };
+    console.error(`[cloud-agent] Could not check the visibility of ${owner}/${repo}: ${meta.error}`);
+    return { error: `The organization that owns ${owner}/${repo} requires single sign-on. ${authorize}` };
   }
   if (meta.isPrivate) {
-    return {
-      error: `Cloud agent launch blocked: ${owner}/${repo} is private and your token is not authorized for the org's SSO.`,
-      sso,
-      suggestion: sso.authorizeUrl
-        ? `Authorize the token at ${sso.authorizeUrl} so it can access ${owner}/${repo}.`
-        : 'Authorize the token for the upstream org or supply a token with access.',
-    };
+    return { error: `${owner}/${repo} is private and its organization requires single sign-on. ${authorize}` };
   }
 
   // Public + SSO-gated → fork and retry.
   console.warn(`[cloud-agent] Upstream ${owner}/${repo} returned SSO ${attempt.response.status}; falling back to a fork.`);
   const fork = await prepareForkedWriteContext(owner, repo, token);
   if ('error' in fork) {
-    return {
-      error: `Cloud agent launch blocked by SSO and fork fallback failed: ${fork.error}`,
-      sso,
-      ...(fork.sso ? { sso: fork.sso } : {}),
-    };
+    console.error(`[cloud-agent] Could not fork ${owner}/${repo}: ${fork.error}`);
+    return { error: `The organization that owns ${owner}/${repo} requires single sign-on, and whim could not fork it to your account. ${authorize}` };
   }
 
   let forkAttempt: Awaited<ReturnType<typeof launchCloudAgentRaw>>;
   try {
     forkAttempt = await launchCloudAgentRaw(fork.owner, fork.repo, prompt, token);
   } catch (err: any) {
-    return { error: `Cloud agent launch on fork failed: ${err?.message ?? err}` };
+    console.error('[cloud-agent] Launch error on the fork:', err);
+    return { error: 'Could not reach GitHub to start the Copilot cloud agent. Check your connection and try again.' };
   }
   if (!forkAttempt.ok) {
     console.error(`[cloud-agent] Fork-fallback job creation failed (${forkAttempt.response.status}): ${forkAttempt.bodyText}`);
-    return {
-      error: `Cloud agent launch on fork ${fork.owner}/${fork.repo} failed: ${forkAttempt.response.status} ${forkAttempt.response.statusText}`,
-    };
+    return { error: refusedMessage(fork.owner, fork.repo) };
   }
 
   const fallback: CloudJobFallbackInfo = {
@@ -343,7 +268,7 @@ export async function getCloudJobStatus(
   repo: string,
   jobId: string,
   token: string,
-): Promise<CloudJobStatus | { error: string }> {
+): Promise<CloudJobStatus | { error: string; missing?: boolean }> {
   try {
     const baseUrl = await getCopilotApiBaseUrl(token);
     const url = `${baseUrl}/agents/swe/v1/jobs/${owner}/${repo}/${jobId}`;
@@ -357,7 +282,7 @@ export async function getCloudJobStatus(
     });
 
     if (!response.ok) {
-      return { error: `Status check failed: ${response.status}` };
+      return { error: `Status check failed: ${response.status}`, missing: response.status === 404 || response.status === 410 };
     }
 
     const data = await response.json() as {

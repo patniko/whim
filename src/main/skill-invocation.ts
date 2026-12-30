@@ -2,22 +2,23 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { getConfigValue } from './config';
-import { assignSpaceFolder, createSpace, getSkill, getSpace, updateCanvasContent } from './storage';
-import { parseFrontmatter, serializeFrontmatter } from './frontmatter';
+import {
+  assignSpaceFolder, createSpace, getSkill, getSkillSchedule, getSpace, listArtifacts, readSkillDocument, updateCanvasContent,
+} from './storage';
+import { parseFrontmatter, serializeFrontmatter } from '../shared/frontmatter';
+import { parseSkillFile } from './skill-file';
 import { createSpaceFolder, resolveSpaceFolder, scheduleAutoCommit } from './workspace';
-import { getSkillSchedule } from './storage';
-import { buildScheduledInstructions } from './services/scheduled-instructions';
-import { notifyAllWindows } from './notify';
+import { editDocument } from './services/canvas-editor-state';
+import { buildScheduledInstructions, buildUnattendedNote } from './services/scheduled-instructions';
+import { addRunNotice } from './services/scheduled-result';
 import type { ScheduledInvocation } from '../shared/skill-schedule';
 import { ARTIFACT_FILE, ARTIFACT_DATA_FILE, CANVASES_DIR } from './canvas/artifact-store';
-import { listArtifacts } from './storage';
 import { buildRefreshFraming, resolveSpaceForSkill } from './services/skill-space-reuse';
 import { withCanvasContract } from './canvas/canvas-contract';
 import { WHIM_REPORT_CANVAS_ID } from './canvas/sdk-canvas-provider';
 import { resolveSkillCanvasDefinition } from './canvas/skill-canvas-template';
 import type {
   Space,
-  SkillFrontmatter,
   SkillInvocationFrontmatter,
   SkillInvocationInput,
   SkillInvocationResult,
@@ -60,31 +61,6 @@ function buildCanvasBody(title: string): string {
   return `# ${title}\n`;
 }
 
-/**
- * Read a skill's canvas settings.
- *
- * `canvas` accepts a boolean or a canvas id; `space_mode` chooses between
- * refreshing the skill's existing space and starting a new one each run.
- */
-function readSkillCanvasSettings(frontmatter: SkillFrontmatter): {
-  canvasArtifacts?: string | false;
-  spaceMode?: 'new' | 'reuse';
-} {
-  const raw = frontmatter.canvas;
-  let canvasArtifacts: string | false | undefined;
-  if (raw === true || raw === 'true') canvasArtifacts = WHIM_REPORT_CANVAS_ID;
-  else if (raw === false || raw === 'false') canvasArtifacts = false;
-  else if (typeof raw === 'string' && raw.trim()) canvasArtifacts = raw.trim();
-
-  const modeRaw = frontmatter.space_mode;
-  const spaceMode = modeRaw === 'new' || modeRaw === 'reuse' ? modeRaw : undefined;
-
-  return {
-    ...(canvasArtifacts !== undefined ? { canvasArtifacts } : {}),
-    ...(spaceMode ? { spaceMode } : {}),
-  };
-}
-
 type InvocationInput = SkillInvocationInput & { scheduledRun?: ScheduledInvocation };
 
 export async function invokeSkill(input: InvocationInput): Promise<SkillInvocationResult | { error: string }> {
@@ -119,46 +95,41 @@ async function withSkillLock<T>(skillId: string, fn: () => Promise<T>): Promise<
 
 async function invokeSkillSerialized(input: InvocationInput): Promise<SkillInvocationResult | { error: string }> {
   const workspace = getConfigValue('workspace');
-  if (!workspace) return { error: 'no_workspace' };
+  if (!workspace) return { error: 'Open a workspace first.' };
 
   const skill = (await getSkill(input.skillId));
-  if (!skill) return { error: 'not_found' };
+  if (!skill) return { error: 'This skill is no longer in the workspace.' };
 
-  const savedSchedule = input.run && !input.scheduledRun && input.source !== 'schedule'
-    ? (await getSkillSchedule(workspace, skill.id))
-    : null;
-  const scheduledRun: ScheduledInvocation | undefined = input.scheduledRun ?? (savedSchedule?.enabled && savedSchedule.output === 'canvas'
+  // Only the card's plain "Run now" repeats what the schedule does. Anything
+  // else is somebody asking for something, so it runs as an ordinary request.
+  const request = normalizeIntent(input.intent);
+  const saved = input.run && input.source === 'skill-card' && !request ? (await getSkillSchedule(workspace, skill.id)) : null;
+  const schedule = saved?.enabled ? saved : null;
+  const scheduledRun: ScheduledInvocation | undefined = input.scheduledRun ?? (schedule?.output === 'canvas'
     ? {
-      scheduleId: savedSchedule.id,
+      scheduleId: schedule.id,
       runId: crypto.randomUUID(),
       scheduledAt: new Date().toISOString(),
-      timeZone: savedSchedule.timeZone,
-      readOnlyServers: savedSchedule.readOnlyServers,
-      previousSpaceId: savedSchedule.lastSuccessfulRun?.spaceId,
-      lastSuccessfulAt: savedSchedule.lastSuccessfulRun?.completedAt,
+      timeZone: schedule.timeZone,
+      readOnlyServers: schedule.readOnlyServers,
+      previousSpaceId: schedule.lastResultRun?.spaceId,
+      lastSuccessfulAt: schedule.lastSuccessfulRun?.completedAt,
       manual: true,
     }
     : undefined);
   const resultFirst = !!scheduledRun && scheduledRun.output !== 'legacy';
-  const intent = normalizeIntent(input.intent || (resultFirst ? savedSchedule?.intent : undefined));
+  const intent = request || normalizeIntent(schedule?.intent);
   const createdAt = new Date().toISOString();
-  let skillPreferredAgent: string | undefined;
-  let canvasSettings: ReturnType<typeof readSkillCanvasSettings> = {};
   let skillContent: string;
   try {
-    skillContent = fs.readFileSync(skill.filePath, 'utf-8');
-    const { frontmatter } = parseFrontmatter<SkillFrontmatter>(skillContent);
-    if (typeof frontmatter.preferred_agent === 'string' && frontmatter.preferred_agent.trim()) {
-      skillPreferredAgent = frontmatter.preferred_agent.trim();
-    }
-    canvasSettings = readSkillCanvasSettings(frontmatter);
+    skillContent = await readSkillDocument(workspace, skill.filePath);
   } catch (error) {
-    console.error(`[skill] Could not read ${skill.id}:`, error);
-    return { error: 'Could not read the skill instructions. Restore the skill file before running it.' };
+    return { error: error instanceof Error ? error.message : String(error) };
   }
+  const settings = parseSkillFile(skillContent, skill.id);
 
-  const preferredAgent = input.preferredAgent?.trim() || skillPreferredAgent;
-  const canvasArtifacts = resultFirst ? false : canvasSettings.canvasArtifacts;
+  const preferredAgent = input.preferredAgent?.trim() || settings.preferredAgent;
+  const canvasArtifacts = resultFirst ? false : settings.canvas === true ? WHIM_REPORT_CANVAS_ID : settings.canvas;
   const wantsCanvas = typeof canvasArtifacts === 'string';
   const source = input.source ?? 'api';
   // Distinguishes this occurrence from earlier ones, so completion can tell a
@@ -168,26 +139,27 @@ async function invokeSkillSerialized(input: InvocationInput): Promise<SkillInvoc
     ? `${skill.name} - ${new Date(scheduledRun.scheduledAt).toLocaleDateString('en-US', {
       timeZone: scheduledRun.timeZone, year: 'numeric', month: 'short', day: 'numeric',
     })}`
-    : intent ? `${skill.name}: ${intent}` : skill.name;
+    : request && !scheduledRun ? `${skill.name}: ${request}` : skill.name;
 
   // Only skills that produce artifacts reuse their space by default. A skill
   // that runs daily would otherwise leave a space per occurrence, and a hundred
   // near-identical spaces is worse than no report: the user stops reading them.
-  const wantsReuse = !resultFirst && (canvasSettings.spaceMode === 'reuse'
-    || (wantsCanvas && canvasSettings.spaceMode !== 'new'));
-  const resolution = wantsReuse
-    ? await resolveSpaceForSkill({
-      skillId: skill.id,
-      workspaceRoot: workspace,
-      ...(canvasSettings.spaceMode ? { spaceMode: canvasSettings.spaceMode } : {}),
-    })
-    : null;
+  const wantsReuse = !resultFirst && (settings.spaceMode === 'reuse'
+    || (wantsCanvas && settings.spaceMode !== 'new'));
+  const existingSpace = await earlierAttemptSpace(workspace, scheduledRun?.spaceId)
+    ?? (wantsReuse
+      ? (await resolveSpaceForSkill({
+        skillId: skill.id,
+        workspaceRoot: workspace,
+        ...(settings.spaceMode ? { spaceMode: settings.spaceMode } : {}),
+      })).space
+      : null);
 
   let space: Space;
   let folder: string;
-  if (resolution?.space?.folder) {
-    space = resolution.space;
-    folder = resolution.space.folder;
+  if (existingSpace?.folder) {
+    space = existingSpace;
+    folder = existingSpace.folder;
   } else {
     space = (await createSpace({ body: titleSeed }, skill.id));
     folder = createSpaceFolder(workspace, space.id, skill.name);
@@ -195,7 +167,7 @@ async function invokeSkillSerialized(input: InvocationInput): Promise<SkillInvoc
     space.folder = folder;
   }
 
-  const reusedSpace = !!resolution?.space?.folder;
+  const reusedSpace = !!existingSpace?.folder;
   // Registering a canvas does not make a model use it, so a canvas run carries
   // an explicit obligation to publish one.
   // The contract has to name the canvas the agent will actually see, which is
@@ -214,6 +186,7 @@ async function invokeSkillSerialized(input: InvocationInput): Promise<SkillInvoc
     // from scratch, losing what the user had already read and acted on.
     instructions += buildRefreshFraming((await describePriorArtifacts(workspace, folder)));
   }
+  if (scheduledRun && !resultFirst) instructions += `\n${buildUnattendedNote(scheduledRun.readOnlyServers)}`;
   if (resultFirst) {
     const previousSpace = scheduledRun.previousSpaceId ? (await getSpace(scheduledRun.previousSpaceId)) : null;
     const previousCanvas = previousSpace?.folder
@@ -228,7 +201,7 @@ async function invokeSkillSerialized(input: InvocationInput): Promise<SkillInvoc
     instructions,
     ...(preferredAgent ? { preferred_agent: preferredAgent } : {}),
     ...(canvasArtifacts !== undefined ? { canvas_artifacts: canvasArtifacts } : {}),
-    ...(resultFirst ? { space_mode: 'new' } : canvasSettings.spaceMode ? { space_mode: canvasSettings.spaceMode } : {}),
+    ...(resultFirst ? { space_mode: 'new' } : settings.spaceMode ? { space_mode: settings.spaceMode } : {}),
     skill_invocation: {
       skill_id: skill.id,
       source,
@@ -248,14 +221,18 @@ async function invokeSkillSerialized(input: InvocationInput): Promise<SkillInvoc
   };
 
   const canvasPath = path.join(workspace, folder, 'canvas.md');
-  const existing = reusedSpace && fs.existsSync(canvasPath)
-    ? parseFrontmatter<Record<string, unknown>>(fs.readFileSync(canvasPath, 'utf-8'))
-    : null;
-  const body = existing?.body ?? (resultFirst
-    ? `${buildCanvasBody(titleSeed)}\nPreparing your result. The skill is linked above; findings will appear here.\n`
-    : buildCanvasBody(titleSeed));
-  const canvasContent = serializeFrontmatter({ ...existing?.frontmatter, ...frontmatter }, body);
-  fs.writeFileSync(canvasPath, canvasContent, 'utf-8');
+  let canvasContent = '';
+  if (reusedSpace && fs.existsSync(canvasPath)) {
+    await editDocument(space.id, current => {
+      const existing = parseFrontmatter<Record<string, unknown>>(current);
+      return canvasContent = serializeFrontmatter({ ...existing.frontmatter, ...frontmatter }, existing.body);
+    });
+  } else {
+    canvasContent = serializeFrontmatter(frontmatter, resultFirst
+      ? `${buildCanvasBody(titleSeed)}\nPreparing your result. The skill is linked above; findings will appear here.\n`
+      : buildCanvasBody(titleSeed));
+    fs.writeFileSync(canvasPath, canvasContent, 'utf-8');
+  }
   (await updateCanvasContent(space.id, canvasContent));
   scheduleAutoCommit(workspace);
 
@@ -270,17 +247,16 @@ async function invokeSkillSerialized(input: InvocationInput): Promise<SkillInvoc
     ...(scheduledRun ? { scheduledRun } : {}),
   });
   if ('error' in agentResult) {
-    if (resultFirst) {
-      const current = fs.readFileSync(canvasPath, 'utf-8');
-      const failedContent = `${current.trimEnd()}\n\n## Run could not start\n\n${agentResult.error}\n`;
-      fs.writeFileSync(canvasPath, failedContent, 'utf-8');
-      (await updateCanvasContent(space.id, failedContent));
-      notifyAllWindows('canvas:content-updated', { spaceId: space.id, content: failedContent });
-      scheduleAutoCommit(workspace);
-      return { space, canvasContent: failedContent, error: agentResult.error };
-    }
+    // The scheduler tries its own runs again before it says anything.
+    if (scheduledRun?.manual) await addRunNotice(workspace, space.id, { status: 'failed', summary: agentResult.error });
     return { space, canvasContent, error: agentResult.error };
   }
 
   return { space, canvasContent, agent: agentResult };
+}
+
+/** The space a failed or interrupted attempt left behind, so trying again doesn't leave another one. */
+async function earlierAttemptSpace(workspace: string, spaceId: string | undefined): Promise<Space | null> {
+  const space = spaceId ? await getSpace(spaceId) : null;
+  return space?.folder && fs.existsSync(path.join(workspace, space.folder)) ? space : null;
 }

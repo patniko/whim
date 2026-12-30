@@ -7,36 +7,28 @@ vi.mock('electron', () => ({
   app: { getPath: () => '/mock/electron-path' },
 }));
 
-vi.mock('./workspace', () => ({
-  readCanvas: vi.fn(() => ''),
-  slugify: vi.fn((text: string, spaceId: string) => {
-    const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'space';
-    return `${slug}-${spaceId.replace(/-/g, '').slice(0, 4)}`;
-  }),
-}));
-
 import {
   initDatabase,
   closeDatabase,
+  getDatabase,
   createSpace,
-  createCanvasAgent,
   createAgentSession,
   createSubagentRecord,
   createSubagentToolCall,
   listSpaces,
-  listCanvasAgents,
   listAgentSessions,
   listSubagentRecords,
   listSubagentToolCalls,
 } from './database';
 import {
   compactOldSegments,
-  KEEP_WINDOW_MS,
   LOCK_FILENAME,
 } from './compaction';
+import { appendEvent } from './eventlog';
 import { SNAPSHOT_FILENAME, segmentFilename } from './log-store';
 import { INLINE_THRESHOLD } from './subagent-content-store';
-import type { CanvasAgent, AgentSession } from '../shared/types';
+import { removeFolder } from './fixtures/real-workers.mjs';
+import type { AgentSession } from '../shared/types';
 
 let tmpDir: string;
 let dbPath: string;
@@ -44,8 +36,9 @@ let logRoot: string;
 
 function fresh() {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'compaction-test-'));
-  dbPath = path.join(tmpDir, 'spaces.db');
-  logRoot = path.join(tmpDir, 'events');
+  dbPath = path.join(tmpDir, '.whim', 'spaces.db');
+  logRoot = path.join(tmpDir, '.whim', 'events');
+  fs.mkdirSync(path.dirname(dbPath));
 }
 
 /** Seed a cold segment file directly (bypasses appendEvent) with a
@@ -65,7 +58,7 @@ beforeEach(() => {
 
 afterEach(() => {
   closeDatabase();
-  try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  removeFolder(tmpDir);
 });
 
 describe('compactOldSegments', () => {
@@ -177,7 +170,8 @@ describe('compactOldSegments', () => {
   it('extended snapshot payload covers canvas_agents, agent_sessions, subagents, tool calls', () => {
     initDatabase(dbPath, logRoot);
     const space = createSpace({ body: 'Carrier' });
-    const canvasAgent: CanvasAgent = {
+    // Only logs of older versions have these.
+    appendEvent(logRoot, 'canvas_agent.created', {
       id: 'ca-1',
       space_id: space.id,
       selected_text: 'snippet',
@@ -186,8 +180,7 @@ describe('compactOldSegments', () => {
       status: 'completed',
       created_at: '2024-01-01T00:00:00.000Z',
       updated_at: '2024-01-01T00:00:00.000Z',
-    };
-    createCanvasAgent(canvasAgent);
+    });
 
     const session: AgentSession = {
       id: 'as-1',
@@ -263,7 +256,7 @@ describe('compactOldSegments', () => {
     fs.unlinkSync(dbPath);
     initDatabase(dbPath, logRoot);
     expect(listSpaces().find((s) => s.id === space.id)).toBeDefined();
-    expect(listCanvasAgents(space.id)).toHaveLength(1);
+    expect(getDatabase().prepare('SELECT * FROM canvas_agents WHERE space_id = ?').all(space.id)).toHaveLength(1);
     const restoredSession = listAgentSessions().find((s) => s.id === 'as-1');
     expect(restoredSession).toMatchObject({
       cca_job_id: 'job-compact',
@@ -299,7 +292,7 @@ describe('compactOldSegments', () => {
       turns_json: '[]',
       progress_json: '{}',
     });
-    const sideFile = path.join(tmpDir, 'subagent-content', listSubagentRecords('parent-gc')[0].streaming_content_path!);
+    const sideFile = path.join(tmpDir, '.whim', 'subagent-content', listSubagentRecords('parent-gc')[0].streaming_content_path!);
     expect(fs.existsSync(sideFile)).toBe(true);
     closeDatabase();
 

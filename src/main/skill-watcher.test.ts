@@ -10,24 +10,15 @@ vi.mock('electron', () => ({
 }));
 vi.mock('./notify', () => ({ notifyAllWindows: vi.fn() }));
 
-// Mock eventlog
-vi.mock('./eventlog', () => ({
-  appendEvent: vi.fn(),
-  replayLog: vi.fn(),
-  recoverLogTails: vi.fn(),
-}));
 vi.mock('./storage', async () => ({
   indexSkills: (await import('./storage-index')).indexSkills,
   getStorageGeneration: () => 0,
 }));
 
-// Mock workspace
-vi.mock('./workspace', () => ({
-  readCanvas: vi.fn(() => ''),
-}));
-
-import { initDatabase, listSkills } from './database';
-import { syncAllSkills, getSkillsDir, ensureSkillsDir } from './skill-watcher';
+import { closeDatabase, initDatabase, listSkills } from './database';
+import { removeFolder } from './fixtures/real-workers.mjs';
+import { syncAllSkills, getSkillsDir, startSkillWatcher, stopSkillWatcher } from './skill-watcher';
+import { describeSkills } from './storage-skills';
 import { notifyAllWindows } from './notify';
 
 let testDir: string;
@@ -56,7 +47,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  try { fs.rmSync(testDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  closeDatabase();
+  removeFolder(testDir);
 });
 
 describe('skill-watcher', () => {
@@ -66,17 +58,60 @@ describe('skill-watcher', () => {
     });
   });
 
-  describe('ensureSkillsDir', () => {
-    it('creates the skills directory if it does not exist', () => {
-      const dir = getSkillsDir(wsRoot);
-      expect(fs.existsSync(dir)).toBe(false);
-      ensureSkillsDir(wsRoot);
-      expect(fs.existsSync(dir)).toBe(true);
+  describe('skill files with something wrong in them', () => {
+    const describeAll = () => {
+      const skills = listSkills();
+      return Object.fromEntries(describeSkills(wsRoot, skills).map((details, index) => [skills[index].id, { name: skills[index].name, ...details }]));
+    };
+
+    it('keeps every other skill working, and says what is wrong', async () => {
+      createSkillOnDisk('a-good', 'name: First');
+      createSkillOnDisk('b-list', 'name: [draft, wip]\ndescription: true');
+      createSkillOnDisk('c-nested', 'name: Nested\ndescription:\n  Drafts notes: from merged PRs');
+      createSkillOnDisk('d-broken', 'name: Broken\ndescription: Use when: the user asks');
+      createSkillOnDisk('e-time', 'name: Late\nschedule: daily\nschedule_time: "24:00"');
+      createSkillOnDisk('z-good', 'name: Last');
+
+      await syncAllSkills(wsRoot);
+      expect(describeAll()).toEqual({
+        'a-good': { name: 'First', canvas: false },
+        'b-list': { name: 'b-list', canvas: false, problem: expect.stringContaining('`name` in SKILL.md isn\'t plain text') },
+        'c-nested': { name: 'Nested', canvas: false, problem: expect.stringContaining('`description`') },
+        'd-broken': { name: 'd-broken', canvas: false, problem: expect.stringContaining('near line 3') },
+        'e-time': {
+          name: 'Late', canvas: false, problem: expect.stringContaining('`schedule_time`'),
+          suggested_schedule: { frequency: 'daily', time: '09:00', day: null },
+        },
+        'z-good': { name: 'Last', canvas: false },
+      });
     });
 
-    it('does not error if directory already exists', () => {
-      ensureSkillsDir(wsRoot);
-      ensureSkillsDir(wsRoot); // should not throw
+    it('lists linked skills it cannot use, without reading what they point at', async () => {
+      const outside = path.join(testDir, 'outside');
+      fs.mkdirSync(outside);
+      fs.writeFileSync(path.join(outside, 'SKILL.md'), '---\nname: Secret name\n---\n');
+      createSkillOnDisk('real', 'name: Real');
+      fs.symlinkSync(outside, path.join(getSkillsDir(wsRoot), 'linked'), 'dir');
+      fs.symlinkSync(path.join(getSkillsDir(wsRoot), 'real'), path.join(getSkillsDir(wsRoot), 'alias'), 'dir');
+      fs.symlinkSync(path.join(testDir, 'gone'), path.join(getSkillsDir(wsRoot), 'dangling'), 'dir');
+
+      await syncAllSkills(wsRoot);
+      expect(describeAll()).toEqual({
+        alias: { name: 'Real', canvas: false },
+        dangling: { name: 'dangling', canvas: false, problem: expect.stringContaining('isn\'t on this computer') },
+        linked: { name: 'linked', canvas: false, problem: expect.stringContaining('outside the workspace') },
+        real: { name: 'Real', canvas: false },
+      });
+    });
+
+    it('starts even when the skills folder cannot be read', async () => {
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+      fs.mkdirSync(path.join(wsRoot, '.agents'));
+      fs.writeFileSync(getSkillsDir(wsRoot), 'not a folder');
+      await expect(startSkillWatcher(wsRoot)).resolves.toBeUndefined();
+      expect(errors).toHaveBeenCalled();
+      stopSkillWatcher();
+      errors.mockRestore();
     });
   });
 
@@ -130,7 +165,7 @@ describe('skill-watcher', () => {
     });
 
     it('skips non-directory entries in the skills folder', async () => {
-      ensureSkillsDir(wsRoot);
+      fs.mkdirSync(getSkillsDir(wsRoot), { recursive: true });
       // Create a regular file (not a directory)
       fs.writeFileSync(path.join(wsRoot, '.agents', 'skills', 'not-a-dir.txt'), 'hello');
       createSkillOnDisk('real-skill', 'name: Real Skill');
@@ -154,16 +189,19 @@ describe('skill-watcher', () => {
       expect(listSkills()).toHaveLength(0);
     });
 
-    it('updates DB when skill content changes', async () => {
+    it.each([['Updated Name'], ['Name Original']])('updates DB when a skill is written twice in a moment (%s)', async (name) => {
+      const filePath = path.join(wsRoot, '.agents', 'skills', 'my-skill', 'SKILL.md');
+      // Windows keeps times in steps of about 16 ms, so both can get the same one.
+      const now = new Date();
       createSkillOnDisk('my-skill', 'name: Original Name');
+      fs.utimesSync(filePath, now, now);
       (await syncAllSkills(wsRoot));
       expect(listSkills()[0].name).toBe('Original Name');
 
-      // Update the file
-      const filePath = path.join(wsRoot, '.agents', 'skills', 'my-skill', 'SKILL.md');
-      fs.writeFileSync(filePath, '---\nname: Updated Name\n---\nBody', 'utf-8');
+      createSkillOnDisk('my-skill', `name: ${name}`);
+      fs.utimesSync(filePath, now, now);
       (await syncAllSkills(wsRoot));
-      expect(listSkills()[0].name).toBe('Updated Name');
+      expect(listSkills()[0].name).toBe(name);
     });
 
     it('uses emoji from frontmatter when provided', async () => {

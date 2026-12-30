@@ -10,7 +10,7 @@ import { createWhimAPI, type IpcTransport } from '../shared/whim-api';
 
 export type { WhimAPI, SubagentAPI, IpcTransport } from '../shared/whim-api';
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const transport: IpcTransport = {
   invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args),
@@ -20,7 +20,10 @@ const transport: IpcTransport = {
   platform: process.platform,
 };
 
-contextBridge.exposeInMainWorld('whimAPI', createWhimAPI(transport));
+contextBridge.exposeInMainWorld('whimAPI', {
+  ...createWhimAPI(transport),
+  getPathForFile: (file: File) => webUtils.getPathForFile(file),
+});
 
 // Expose platform info so the renderer can apply platform-adaptive styling
 contextBridge.exposeInMainWorld('__platform', process.platform);

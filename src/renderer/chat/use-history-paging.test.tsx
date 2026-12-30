@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import React, { act, useState } from 'react';
+import React, { act, useEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ChatMessage } from '../../shared/chat-types';
@@ -31,6 +31,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   act(() => root.unmount());
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -46,17 +47,35 @@ it('single-flights older-page requests and preserves newer rows on overlap', asy
   expect(paging!.loading).toBe(false);
 });
 
+it('keeps to one request when the transcript asks for a page as soon as it appears', () => {
+  const source = { hasOlder: true, loadOlder: vi.fn(() => deferredPage().promise) };
+  function Transcript({ loadOlder }: ChatHistoryPaging) {
+    useEffect(() => { loadOlder(); }, [loadOlder]);
+    return null;
+  }
+  function Chat() {
+    const [, setItems] = useState([latest]);
+    paging = useHistoryPaging(source, setItems);
+    return <Transcript {...paging!} />;
+  }
+  act(() => root.render(<Chat />));
+  act(() => { paging!.loadOlder(); });
+  expect(source.loadOlder).toHaveBeenCalledOnce();
+  expect(paging!.loading).toBe(true);
+});
+
 it('surfaces page failures and permits retry', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
   const page = deferredPage();
   const source = { hasOlder: true, loadOlder: vi.fn(() => page.promise) };
   act(() => root.render(<Harness source={source} />));
   act(() => { paging!.loadOlder(); });
   await act(async () => page.reject(new Error('Synthetic paging failure')));
-  expect(paging!.error).toBe('Synthetic paging failure');
+  expect(paging!.failed).toBe(true);
   expect(paging!.loading).toBe(false);
   source.loadOlder.mockResolvedValueOnce([earlier]);
   await act(async () => paging!.loadOlder());
-  expect(paging!.error).toBeUndefined();
+  expect(paging!.failed).toBe(false);
   expect(messages).toEqual([earlier, latest]);
 });
 

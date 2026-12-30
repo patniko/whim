@@ -4,10 +4,11 @@ import type {
   GitHubSignInProgress,
   GitHubSignInResult,
 } from '../shared/ipc-contract';
+import { describeError } from './lib/describe-error';
 
 /**
  * The GitHub sign-in control shared by onboarding and Settings. Copilot runs
- * inside Whim and signs in with the runtime's built-in GitHub login, whose
+ * inside whim and signs in with the runtime's built-in GitHub login, whose
  * credential the Copilot CLI on this computer shares.
  */
 
@@ -68,7 +69,7 @@ export function mountGitHubAccount(
     show(els.useCode, !state.signedIn);
     show(els.cancel, false);
     show(els.code, false);
-    // Credentials from `gh` or the environment are not Whim's to remove.
+    // Credentials from `gh` or the environment are not whim's to remove.
     show(els.signOut, state.signedIn && state.source === 'sign-in');
     onState?.(state);
   }
@@ -91,7 +92,7 @@ export function mountGitHubAccount(
     try {
       result = await api.signInToGitHub(method);
     } catch (err) {
-      result = { ok: false, error: err instanceof Error ? err.message : String(err) };
+      result = { ok: false, error: describeError(err) };
     } finally {
       signingIn = false;
     }

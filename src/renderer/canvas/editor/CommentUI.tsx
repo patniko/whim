@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Bold, Italic, Strikethrough, Code, Link, MessageSquarePlus, GitFork, FileOutput, Check, Trash2, CornerDownLeft } from 'lucide-react';
+import Markdown, { defaultUrlTransform } from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { Bold, Italic, Strikethrough, Code, Link, MessageSquarePlus, MessageSquareOff, GitFork, FileOutput, Check, RotateCcw, Trash2, CornerDownLeft } from 'lucide-react';
+import type { SandboxDecision } from '../../../shared/chat-types';
 import type { CanvasAgentInteraction, CanvasThreadAgentStatus, CommentThread } from '../types';
 import type { Rect, FormatMark } from './geometry';
-import { useAnchoredPosition } from './floating';
+import { useAnchoredPosition, type FloatingAnchor } from './floating';
 import { eventMatchesAccelerator, formatAccelerator } from '../../lib/hotkeys';
 import { MentionPopup } from './MentionUI';
 import { detectMentionBeforeCaret, filterMentionCandidates, type MentionCandidate, type TextMentionQuery } from './mentions';
@@ -12,20 +15,64 @@ import { UserInputTile } from '../../chat/tiles/UserInputTile';
 import { ElicitationTile } from '../../chat/tiles/ElicitationTile';
 import { SandboxBlockTile } from '../../chat/tiles/SandboxBlockTile';
 
-/** Render floating UI on document.body so it escapes the app's backdrop-filter
- *  containing block (which otherwise breaks position: fixed coordinates). */
-function Floating({ children }: { children: React.ReactNode }) {
-  if (typeof document === 'undefined') return <>{children}</>;
-  return createPortal(children, document.body);
+/** Floating UI goes on document.body, to escape the app's backdrop-filter containing
+ *  block (which otherwise breaks position: fixed coordinates). */
+function CommentDialog({ anchor, label, autoFocus = false, onClose, children }: {
+  anchor: FloatingAnchor;
+  label: string;
+  autoFocus?: boolean;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  const { ref, style } = useAnchoredPosition(anchor, { placement: 'below', align: 'start', gap: 6 });
+  useFocusWhenShown(ref, autoFocus);
+  return createPortal(
+    <div
+      ref={ref}
+      className="md-comment-popover"
+      style={style}
+      role="dialog"
+      aria-label={label}
+      tabIndex={-1}
+      onMouseDown={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || e.defaultPrevented) return;
+        e.preventDefault();
+        onClose();
+      }}
+    >
+      {children}
+    </div>,
+    document.body,
+  );
+}
+
+/**
+ * Put the focus on something in a popover. It is rendered `visibility: hidden`
+ * until its position has been measured, and focusing a hidden element is a silent
+ * no-op — the caret stayed in the document and the first thing typed went into the
+ * canvas instead of the comment. So this retries across a few frames.
+ */
+function useFocusWhenShown(ref: React.RefObject<HTMLElement | null>, enabled: boolean) {
+  useEffect(() => {
+    if (!enabled) return;
+    let frame = 0;
+    let attempts = 0;
+    const attempt = () => {
+      const el = ref.current;
+      if (!el) return;
+      el.focus();
+      if (document.activeElement !== el && attempts++ < 10) frame = requestAnimationFrame(attempt);
+    };
+    attempt();
+    return () => cancelAnimationFrame(frame);
+  }, [ref, enabled]);
 }
 
 function formatTime(iso: string): string {
-  try {
-    const d = new Date(iso);
-    return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-  } catch {
-    return '';
-  }
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
 const CARET_STYLE_PROPS = [
@@ -52,22 +99,7 @@ const CARET_STYLE_PROPS = [
   'wordSpacing',
 ] as const;
 
-type TextareaMentionQuery = TextMentionQuery & { rect: Rect };
-
-function rectFromTextarea(textarea: HTMLTextAreaElement): Rect {
-  const rect = textarea.getBoundingClientRect();
-  return {
-    left: rect.left,
-    top: rect.top,
-    right: rect.right,
-    bottom: rect.bottom,
-    width: rect.width,
-    height: rect.height,
-  };
-}
-
-function textareaCaretRect(textarea: HTMLTextAreaElement, caret: number): Rect | null {
-  if (typeof document === 'undefined' || typeof window === 'undefined') return null;
+function textareaCaretRect(textarea: HTMLTextAreaElement, caret: number): Rect {
   const style = window.getComputedStyle(textarea);
   const mirror = document.createElement('div');
   mirror.setAttribute('aria-hidden', 'true');
@@ -112,56 +144,30 @@ function textareaCaretRect(textarea: HTMLTextAreaElement, caret: number): Rect |
 
 function CommentMentionTextarea({
   value,
+  label,
   mentionCandidates,
   placeholder,
   onChange,
   onSubmit,
-  onCancel,
   autoFocus,
 }: {
   value: string;
+  label: string;
   mentionCandidates: readonly MentionCandidate[];
   placeholder: string;
   onChange: (value: string) => void;
   onSubmit: () => void;
-  onCancel: () => void;
-  autoFocus?: boolean;
+  autoFocus: boolean;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const [mentionQuery, setMentionQuery] = useState<TextareaMentionQuery | null>(null);
+  const [mentionQuery, setMentionQuery] = useState<TextMentionQuery | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
 
-  useEffect(() => {
-    if (!autoFocus) return;
-    // The popover is rendered `visibility: hidden` until its anchored position
-    // has been measured, and focusing a hidden element is a silent no-op — the
-    // caret stayed in the document and the first thing typed went into the
-    // canvas instead of the comment. Retry across a few frames so the focus
-    // lands as soon as the popover is actually visible.
-    let frame = 0;
-    let attempts = 0;
-    const attempt = () => {
-      const el = textareaRef.current;
-      if (!el) return;
-      el.focus();
-      if (document.activeElement !== el && attempts++ < 10) frame = requestAnimationFrame(attempt);
-    };
-    attempt();
-    return () => cancelAnimationFrame(frame);
-  }, [autoFocus]);
+  useFocusWhenShown(textareaRef, autoFocus);
 
   const refreshMention = useCallback((textarea: HTMLTextAreaElement, nextValue = value) => {
     const caret = textarea.selectionStart ?? nextValue.length;
-    const query = detectMentionBeforeCaret(nextValue, caret);
-    if (!query) {
-      setMentionQuery(null);
-      setActiveIndex(0);
-      return;
-    }
-    setMentionQuery({
-      ...query,
-      rect: textareaCaretRect(textarea, query.from) ?? rectFromTextarea(textarea),
-    });
+    setMentionQuery(detectMentionBeforeCaret(nextValue, caret));
     setActiveIndex(0);
   }, [value]);
 
@@ -201,6 +207,7 @@ function CommentMentionTextarea({
       <textarea
         ref={textareaRef}
         className="md-comment-input"
+        aria-label={label}
         placeholder={placeholder}
         value={value}
         onChange={(e) => {
@@ -216,7 +223,7 @@ function CommentMentionTextarea({
         onKeyDown={(e) => {
           if (mentionQuery) {
             const list = candidatesRef.current;
-            if (e.key === 'Escape') {
+            if (list.length > 0 && e.key === 'Escape') {
               e.preventDefault();
               e.stopPropagation();
               setMentionQuery(null);
@@ -243,12 +250,11 @@ function CommentMentionTextarea({
             }
           }
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); onSubmit(); }
-          if (e.key === 'Escape') { e.preventDefault(); onCancel(); }
         }}
       />
       {mentionQuery && candidates.length > 0 && (
         <MentionPopup
-          rect={mentionQuery.rect}
+          anchor={{ rect: () => textareaRef.current && textareaCaretRect(textareaRef.current, mentionQuery.from) }}
           candidates={candidates}
           activeIndex={activeIndex}
           onSelect={applyMention}
@@ -279,21 +285,21 @@ const EDITOR_OWNED_ACTIONS = new Set(['strong', 'emphasis', 'strikethrough', 'in
 
 /** Floating toolbar shown over a text selection. */
 export function SelectionToolbar({
-  rect,
+  anchor,
   onFormat,
   onLink,
   onComment,
   onFork,
   onExtract,
 }: {
-  rect: Rect;
+  anchor: FloatingAnchor;
   onFormat: (mark: FormatMark) => void;
   onLink?: () => void;
   onComment: () => void;
   onFork?: () => void;
   onExtract?: () => void;
 }) {
-  const { ref, style } = useAnchoredPosition(rect, { placement: 'above', align: 'center' });
+  const { ref, style } = useAnchoredPosition(anchor, { placement: 'above', align: 'center', hideOutOfView: true });
   const platform = typeof navigator === 'undefined' ? '' : navigator.platform;
 
   const items = useMemo<SelectionAction[]>(() => ([
@@ -337,8 +343,7 @@ export function SelectionToolbar({
     buttons[(current + step + buttons.length) % buttons.length].focus();
   };
 
-  return (
-    <Floating>
+  return createPortal(
       <div
         ref={ref}
         className="md-selection-toolbar"
@@ -362,27 +367,26 @@ export function SelectionToolbar({
             </button>
           </React.Fragment>
         ))}
-      </div>
-    </Floating>
+      </div>,
+      document.body,
   );
 }
 
 /** Composer for the first comment on a freshly selected range. */
 export function CommentComposer({
-  rect,
+  anchor,
   quote,
   mentionCandidates,
   onSubmit,
   onCancel,
 }: {
-  rect: Rect;
+  anchor: FloatingAnchor;
   quote: string;
   mentionCandidates: readonly MentionCandidate[];
   onSubmit: (body: string) => void;
   onCancel: () => void;
 }) {
   const [body, setBody] = useState('');
-  const { ref, style } = useAnchoredPosition(rect, { placement: 'below', align: 'start', gap: 6 });
 
   const submit = () => {
     const t = body.trim();
@@ -390,33 +394,104 @@ export function CommentComposer({
   };
 
   return (
-    <Floating>
-      <div ref={ref} className="md-comment-popover" style={style} onMouseDown={(e) => e.stopPropagation()}>
-        <div className="md-comment-quote">{quote.length > 120 ? quote.slice(0, 120) + '…' : quote}</div>
-        <CommentMentionTextarea
-          value={body}
-          mentionCandidates={mentionCandidates}
-          placeholder="Add a comment…  (@mention an agent to deploy it)"
-          onChange={setBody}
-          onSubmit={submit}
-          onCancel={onCancel}
-          autoFocus
-        />
-        <div className="md-comment-actions">
-          <button className="md-comment-btn-ghost" onClick={onCancel}>Cancel</button>
-          <button className="md-comment-btn-primary" onClick={submit} disabled={!body.trim()}>
-            <CornerDownLeft size={12} /> Comment
-          </button>
-        </div>
+    <CommentDialog anchor={anchor} label="New comment" onClose={onCancel}>
+      <div className="md-comment-quote">{quote.length > 120 ? quote.slice(0, 120) + '…' : quote}</div>
+      <CommentMentionTextarea
+        value={body}
+        label="Comment"
+        mentionCandidates={mentionCandidates}
+        placeholder="Add a comment… (@mention an agent to start it)"
+        onChange={setBody}
+        onSubmit={submit}
+        autoFocus
+      />
+      <div className="md-comment-actions">
+        <button type="button" className="md-comment-btn-ghost" onClick={onCancel}>Cancel</button>
+        <button type="button" className="md-comment-btn-primary" onClick={submit} disabled={!body.trim()}>
+          <CornerDownLeft size={12} /> Comment
+        </button>
       </div>
-    </Floating>
+    </CommentDialog>
+  );
+}
+
+/** Comments on text that is no longer in the document. */
+export function UnplacedComments({ threads, onOpen }: {
+  threads: readonly CommentThread[];
+  onOpen: (threadId: string, anchor: FloatingAnchor) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const anchor = { rect: () => buttonRef.current?.getBoundingClientRect() ?? null };
+  const label = threads.length === 1 ? '1 comment without a place' : `${threads.length} comments without a place`;
+  return (
+    <>
+      <button
+        ref={buttonRef}
+        type="button"
+        className="md-unplaced-btn"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen(value => !value)}
+      >
+        <MessageSquareOff size={13} /> {label}
+      </button>
+      {open && (
+        <CommentDialog
+          anchor={anchor}
+          label="Comments without a place"
+          autoFocus
+          onClose={() => { setOpen(false); buttonRef.current?.focus(); }}
+        >
+          <p className="md-unplaced-note">The text these comments are about was removed.</p>
+          <ul className="md-comment-list">
+            {threads.map(thread => (
+              <li key={thread.id}>
+                <button
+                  type="button"
+                  className="md-comment-item"
+                  onClick={() => { setOpen(false); onOpen(thread.id, anchor); }}
+                >
+                  <span className="md-comment-quote-inline">“{thread.quote}”</span>
+                  <span className="md-comment-body">{thread.comments[0]?.body}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </CommentDialog>
+      )}
+    </>
+  );
+}
+
+/** A comment. Agents answer in Markdown, and link to what they made. */
+function CommentBody({ body, onOpenLink }: { body: string; onOpenLink: (url: string) => void }) {
+  return (
+    <div className="md-comment-body chat-assistant-content">
+      <Markdown
+        remarkPlugins={[remarkGfm]}
+        urlTransform={url => url.startsWith('whim://') ? url : defaultUrlTransform(url)}
+        components={{
+          a: ({ href, children }) => href
+            ? <a href={href} onClick={event => { event.preventDefault(); onOpenLink(href); }}>{children}</a>
+            : <span>{children}</span>,
+          // Loading a picture would tell its server that the comment was read.
+          img: ({ alt }) => <span>{alt}</span>,
+        }}
+      >
+        {body}
+      </Markdown>
+    </div>
   );
 }
 
 /** Thread popover: existing comments + reply box + resolve/delete. */
 export function CommentPopover({
   thread,
-  rect,
+  anchor,
+  autoFocus,
+  draft,
+  onDraftChange,
   mentionCandidates,
   agentStatus,
   agentInteractions,
@@ -424,48 +499,55 @@ export function CommentPopover({
   onUserInputRespond,
   onElicitationRespond,
   onSandboxResolve,
+  onOpenLink,
   onReply,
   onResolve,
   onDelete,
   onClose,
 }: {
   thread: CommentThread;
-  rect: Rect;
+  anchor: FloatingAnchor;
+  autoFocus: boolean;
+  /** A reply that was started before the popover was closed. */
+  draft: string;
+  onDraftChange: (body: string) => void;
   mentionCandidates: readonly MentionCandidate[];
   agentStatus?: CanvasThreadAgentStatus | null;
   agentInteractions?: readonly CanvasAgentInteraction[];
   onApprovalRespond?: (requestId: string, approved: boolean) => void;
   onUserInputRespond?: (requestId: string, answer: string, wasFreeform: boolean) => void;
   onElicitationRespond?: (requestId: string, action: 'accept' | 'decline' | 'cancel', content?: Record<string, unknown>) => void;
-  onSandboxResolve?: (
-    agentId: string,
-    requestId: string,
-    decision: 'allow-once' | 'allow-for-session' | 'disable',
-  ) => void;
+  onSandboxResolve?: (agentId: string, requestId: string, decision: SandboxDecision) => void;
+  onOpenLink: (url: string) => void;
   onReply: (body: string) => void;
   onResolve: () => void;
   onDelete: () => void;
   onClose: () => void;
 }) {
-  const [body, setBody] = useState('');
-  const { ref, style } = useAnchoredPosition(rect, { placement: 'below', align: 'start', gap: 6 });
+  const [body, setBody] = useState(draft);
   const interactions = agentInteractions ?? [];
 
+  const write = (next: string) => { setBody(next); onDraftChange(next); };
   const submit = () => {
     const t = body.trim();
-    if (t) { onReply(t); setBody(''); }
+    if (t) { onReply(t); write(''); }
   };
 
   return (
-    <Floating>
-      <div ref={ref} className="md-comment-popover" style={style} onMouseDown={(e) => e.stopPropagation()}>
+    <CommentDialog anchor={anchor} label={`Comments on “${thread.quote.slice(0, 80)}”`} autoFocus={autoFocus} onClose={onClose}>
         <div className="md-comment-header">
           <span className="md-comment-quote-inline">“{thread.quote.length > 80 ? thread.quote.slice(0, 80) + '…' : thread.quote}”</span>
           <div className="md-comment-header-actions">
-            <button className="md-comment-icon" title={thread.resolvedAt ? 'Resolved' : 'Resolve'} onClick={onResolve}>
-              <Check size={13} />
+            <button
+              type="button"
+              className="md-comment-icon"
+              title={thread.resolvedAt ? 'Reopen' : 'Resolve'}
+              aria-label={thread.resolvedAt ? 'Reopen thread' : 'Resolve thread'}
+              onClick={onResolve}
+            >
+              {thread.resolvedAt ? <RotateCcw size={13} /> : <Check size={13} />}
             </button>
-            <button className="md-comment-icon" title="Delete thread" onClick={onDelete}>
+            <button type="button" className="md-comment-icon" title="Delete thread" aria-label="Delete thread" onClick={onDelete}>
               <Trash2 size={13} />
             </button>
           </div>
@@ -473,7 +555,7 @@ export function CommentPopover({
         <div className="md-comment-list">
           {thread.comments.map((c, i) => (
             <div className="md-comment-item" key={i}>
-              <div className="md-comment-body">{c.body}</div>
+              <CommentBody body={c.body} onOpenLink={onOpenLink} />
               <div className="md-comment-meta">{formatTime(c.updatedAt)}</div>
             </div>
           ))}
@@ -495,6 +577,7 @@ export function CommentPopover({
                     permissionKind={interaction.permissionKind}
                     intention={interaction.intention}
                     path={interaction.path}
+                    detail={interaction.detail}
                     responded={!!interaction.responded}
                     approved={interaction.approved}
                     onRespond={(requestId, approved) => onApprovalRespond?.(requestId, approved)}
@@ -511,7 +594,6 @@ export function CommentPopover({
                     allowFreeform={interaction.allowFreeform}
                     responded={!!interaction.responded}
                     answer={interaction.answer}
-                    wasFreeform={interaction.wasFreeform}
                     onRespond={(requestId, answer, wasFreeform) => onUserInputRespond?.(requestId, answer, wasFreeform)}
                   />
                 );
@@ -524,6 +606,7 @@ export function CommentPopover({
                     message={interaction.message}
                     requestedSchema={interaction.requestedSchema}
                     mode={interaction.mode}
+                    url={interaction.url}
                     elicitationSource={interaction.elicitationSource}
                     responded={!!interaction.responded}
                     action={interaction.action}
@@ -537,13 +620,10 @@ export function CommentPopover({
                   key={`${interaction.kind}:${interaction.requestId}`}
                   requestId={interaction.requestId}
                   agentId={interaction.agentId}
-                  source={interaction.source}
                   kind={interaction.blockKind}
-                  toolName={interaction.toolName}
                   target={interaction.target}
                   intention={interaction.intention}
                   allowedDecisions={interaction.allowedDecisions}
-                  layer={interaction.layer}
                   personaHandle={interaction.personaHandle}
                   responded={!!interaction.responded}
                   decision={interaction.decision}
@@ -555,19 +635,19 @@ export function CommentPopover({
         )}
         <CommentMentionTextarea
           value={body}
+          label="Reply"
           mentionCandidates={mentionCandidates}
-          placeholder="Reply…  (@mention to deploy an agent)"
-          onChange={setBody}
+          placeholder="Reply… (@mention an agent to start it)"
+          onChange={write}
           onSubmit={submit}
-          onCancel={onClose}
+          autoFocus={false}
         />
         <div className="md-comment-actions">
-          <button className="md-comment-btn-ghost" onClick={onClose}>Close</button>
-          <button className="md-comment-btn-primary" onClick={submit} disabled={!body.trim()}>
+          <button type="button" className="md-comment-btn-ghost" onClick={onClose}>Close</button>
+          <button type="button" className="md-comment-btn-primary" onClick={submit} disabled={!body.trim()}>
             <CornerDownLeft size={12} /> Reply
           </button>
         </div>
-      </div>
-    </Floating>
+    </CommentDialog>
   );
 }

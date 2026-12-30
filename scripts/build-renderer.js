@@ -170,7 +170,7 @@ function copyWebAssets() {
  */
 function copyPwaIcons(distDir) {
   const iconset = path.join(__dirname, '..', 'build', 'icon.iconset');
-  const sources = { 'icon-192.png': 'icon_128x128@2x.png', 'icon-512.png': 'icon_256x256@2x.png' };
+  const sources = { 'icon-256.png': 'icon_128x128@2x.png', 'icon-512.png': 'icon_256x256@2x.png' };
   for (const [target, source] of Object.entries(sources)) {
     const from = path.join(iconset, source);
     if (fs.existsSync(from)) fs.copyFileSync(from, path.join(distDir, target));
@@ -215,14 +215,9 @@ function fingerprintWebAssets() {
 
 /**
  * The service worker precaches the shell, but the bundle filenames are only
- * known after fingerprinting — so inject the resolved list (and a build id
- * derived from it, which is what invalidates the old cache) at build time.
- *
- * The build id also folds in the *content* of the desktop remote's assets.
- * They are served under stable, unhashed URLs, so their names alone can never
- * signal that they changed; without this, a desktop-only change left the cache
- * name identical, `activate` kept the old cache, and browsers that had already
- * stored those files went on serving the previous build.
+ * known after fingerprinting — so inject the resolved list at build time,
+ * with a build id that changes whenever any of it does. The id names the
+ * cache, so a new one makes browsers drop what they stored before.
  */
 function writeServiceWorkerShell(distDir, html) {
   const swPath = path.join(distDir, 'sw.js');
@@ -235,7 +230,7 @@ function writeServiceWorkerShell(distDir, html) {
 
   const manifest = JSON.parse(fs.readFileSync(path.join(distDir, 'asset-manifest.json'), 'utf-8'));
   const shell = [...new Set(['/index.html', ...hashed, ...manifest.initial.map(name => `/${name}`),
-    '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'])];
+    '/manifest.webmanifest', '/icon-256.png', '/icon-512.png'])];
   const lazy = manifest.lazy.map(name => `/${name}`);
   const desktopShell = ['/desktop/index.html'];
   let desktopEntry;
@@ -252,7 +247,8 @@ function writeServiceWorkerShell(distDir, html) {
   const buildId = crypto
     .createHash('sha256')
     .update(html)
-    .update([...shell, ...lazy, ...desktopAssetFingerprints(distDir)].join('|'))
+    .update(desktopHtml)
+    .update([...shell, ...lazy].join('|'))
     .digest('hex')
     .slice(0, 12);
   const preamble = `self.__WHIM_SHELL__ = ${JSON.stringify(shell)};\nself.__WHIM_LAZY__ = ${JSON.stringify(lazy)};\nself.__WHIM_BUILD__ = ${JSON.stringify(buildId)};\n`
@@ -306,23 +302,8 @@ function pointHtmlAtEntry(directory, entry) {
 }
 
 /**
- * Content hashes for the desktop remote's unhashed assets, so a change to the
- * renderer rotates the service worker cache name.
- */
-function desktopAssetFingerprints(distDir) {
-  const desktopDir = path.join(distDir, 'desktop');
-  if (!fs.existsSync(desktopDir)) return [];
-
-  return fs
-    .readdirSync(desktopDir)
-    .filter((name) => /\.(js|css|html)$/.test(name))
-    .sort()
-    .map((name) => `desktop/${name}:${contentHash(path.join(desktopDir, name))}`);
-}
-
-/**
- * The preload runs in Electron's sandbox, where `require` resolves only a
- * short list of built-ins — not files from the app. Its API surface lives in
+ * The preload runs in Electron's sandbox, where `require` resolves only
+ * Electron's own modules — not files from the app. Its API surface lives in
  * `src/shared/whim-api.ts` so the web remote can expose the same one, but tsc
  * emits that as a bare `require('../shared/whim-api')`, which the sandbox
  * cannot resolve: the preload throws, `window.whimAPI` is never defined, and
@@ -364,12 +345,7 @@ const preloadOptions = {
  */
 function assertPreloadSelfContained(outfile = preloadOptions.outfile) {
   const source = fs.readFileSync(outfile, 'utf-8');
-  // `node:`-prefixed spellings resolve to the same built-ins.
-  const SANDBOX_PROVIDED = new Set([
-    'electron',
-    'events', 'timers', 'url',
-    'node:events', 'node:timers', 'node:url',
-  ]);
+  const SANDBOX_PROVIDED = new Set(['electron', 'electron/renderer', 'electron/common']);
 
   const problems = [];
   // Match the call site rather than a quoted specifier, so a computed

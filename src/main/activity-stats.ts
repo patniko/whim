@@ -2,9 +2,8 @@
  * Aggregates for the Activity view.
  *
  * Everything here is derived from tables that already exist — no counters are
- * maintained alongside the data, so the numbers cannot drift out of step with
- * what actually happened, and a cache rebuilt from the event log produces the
- * same answers.
+ * maintained alongside the data, so a cache rebuilt from the event log produces
+ * the same answers. Deleting a space or a worker takes its share with it.
  *
  * Day bucketing is deliberately done in JS rather than with SQLite's `date()`.
  * The stored timestamps are UTC, and a calendar the user reads is a local one;
@@ -12,6 +11,7 @@
  */
 
 import { getDatabase } from './database';
+import { COMPLETIONS } from './paged-queries';
 import type { ActivityDay, ActivityStats } from '../shared/types';
 
 const DAY_MS = 86400000;
@@ -111,7 +111,8 @@ export function longestStreak(activeDays: ReadonlySet<string>): number {
   let run = 0;
   let previous: number | null = null;
   for (const key of sorted) {
-    const time = new Date(`${key}T00:00:00`).getTime();
+    // As if in UTC, because local days have 23 or 25 hours when the clocks change.
+    const time = Date.parse(`${key}T00:00:00Z`);
     run = previous !== null && time - previous === DAY_MS ? run + 1 : 1;
     previous = time;
     if (run > longest) longest = run;
@@ -165,11 +166,8 @@ export function getActivityStats(windowDays = 182): ActivityStats {
     counts.set(key, entry);
   };
 
-  const spaceRows = db.prepare(
-    `SELECT completed_at, updated_at FROM spaces
-     WHERE status = 'done' AND COALESCE(completed_at, updated_at) >= ?`
-  ).all(cutoffIso) as Array<{ completed_at: string | null; updated_at: string }>;
-  for (const row of spaceRows) bump(keyFromTimestamp(row.completed_at ?? row.updated_at), 'spaces');
+  const completions = db.prepare(`SELECT at FROM (${COMPLETIONS}) WHERE at >= ?`).all(cutoffIso) as Array<{ at: string }>;
+  for (const { at } of completions) bump(keyFromTimestamp(at), 'spaces');
 
   const agentRows = db.prepare(
     `SELECT created_at, updated_at, status FROM agent_sessions WHERE created_at >= ?`
@@ -222,7 +220,7 @@ export function getActivityStats(windowDays = 182): ActivityStats {
       tokens,
       agents: agentRows.length,
       subagents,
-      spaces: spaceRows.length,
+      spaces: completions.length,
       toolCalls,
       peakParallelAgents: peakConcurrency(intervals),
       activeDays: activeDays.size,

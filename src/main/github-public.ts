@@ -16,10 +16,6 @@
  * This module provides the building blocks. `cloud-agent.ts` composes them
  * into a fallback chain.
  */
-import { exec } from 'child_process';
-import { promisify } from 'util';
-
-const execAsync = promisify(exec);
 
 const GITHUB_API_BASE = 'https://api.github.com';
 
@@ -130,20 +126,6 @@ function parseRepoMetadata(data: any): RepoMetadata {
     fork: Boolean(data.fork),
     ...(parent && parent.owner && parent.repo ? { parent: parent as { owner: string; repo: string } } : {}),
   };
-}
-
-/**
- * Convenience wrapper: returns true if the repo is public (visible to the
- * unauthenticated API). Returns null on errors so callers can distinguish
- * "definitely public", "definitely private", and "couldn't tell".
- */
-export async function isRepoPublic(
-  owner: string,
-  repo: string,
-): Promise<boolean | null> {
-  const meta = await fetchRepoMetadata(owner, repo);
-  if ('error' in meta) return null;
-  return !meta.isPrivate;
 }
 
 /**
@@ -290,28 +272,4 @@ export async function prepareForkedWriteContext(
     upstream: { owner: upstreamOwner, repo: upstreamRepo },
     created: !fork.preExisting,
   };
-}
-
-/**
- * Shell out to `git clone` against the unauthenticated public URL — never
- * embeds a token, so SSO walls don't apply. Returns the destination path on
- * success.
- */
-export async function cloneRepoUnauth(
-  owner: string,
-  repo: string,
-  destPath: string,
-  options: { branch?: string; depth?: number } = {},
-): Promise<{ path: string } | { error: string }> {
-  const args = ['clone'];
-  if (options.depth) args.push(`--depth=${options.depth}`);
-  if (options.branch) args.push(`--branch=${options.branch}`);
-  args.push(`https://github.com/${owner}/${repo}.git`);
-  args.push(destPath);
-  try {
-    await execAsync(`git ${args.map(a => `"${a}"`).join(' ')}`);
-    return { path: destPath };
-  } catch (err: any) {
-    return { error: `git clone failed: ${err?.message ?? err}` };
-  }
 }

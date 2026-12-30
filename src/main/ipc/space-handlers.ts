@@ -1,12 +1,12 @@
 import { registerIpcHandler } from './registry';
-import { isInitialized, createSpace, listSpaces, getSpace, listSpaceEvents, searchSpaces, listSpaceSummaries, listSpaceEventsPage } from '../storage';
-import { parseSpaceWithAI, resolveDateWithAI, classifyInput } from '../ai';
+import { isInitialized, createSpace, getSpace, listSpaceSummaries } from '../storage';
+import { resolveDateWithAI } from '../ai';
 import { CreateSpaceInput, Space } from '../../shared/types';
 import { getConfigValue } from '../config';
 import { scheduleAutoCommit } from '../workspace';
 import { materializeSpaceCanvas } from '../storage';
 import { dismissRecurrence } from '../services/recurrence';
-import { processSpaceInBackground } from '../services/space-processing';
+import { isWaitingForCopilot, readSpace } from '../services/space-reading';
 import { applySpaceUpdate, deleteSpaceFull, unarchiveSpaceFull } from '../services/space-mutations';
 import { getActivityStats, listActivityPage } from '../storage';
 import type { ActivityTotals } from '../../shared/types';
@@ -35,26 +35,19 @@ export function registerSpaceHandlers(): void {
         .catch((err) => console.error('[space:create] Canvas materialization failed:', err));
     }
 
-    void processSpaceInBackground(space.id, space.body || space.description, space.updated_at)
-      .catch(error => console.error('[space:create] Enrichment failed:', error));
+    // A blank one is read once something was written in it.
+    if (input.body.trim()) void readSpace(space);
     return space;
   });
 
-  registerIpcHandler('space:list', async () => {
-    if (!isInitialized()) return [];
-    return (await listSpaces());
-  });
   registerIpcHandler('space:list-page', async (_event, request) => {
     if (!isInitialized()) return { items: [], total: 0, counts: { open: 0, closed: 0 }, nextCursor: null };
-    return listSpaceSummaries(request);
+    const page = await listSpaceSummaries(request);
+    return { ...page, items: page.items.map(space => (isWaitingForCopilot(space.id) ? { ...space, waitingForCopilot: true } : space)) };
   });
   registerIpcHandler('space:get', async (_event, id) => {
     if (!isInitialized()) return null;
     return getSpace(id);
-  });
-  registerIpcHandler('space:events-page', async (_event, request) => {
-    if (!isInitialized()) return { items: [], total: 0, nextCursor: null };
-    return listSpaceEventsPage(request);
   });
   registerIpcHandler('activity:list-page', async (_event, request) => {
     if (!isInitialized()) return { items: [], total: 0, nextCursor: null };
@@ -74,11 +67,6 @@ export function registerSpaceHandlers(): void {
     return true;
   });
 
-  // Space events / timeline
-  registerIpcHandler('space:events', async (_event, limit?: number) => {
-    return (await listSpaceEvents(limit || 100));
-  });
-
   registerIpcHandler('activity:stats', async (_event, windowDays?: number) => {
     if (!isInitialized()) return { days: [], totals: EMPTY_ACTIVITY_TOTALS };
     return (await getActivityStats(windowDays && windowDays > 0 ? Math.min(windowDays, 730) : undefined));
@@ -87,35 +75,6 @@ export function registerSpaceHandlers(): void {
   // Resolve natural language date
   registerIpcHandler('space:resolve-date', async (_event, dateText: string) => {
     return resolveDateWithAI(dateText);
-  });
-
-  // Classify user input as space vs query
-  registerIpcHandler('space:classify', async (_event, text: string) => {
-    if (!isInitialized()) return { type: 'space' };
-    const allSpaces = (await listSpaces());
-    const recent = allSpaces.map(i => ({
-      description: i.description,
-      status: i.status,
-      due_at: i.due_at,
-      completed_at: i.completed_at,
-    }));
-    return classifyInput(text, recent);
-  });
-
-  // Summarize canvas content into a title
-  registerIpcHandler('space:summarize-title', async (_event, canvasContent: string) => {
-    try {
-      const parsed = await parseSpaceWithAI(canvasContent);
-      return { title: parsed.description };
-    } catch (err) {
-      console.error('[ipc] Summarize title failed:', err);
-      return { title: null };
-    }
-  });
-
-  registerIpcHandler('space:search', async (_event, query: string) => {
-    if (!isInitialized()) return [];
-    return (await searchSpaces(query));
   });
 
   registerIpcHandler('space:unarchive', async (_event, id: string) => {

@@ -1,16 +1,22 @@
 import React from "react";
+import { focusNextRow } from "./row-navigation";
 
 /** Page replacement bounds retained list data; navigation never drains all pages. */
 export function PageControls({
   nextCursor,
   load,
   scope,
+  trail,
 }: {
   nextCursor: string | null;
   load: (cursor?: string) => Promise<void>;
   scope: string;
+  /** The cursors that led to this page, if whoever loads the list keeps them. */
+  trail?: string[];
 }) {
-  const [cursors, setCursors] = React.useState<Array<string | undefined>>([undefined]);
+  const nav = React.useRef<HTMLElement>(null);
+  const [visited, setCursors] = React.useState<Array<string | undefined>>([undefined]);
+  const cursors = trail ? [undefined, ...trail] : visited;
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
   const generation = React.useRef(0);
@@ -29,9 +35,16 @@ export function PageControls({
     const epoch = generation.current;
     setBusy(true);
     setError("");
+    const list = nav.current?.parentElement;
     try {
       await load(next[next.length - 1]);
-      if (generation.current === epoch) setCursors(next);
+      if (generation.current === epoch) {
+        setCursors(next);
+        if (list) {
+          list.scrollTop = 0;
+          focusNextRow(list, 1);
+        }
+      }
     } catch (failure) {
       if (generation.current === epoch) {
         console.error("[list] navigation failed", failure);
@@ -46,7 +59,7 @@ export function PageControls({
   };
   if (!nextCursor && cursors.length < 2 && !busy && !error) return null;
   return (
-    <nav className="list-navigation" aria-label="Browse list" aria-busy={busy}>
+    <nav ref={nav} className="list-navigation" aria-label="Browse list" aria-busy={busy}>
       {cursors.length > 1 && <button
         type="button"
         disabled={busy}

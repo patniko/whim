@@ -2,17 +2,17 @@ import * as fs from 'fs';
 import * as path from 'path';
 import Database from 'better-sqlite3';
 import { v4 as uuidv4 } from 'uuid';
-import { Space, Attachment, CanvasAgent, AgentSession, AgentChatEvent, CreateSpaceInput, Skill, SkillFrontmatter } from '../shared/types';
-import { appendEvent as appendLogEvent, replayLog, recoverLogTails, type AppendReceipt } from './eventlog';
+import { Space, Attachment, AgentSession, AgentChatEvent, CreateSpaceInput, Skill } from '../shared/types';
+import { appendEvent as appendLogEvent, prepareSegments, replayLog, type AppendReceipt, type ReplayResult } from './eventlog';
+import { repairLog } from './compaction';
 import { createPersistenceSchema } from './persistence-schema';
 import { createQueryIndexes, verifySearchCapabilities } from './query-index';
-import { querySpacePage, querySpaceEventPage, queryAgentPage, queryActivityPage } from './paged-queries';
+import { querySpacePage, queryAgentPage, queryActivityPage } from './paged-queries';
 import type { SpacePageRequest, PageRequest, AgentPageRequest } from '../shared/paging';
 import { queryChatHistoryPage } from './chat-history-page';
-import { syncDirectory } from './persistence-snapshot';
-import { hashFile } from './persistence-snapshot';
+import { hashFile, syncDirectory } from './persistence-snapshot';
 import { listLogFiles, SNAPSHOT_FILENAME } from './log-store';
-import { readCanvas, slugify, resolveSpaceFolder } from './workspace';
+import { moveSpaceFolder, newSpaceFolder, readCanvas, resolveSpaceFolder } from './workspace';
 import { deriveMarkdownTitle, ensureMarkdownH1Title } from '../shared/markdown-title';
 import { initContentStore, closeContentStore, storeContent, type ContentRef } from './subagent-content-store';
 import { indexSkills } from './storage-index';
@@ -20,6 +20,7 @@ import {
   canSkipReplay,
   computeFingerprint,
   fingerprintPathFor,
+  invalidateFingerprint,
   readFingerprint,
   sameLogState,
   writeFingerprint,
@@ -67,7 +68,7 @@ function acknowledgeAppliedEvent(): void {
   pendingAppend = undefined;
 }
 
-function requireUpdateTarget(table: 'spaces' | 'canvas_agents' | 'agent_sessions' | 'subagent_records', id: string): void {
+function requireUpdateTarget(table: 'spaces' | 'agent_sessions' | 'subagent_records', id: string): void {
   if (!db.prepare(`SELECT 1 FROM ${table} WHERE id = ?`).get(id)) {
     throw new Error(`Cannot durably update missing ${table} row`);
   }
@@ -85,6 +86,8 @@ export function closeDatabase(): void {
       try {
         const sidecar = fingerprintPathFor(dbFilePath);
         if (appliedFingerprint) {
+          const file = fs.openSync(dbFilePath, 'r+');
+          try { fs.fsyncSync(file); } finally { fs.closeSync(file); }
           const current = computeFingerprint(logRoot, dbFilePath, appliedFingerprint);
           const matchesAcknowledged = fingerprintEligible && !pendingAppend &&
             current.logFiles.length === expectedLogFiles.size &&
@@ -116,25 +119,33 @@ export function getDatabase(): Database.Database {
   return db;
 }
 
-/** Capture only state already acknowledged by SQLite, before a sync mutates files. */
-export function checkpointAppliedState(): void {
-  if (!appliedFingerprint || !fingerprintEligible || pendingAppend) {
-    throw new Error('Storage requires recovery before synchronization');
-  }
-  const current = computeFingerprint(logRoot, dbFilePath);
-  if (current.logFiles.length !== expectedLogFiles.size || current.logFiles.some(file => {
-    const expected = expectedLogFiles.get(file.path);
-    return expected?.size !== file.size || expected.mtimeMs !== file.mtimeMs;
-  })) throw new Error('Unapplied external log changes; recover before synchronization');
-  rememberAppliedInputs(current);
+/** Something the user should hear about after the log was read. */
+export interface LogProblems {
+  /** The files that held entries whim couldn't read, as they were. */
+  damagedCopies: string[];
+  /** Parts of the history that aren't here, perhaps because another app is still syncing them. */
+  missingFiles: string[];
+  /** Some entries were written by a newer version of whim. */
+  newerVersion: boolean;
 }
 
-/** Only append-only suffixes after the last applied segment may replay incrementally. */
-export function applyIncomingChanges(): void {
+/**
+ * Bring the cache up to date with log changes made outside this process, such
+ * as by a pull, and remember the result as the state the cache was built from.
+ * Only append-only suffixes after the last applied segment replay incrementally.
+ */
+export function applyIncomingChanges(): LogProblems | null {
   const previous = appliedFingerprint;
-  const current = computeFingerprint(logRoot, dbFilePath);
+  const current = computeFingerprint(logRoot, dbFilePath, previous);
+  const currentFiles = new Map(current.logFiles.map(file => [file.path, file]));
   const files = listLogFiles(logRoot);
   const previousFiles = previous?.logFiles.filter(file => !file.path.includes(`${path.sep}snapshots${path.sep}`)) ?? [];
+  /** Whether the part of a file that was already applied is still what it was. */
+  const isIntact = (prior: Fingerprint['logFiles'][number]) => {
+    const now = currentFiles.get(prior.path);
+    if (!now || now.size < prior.size) return false;
+    return (now.size === prior.size ? now.sha256 : hashFile(prior.path, prior.size)) === prior.sha256;
+  };
   const offsets = new Map<string, number>();
   let incremental = !!previous && fingerprintEligible && !pendingAppend;
   // Local SQL acknowledgements may be newer than the last hashed checkpoint.
@@ -147,16 +158,14 @@ export function applyIncomingChanges(): void {
       current.logFiles.length === expectedLogFiles.size && current.logFiles.every(file => {
         const expected = expectedLogFiles.get(file.path);
         return expected?.size === file.size && expected.mtimeMs === file.mtimeMs;
-      }) && previous.logFiles.every(file => hashFile(file.path, file.size) === file.sha256);
-    if (matches) { rememberAppliedInputs(current); return; }
+      }) && previous.logFiles.every(isIntact);
+    if (matches) { rememberAppliedInputs(current); return null; }
     incremental = false;
   }
   for (let i = 0; i < previousFiles.length && incremental; i++) {
     const prior = previousFiles[i];
-    const next = current.logFiles.find(file => file.path === prior.path);
-    if (files[i] !== prior.path || !next || next.size < prior.size) { incremental = false; break; }
     const mayAppend = i === previousFiles.length - 1 && path.basename(prior.path) !== SNAPSHOT_FILENAME;
-    if ((!mayAppend && next.size !== prior.size) || hashFile(prior.path, prior.size) !== prior.sha256) {
+    if (files[i] !== prior.path || !isIntact(prior) || (!mayAppend && currentFiles.get(prior.path)!.size !== prior.size)) {
       incremental = false;
       break;
     }
@@ -172,35 +181,30 @@ export function applyIncomingChanges(): void {
   }
   // Immutable shard replacements require the fully validating rebuild path.
   if (previous?.logFiles.some(prior => prior.path.includes(`${path.sep}snapshots${path.sep}`) &&
-      !current.logFiles.some(next => next.path === prior.path && next.sha256 === prior.sha256))) incremental = false;
+      currentFiles.get(prior.path)?.sha256 !== prior.sha256)) incremental = false;
   if (incremental) {
     const result = replayLog(logRoot, db, offsets);
-    const after = computeFingerprint(logRoot, dbFilePath);
-    if (!result.complete || !sameLogState(current, after)) {
-      fingerprintEligible = false;
-      throw new Error('Event log changed or was incomplete during synchronization');
+    const after = computeFingerprint(logRoot, dbFilePath, current);
+    // A rebuild repairs what a replay could not read.
+    if (!result.damaged.size && !result.unterminated && sameLogState(current, after)) {
+      rememberAppliedInputs(after);
+      canvasMetadata.clear();
+      return result.newerVersion ? { damagedCopies: [], missingFiles: [], newerVersion: true } : null;
     }
-    rememberAppliedInputs(after);
-    canvasMetadata.clear();
-    return;
   }
   const location: [string, string] = [dbFilePath, logRoot];
   const workspaceRoot = path.dirname(path.dirname(dbFilePath));
-  const sessions = db.prepare('SELECT id, session_id FROM spaces WHERE session_id IS NOT NULL')
-    .all() as { id: string; session_id: string }[];
   const acknowledgedFiles = new Map(expectedLogFiles);
   try {
-    initializeDatabase(...location, () => {
-      mergeSessionIds(Object.fromEntries(sessions.map(row => [row.id, row.session_id])));
+    return initializeDatabase(...location, () => {
       syncCanvasContent(workspaceRoot);
-      indexSkills(workspaceRoot);
+      try { indexSkills(workspaceRoot); }
+      catch (error) { console.warn('[database] Could not read every skill:', error); }
     });
   } catch (error) {
     // The replacement is published only after all projections succeed. Keep
     // the last usable cache available, but force a validating rebuild on retry.
-    db = new Database(location[0]);
-    db.pragma('journal_mode = DELETE');
-    db.pragma('recursive_triggers = ON');
+    db = openCache(location[0]);
     initContentStore(path.join(path.dirname(location[0]), 'subagent-content'));
     appliedFingerprint = previous;
     expectedLogFiles = acknowledgedFiles;
@@ -211,23 +215,35 @@ export function applyIncomingChanges(): void {
 }
 
 /**
- * Initialize the SQLite cache at `dbPath`, replaying the rotated event
- * log under `eventLogRoot` to materialise it.
- *
- * Fast path: if a `db.fingerprint.json` sidecar shows the log files and
- * the DB file haven't changed since the last successful build (and the
- * schema version still matches), reuse the existing DB without
- * touching the log at all. This is the common case on a hot restart.
- *
- * Slow path (changed log, missing fingerprint, schema bump, tampered DB
- * file): build a replacement cache, replay every event, then atomically
- * publish it with a fresh fingerprint sidecar.
+ * The cache can always be rebuilt from the log, so it doesn't wait for the
+ * disk: only the log's own writes have to survive a power failure.
  */
-export function initDatabase(dbPath: string, eventLogRoot: string): void {
-  initializeDatabase(dbPath, eventLogRoot);
+function openCache(file: string): Database.Database {
+  const cache = new Database(file);
+  cache.pragma('journal_mode = MEMORY');
+  cache.pragma('synchronous = OFF');
+  cache.pragma('recursive_triggers = ON');
+  verifySearchCapabilities(cache);
+  return cache;
 }
 
-function initializeDatabase(dbPath: string, eventLogRoot: string, restoreProjections?: () => void): void {
+/**
+ * Initialize the SQLite cache at `dbPath` from the rotated event log under
+ * `eventLogRoot`.
+ *
+ * Fast path: if the `db.fingerprint.json` sidecar shows that the log files and
+ * the DB file haven't changed since whim last closed cleanly (and the schema
+ * version still matches), reuse the existing DB without touching the log.
+ *
+ * Slow path (changed log, missing fingerprint, schema bump, tampered DB file,
+ * crash): build a replacement cache from every event, then atomically publish
+ * it. Returns what the user should know about entries that couldn't be read.
+ */
+export function initDatabase(dbPath: string, eventLogRoot: string): LogProblems | null {
+  return initializeDatabase(dbPath, eventLogRoot);
+}
+
+function initializeDatabase(dbPath: string, eventLogRoot: string, restoreProjections?: () => void): LogProblems | null {
   canvasMetadata.clear();
   if (db?.open) {
     db.close();
@@ -246,78 +262,62 @@ function initializeDatabase(dbPath: string, eventLogRoot: string, restoreProject
   // handler can read paths that pre-existing events reference.
   initContentStore(path.join(path.dirname(dbPath), 'subagent-content'));
 
-  recoverLogTails(eventLogRoot);
+  prepareSegments(eventLogRoot);
   const sidecarPath = fingerprintPathFor(dbPath);
   const previous = readFingerprint(sidecarPath);
-  const current = computeFingerprint(eventLogRoot, dbPath, previous);
+  let current = computeFingerprint(eventLogRoot, dbPath, previous);
 
   const reuseCache = !restoreProjections && fs.existsSync(dbPath) && canSkipReplay(previous, current);
   if (process.env.WHIM_PERF === '1') console.info('[perf:storage-open]', {
     reuseCache, logFiles: current.logFiles.length,
   });
   if (reuseCache) {
-    // Hot restart — the cache is still in sync with the log. Open the
-    // existing DB and write a refreshed fingerprint: opening SQLite
-    // touches the file (journal_mode pragma), so the recorded mtime
-    // needs to track that or every subsequent startup would think the
-    // DB had been tampered with.
-    db = new Database(dbPath);
-    db.pragma('journal_mode = DELETE');
-    db.pragma('recursive_triggers = ON');
-    verifySearchCapabilities(db);
-    const refreshed = computeFingerprint(eventLogRoot, dbPath, previous);
-    if (sameLogState(current, refreshed)) {
-      rememberAppliedInputs(refreshed);
-      writeFingerprint(sidecarPath, refreshed);
-    } else {
-      db.close();
-      db = undefined as any;
-      throw new Error('Event log changed while opening the cache; retry initialization');
-    }
-    return;
+    invalidateFingerprint(sidecarPath);
+    db = openCache(dbPath);
+    rememberAppliedInputs(current);
+    return null;
   }
 
-  // Build beside the existing cache. Unsupported/corrupt logs must not destroy
-  // the last usable database, nor publish a success-shaped fingerprint.
+  // Build beside the existing cache, so a failure leaves the last usable one.
   const temporaryPath = `${dbPath}.rebuild-${process.pid}-${uuidv4()}`;
+  const problems: LogProblems = { damagedCopies: [], missingFiles: [], newerVersion: false };
   try {
-    db = new Database(temporaryPath);
-    db.pragma('journal_mode = DELETE');
-    createSchema(db);
-    const replayResult = replayLog(eventLogRoot, db);
-    createQueryIndexes(db);
-    if (restoreProjections) {
-      if (!replayResult.complete) throw new Error('Incomplete event log during synchronization');
-      restoreProjections();
+    let lost = false;
+    let repaired = false;
+    for (let attempt = 1; ; attempt++) {
+      const replay = buildCache(temporaryPath, restoreProjections);
+      const afterReplay = computeFingerprint(eventLogRoot, temporaryPath, current);
+      const changed = !sameLogState(current, afterReplay);
+      if (changed && attempt >= 5) throw new Error('The event log keeps changing while it is being read');
+      if (!changed) {
+        problems.newerVersion = replay.newerVersion;
+        problems.missingFiles = replay.missing;
+        lost ||= replay.lost;
+        if (repaired || !(replay.damaged.size || replay.snapshotBroken)) break;
+        repaired = true;
+        try {
+          const copies = repairLog(eventLogRoot, replay);
+          if (lost) problems.damagedCopies = copies;
+        } catch (error) {
+          console.error('[database] Could not take the unreadable entries out of the event log:', error);
+          if (lost) problems.damagedCopies = [...replay.damaged.keys()];
+          break;
+        }
+      }
+      fs.unlinkSync(temporaryPath);
+      current = computeFingerprint(eventLogRoot, temporaryPath, afterReplay);
     }
-    db.close();
-    db = undefined as any;
-    const afterReplay = computeFingerprint(eventLogRoot, temporaryPath, current);
-    if (!sameLogState(current, afterReplay)) {
-      throw new Error('Event log changed during replay; retry initialization');
-    }
+
+    invalidateFingerprint(sidecarPath);
+    // The old cache may still hold what the log has lost.
+    if (lost && fs.existsSync(dbPath)) fs.copyFileSync(dbPath, `${dbPath}.before-repair`);
     fs.renameSync(temporaryPath, dbPath);
     // Journals belong to the replaced derived cache, never to the new DB.
-    for (const suffix of ['-journal', '-wal', '-shm']) {
-      const file = dbPath + suffix;
-      if (fs.existsSync(file)) fs.unlinkSync(file);
-    }
+    for (const suffix of ['-journal', '-wal', '-shm']) fs.rmSync(dbPath + suffix, { force: true });
     syncDirectory(path.dirname(dbPath));
-    db = new Database(dbPath);
-    db.pragma('journal_mode = DELETE');
-    db.pragma('recursive_triggers = ON');
-    verifySearchCapabilities(db);
-    const stat = fs.statSync(dbPath);
-    if (replayResult?.complete !== false) {
-      const fingerprint = {
-        ...afterReplay,
-        db: { path: dbPath, size: stat.size, mtimeMs: stat.mtimeMs },
-      };
-      rememberAppliedInputs(fingerprint);
-      writeFingerprint(sidecarPath, fingerprint);
-    } else if (fs.existsSync(sidecarPath)) {
-      fs.unlinkSync(sidecarPath);
-    }
+    db = openCache(dbPath);
+    rememberAppliedInputs(current);
+    return problems.damagedCopies.length || problems.missingFiles.length || problems.newerVersion ? problems : null;
   } catch (err) {
     if (db?.open) db.close();
     db = undefined as any;
@@ -325,10 +325,24 @@ function initializeDatabase(dbPath: string, eventLogRoot: string, restoreProject
     closeContentStore();
     throw err;
   } finally {
-    for (const file of [temporaryPath, `${temporaryPath}-journal`]) {
-      if (fs.existsSync(file)) fs.unlinkSync(file);
-    }
+    fs.rmSync(temporaryPath, { force: true });
   }
+}
+
+function buildCache(file: string, restoreProjections?: () => void): ReplayResult {
+  db = openCache(file);
+  // Off for the whole build: the log can name a child before its parent.
+  db.pragma('foreign_keys = OFF');
+  const replay = db.transaction(() => {
+    createSchema(db);
+    const result = replayLog(logRoot, db);
+    createQueryIndexes(db);
+    restoreProjections?.();
+    return result;
+  })();
+  db.close();
+  db = undefined as any;
+  return replay;
 }
 
 /** Log-backed schema plus the separately file-backed skills cache. */
@@ -354,14 +368,6 @@ function createSchema(database: Database.Database): void {
   `);
 }
 
-/** Inject per-machine session IDs from local config into the DB after replay. */
-export function mergeSessionIds(sessions: Record<string, string>): void {
-  const stmt = db.prepare('UPDATE spaces SET session_id = ? WHERE id = ?');
-  for (const [spaceId, sessionId] of Object.entries(sessions)) {
-    stmt.run(sessionId, spaceId);
-  }
-}
-
 function parseAttachments(raw: string | null | undefined): Attachment[] {
   if (!raw) return [];
   try { return JSON.parse(raw); } catch { return []; }
@@ -372,9 +378,10 @@ export function createSpace(input: CreateSpaceInput, sourceSkillId?: string): Sp
   const id = uuidv4();
   const normalizedCanvas = ensureMarkdownH1Title(input.body);
   const title = deriveMarkdownTitle(normalizedCanvas.content);
-  // Folder slug is deterministic from id + description, so we can record it in
-  // the create event up front and defer the actual on-disk folder creation.
-  const folder = slugify(title, id);
+  // Naming the folder now records it in the create event, and lets capture
+  // return before the folder itself is written.
+  const folder = newSpaceFolder(path.dirname(path.dirname(dbFilePath)), id, title, name =>
+    !!db.prepare('SELECT 1 FROM spaces WHERE folder = ? COLLATE NOCASE').get(name));
 
   const space: Space = {
     id,
@@ -387,7 +394,6 @@ export function createSpace(input: CreateSpaceInput, sourceSkillId?: string): Sp
     recurrence: null,
     completed_at: null,
     folder,
-    session_id: null,
     source_skill_id: sourceSkillId ?? null,
     attachments: [],
     status: 'captured',
@@ -415,9 +421,9 @@ export function createSpace(input: CreateSpaceInput, sourceSkillId?: string): Sp
   });
 
   db.prepare(
-    `INSERT INTO spaces (id, description, body, raw_text, client, due_at, due_at_utc, recurrence, completed_at, folder, session_id, source_skill_id, attachments, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(space.id, space.description, space.body, space.raw_text, space.client, space.due_at, space.due_at_utc, space.recurrence, space.completed_at, space.folder, space.session_id, space.source_skill_id, JSON.stringify(space.attachments), space.status, space.created_at, space.updated_at);
+    `INSERT INTO spaces (id, description, body, raw_text, client, due_at, due_at_utc, recurrence, completed_at, folder, source_skill_id, attachments, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(space.id, space.description, space.body, space.raw_text, space.client, space.due_at, space.due_at_utc, space.recurrence, space.completed_at, space.folder, space.source_skill_id, JSON.stringify(space.attachments), space.status, space.created_at, space.updated_at);
   acknowledgeAppliedEvent();
 
   return space;
@@ -425,7 +431,7 @@ export function createSpace(input: CreateSpaceInput, sourceSkillId?: string): Sp
 
 export function getSpace(id: string): Space | null {
   const row = db.prepare(
-    `SELECT id, description, body, raw_text, client, due_at, due_at_utc, recurrence, completed_at, folder, session_id, source_skill_id, attachments, status, created_at, updated_at
+    `SELECT id, description, body, raw_text, client, due_at, due_at_utc, recurrence, completed_at, folder, source_skill_id, attachments, status, created_at, updated_at
      FROM spaces WHERE id = ?`
   ).get(id) as any | undefined;
   if (!row) return null;
@@ -434,7 +440,7 @@ export function getSpace(id: string): Space | null {
 
 export function listSpaces(): Space[] {
   const rows = db.prepare(
-    `SELECT id, description, body, raw_text, client, due_at, due_at_utc, recurrence, completed_at, folder, session_id, source_skill_id, attachments, status, created_at, updated_at
+    `SELECT id, description, body, raw_text, client, due_at, due_at_utc, recurrence, completed_at, folder, source_skill_id, attachments, status, created_at, updated_at
      FROM spaces
      ORDER BY
        CASE WHEN status = 'done' THEN 1 ELSE 0 END ASC,
@@ -448,10 +454,6 @@ export function listSpaces(): Space[] {
 
 export function listSpaceSummaries(request: SpacePageRequest = {}) {
   return querySpacePage(db, request);
-}
-
-export function listSpaceEventsPage(request: PageRequest = {}) {
-  return querySpaceEventPage(db, request);
 }
 
 export function listAgentSummaries(request: AgentPageRequest = {}) {
@@ -468,7 +470,7 @@ export function listActivityPage(request: import('../shared/paging').ActivityPag
 
 export function getSpaceSummary(id: string) {
   return db.prepare(`SELECT id, description, client, due_at, due_at_utc, recurrence, completed_at, folder,
-    session_id, source_skill_id, status, created_at, updated_at FROM spaces WHERE id=?`).get(id) as import('../shared/paging').SpaceSummary | undefined ?? null;
+    source_skill_id, status, created_at, updated_at FROM spaces WHERE id=?`).get(id) as import('../shared/paging').SpaceSummary | undefined ?? null;
 }
 
 export function invalidateCanvasMetadata(file?: string): void {
@@ -541,42 +543,29 @@ export function logSpaceEvent(spaceId: string, eventType: string, data: { due_at
   acknowledgeAppliedEvent();
 }
 
-export interface SpaceEvent {
-  id: string;
-  space_id: string;
-  event_type: string;
-  due_at: string | null;
-  due_at_utc: string | null;
-  completed_at: string | null;
-  recurrence_json: string | null;
-  created_at: string;
-  space_description: string | null;
-  space_client: string | null;
-  session_id: string | null;
-}
-
-export function listSpaceEvents(limit = 100): SpaceEvent[] {
-  return db.prepare(
-    `SELECT e.id, e.space_id, e.event_type, e.due_at, e.due_at_utc, e.completed_at, e.recurrence_json, e.created_at,
-            i.description AS space_description, i.client AS space_client, i.session_id
-     FROM space_events e
-     LEFT JOIN spaces i ON e.space_id = i.id
-     ORDER BY e.created_at DESC
-     LIMIT ?`
-  ).all(limit) as SpaceEvent[];
-}
-
-/** Set session_id on an space — local only, not logged (per-machine). */
-export function setSpaceSessionId(spaceId: string, sessionId: string): void {
-  db.prepare('UPDATE spaces SET session_id = ? WHERE id = ?')
-    .run(sessionId, spaceId);
-}
-
 export function deleteSpace(id: string): boolean {
   appendEvent(logRoot, 'space.delete', { id });
   const result = db.prepare('DELETE FROM spaces WHERE id = ?').run(id);
   acknowledgeAppliedEvent();
   return result.changes > 0;
+}
+
+/**
+ * Completed spaces keep their folder in the archive, open ones outside it. A
+ * sync, an interrupted move, a worker that was still busy or an older version of
+ * whim can leave a folder in the other place, or in both.
+ */
+export function settleSpaceFolders(workspaceRoot: string): void {
+  const names = (directory: string) => new Set(fs.existsSync(directory) ? fs.readdirSync(directory) : []);
+  const archived = names(path.join(workspaceRoot, '.whim', 'archive'));
+  const live = names(workspaceRoot);
+  const rows = db.prepare('SELECT id, folder, status FROM spaces WHERE folder IS NOT NULL').all() as { id: string; folder: string; status: string }[];
+  for (const { id, folder, status } of rows) {
+    const isDone = status === 'done';
+    if (isDone ? !live.has(folder) || hasActiveAgentForSpace(id) : !archived.has(folder)) continue;
+    try { moveSpaceFolder(workspaceRoot, folder, isDone); }
+    catch (error) { console.warn(`[database] Could not move ${folder} to where it belongs:`, error); }
+  }
 }
 
 /** Read all canvas files from disk and populate the canvas_content column. */
@@ -594,31 +583,35 @@ export function syncCanvasBatch(workspaceRoot: string, cursor = ''): { cursor?: 
   // it again, so scans never stopped. One commit per batch keeps churn small.
   const stmt = db.prepare('UPDATE spaces SET canvas_content = ? WHERE id = ? AND canvas_content IS NOT ?');
   const scanned = new Map<string, { size: number; mtimeMs: number } | null>();
-  let failure: unknown;
   db.transaction(() => {
     for (const row of rows) {
       const file = path.join(resolveSpaceFolder(workspaceRoot, row.folder), 'canvas.md');
+      let content = '';
+      let metadata: { size: number; mtimeMs: number } | null = null;
       try {
-        const stat = fs.statSync(file);
+        const { size, mtimeMs } = fs.statSync(file);
         const previous = canvasMetadata.get(file);
-        if (previous?.size === stat.size && previous.mtimeMs === stat.mtimeMs) continue;
-        const content = readCanvas(workspaceRoot, row.folder);
-        stmt.run(content, row.id, content);
-        if (content.trim()) syncDerivedSpaceTitle(row.id, content);
-        scanned.set(file, { size: stat.size, mtimeMs: stat.mtimeMs });
+        if (previous?.size === size && previous.mtimeMs === mtimeMs) continue;
+        content = readCanvas(workspaceRoot, row.folder);
+        metadata = { size, mtimeMs };
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { failure = error; return; }
-        scanned.set(file, null);
-        stmt.run('', row.id, '');
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          // One such file must not keep whim from starting. The next scan tries again.
+          console.warn(`[database] Could not read ${file}:`, error);
+          scanned.set(file, null);
+          continue;
+        }
       }
+      scanned.set(file, metadata);
+      stmt.run(content, row.id, content);
+      if (content.trim()) syncDerivedSpaceTitle(row.id, content);
     }
   })();
-  // Cache only committed rows; rows before a failure stay synced, as before.
+  // Only what was committed counts as read.
   for (const [file, metadata] of scanned) {
     if (metadata) canvasMetadata.set(file, metadata);
     else canvasMetadata.delete(file);
   }
-  if (failure !== undefined) throw failure;
   return rows.length === 16 ? { cursor: rows[rows.length - 1].id } : {};
 }
 
@@ -646,7 +639,7 @@ export function updateCanvasContent(spaceId: string, content: string): { title: 
  */
 export function getLatestSpaceForSkill(skillId: string): Space | null {
   const row = db.prepare(
-    `SELECT id, description, body, raw_text, client, due_at, due_at_utc, recurrence, completed_at, folder, session_id, source_skill_id, attachments, status, created_at, updated_at
+    `SELECT id, description, body, raw_text, client, due_at, due_at_utc, recurrence, completed_at, folder, source_skill_id, attachments, status, created_at, updated_at
      FROM spaces WHERE source_skill_id = ?
      ORDER BY created_at DESC LIMIT 1`
   ).get(skillId) as any | undefined;
@@ -654,80 +647,14 @@ export function getLatestSpaceForSkill(skillId: string): Space | null {
   return { ...row, attachments: parseAttachments(row.attachments) };
 }
 
-/** Whether a space has an agent session that is still working. */
+/** Whether an agent is still working in a space, or on one of its pages. */
 export function hasActiveAgentForSpace(spaceId: string): boolean {
   const row = db.prepare(
     `SELECT 1 FROM agent_sessions
-     WHERE space_id = ? AND status IN ('running', 'waiting-approval')
+     WHERE (space_id = ? OR (space_id >= ? AND space_id < ?)) AND status IN ('running', 'waiting-approval')
      LIMIT 1`
-  ).get(spaceId);
+  ).get(spaceId, `__page__${spaceId}/`, `__page__${spaceId}0`);
   return !!row;
-}
-
-/** Search spaces by description, body, or canvas content. */
-export function searchSpaces(query: string): Space[] {
-  const like = `%${query}%`;
-  const rows = db.prepare(
-    `SELECT id, description, body, raw_text, client, due_at, due_at_utc, recurrence, completed_at, folder, session_id, source_skill_id, attachments, status, created_at, updated_at
-     FROM spaces
-     WHERE description LIKE ? OR body LIKE ? OR canvas_content LIKE ?
-     ORDER BY updated_at DESC`
-  ).all(like, like, like) as any[];
-  return rows.map(r => ({ ...r, attachments: parseAttachments(r.attachments) }));
-}
-
-// ── Canvas Agents ─────────────────────────────────────────
-
-export function createCanvasAgent(agent: CanvasAgent): void {
-  appendEvent(logRoot, 'canvas_agent.created', {
-    id: agent.id,
-    space_id: agent.space_id,
-    selected_text: agent.selected_text,
-    session_id: agent.session_id,
-    pid: agent.pid,
-    status: agent.status,
-    created_at: agent.created_at,
-    updated_at: agent.updated_at,
-  });
-
-  db.prepare(
-    `INSERT INTO canvas_agents (id, space_id, selected_text, session_id, pid, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(agent.id, agent.space_id, agent.selected_text, agent.session_id, agent.pid, agent.status, agent.created_at, agent.updated_at);
-  acknowledgeAppliedEvent();
-}
-
-export function updateCanvasAgentStatus(id: string, status: 'running' | 'waiting-approval' | 'completed' | 'failed', pid?: number | null): void {
-  // Quick/comment agents own a session but no canvas-agent projection.
-  if (!db.prepare('SELECT 1 FROM canvas_agents WHERE id = ?').get(id) &&
-      db.prepare('SELECT 1 FROM agent_sessions WHERE id = ?').get(id)) return;
-  requireUpdateTarget('canvas_agents', id);
-  const now = new Date().toISOString();
-  appendEvent(logRoot, 'canvas_agent.updated', { id, status, pid: pid ?? null, pid_provided: pid !== undefined, updated_at: now });
-  const updates: any[] = [status, now];
-  let sql = 'UPDATE canvas_agents SET status = ?, updated_at = ?';
-  if (pid !== undefined) {
-    sql += ', pid = ?';
-    updates.push(pid);
-  }
-  sql += ' WHERE id = ?';
-  updates.push(id);
-  db.prepare(sql).run(...updates);
-  acknowledgeAppliedEvent();
-}
-
-export function listCanvasAgents(spaceId: string): CanvasAgent[] {
-  return db.prepare(
-    `SELECT id, space_id, selected_text, session_id, pid, status, created_at, updated_at
-     FROM canvas_agents WHERE space_id = ? ORDER BY created_at DESC`
-  ).all(spaceId) as CanvasAgent[];
-}
-
-export function listAllRunningAgents(): CanvasAgent[] {
-  return db.prepare(
-    `SELECT id, space_id, selected_text, session_id, pid, status, created_at, updated_at
-     FROM canvas_agents WHERE status = 'running'`
-  ).all() as CanvasAgent[];
 }
 
 // ── Agent Sessions (central registry) ─────────────────────
@@ -752,13 +679,14 @@ export function createAgentSession(session: AgentSession): void {
     cca_fallback_json: session.cca_fallback_json ?? null,
     cca_result_json: session.cca_result_json ?? null,
     yolo_mode: session.yolo_mode ?? false,
+    model: session.model ?? null,
     created_at: session.created_at,
     updated_at: session.updated_at,
   });
 
   db.prepare(
-    `INSERT INTO agent_sessions (id, session_id, space_id, prompt, status, summary, working_dir, source, persona_handle, quoted_text, comment_thread_id, run_location, cca_job_id, cca_repository, cca_effective_repository, cca_fallback_json, cca_result_json, yolo_mode, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO agent_sessions (id, session_id, space_id, prompt, status, summary, working_dir, source, persona_handle, quoted_text, comment_thread_id, run_location, cca_job_id, cca_repository, cca_effective_repository, cca_fallback_json, cca_result_json, yolo_mode, model, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     session.id, session.session_id, session.space_id, session.prompt,
     session.status, session.summary, session.working_dir, session.source,
@@ -770,6 +698,7 @@ export function createAgentSession(session: AgentSession): void {
     session.cca_fallback_json ?? null,
     session.cca_result_json ?? null,
     session.yolo_mode ? 1 : 0,
+    session.model ?? null,
     session.created_at, session.updated_at,
   );
   acknowledgeAppliedEvent();
@@ -809,9 +738,18 @@ export function updateAgentSessionYolo(id: string, enabled: boolean): void {
   acknowledgeAppliedEvent();
 }
 
+/** Remember the model an agent runs on, for its chat and for the next time it is resumed. */
+export function updateAgentSessionModel(id: string, model: string): void {
+  requireUpdateTarget('agent_sessions', id);
+  const now = new Date().toISOString();
+  appendEvent(logRoot, 'agent_session.updated', { id, model, updated_at: now });
+  db.prepare('UPDATE agent_sessions SET model = ?, updated_at = ? WHERE id = ?').run(model, now, id);
+  acknowledgeAppliedEvent();
+}
+
 export function getAgentSession(id: string): AgentSession | null {
   const row = db.prepare(
-    `SELECT id, session_id, space_id, prompt, status, summary, working_dir, source, persona_handle, quoted_text, comment_thread_id, run_location, cca_job_id, cca_repository, cca_effective_repository, cca_fallback_json, cca_result_json, yolo_mode, created_at, updated_at
+    `SELECT id, session_id, space_id, prompt, status, summary, working_dir, source, persona_handle, quoted_text, comment_thread_id, run_location, cca_job_id, cca_repository, cca_effective_repository, cca_fallback_json, cca_result_json, yolo_mode, model, created_at, updated_at
      FROM agent_sessions WHERE id = ?`
   ).get(id) as (Omit<AgentSession, 'yolo_mode'> & { yolo_mode: number }) | undefined;
   if (!row) return null;
@@ -820,19 +758,19 @@ export function getAgentSession(id: string): AgentSession | null {
 
 export function listAgentSessions(spaceId?: string): AgentSession[] {
   const rows = db.prepare(
-    `SELECT id, session_id, space_id, prompt, status, summary, working_dir, source, persona_handle, quoted_text, comment_thread_id, run_location, cca_job_id, cca_repository, cca_effective_repository, cca_fallback_json, cca_result_json, yolo_mode, created_at, updated_at
+    `SELECT id, session_id, space_id, prompt, status, summary, working_dir, source, persona_handle, quoted_text, comment_thread_id, run_location, cca_job_id, cca_repository, cca_effective_repository, cca_fallback_json, cca_result_json, yolo_mode, model, created_at, updated_at
      FROM agent_sessions ${spaceId === undefined ? '' : 'WHERE space_id = ?'} ORDER BY created_at DESC`
   ).all(...(spaceId === undefined ? [] : [spaceId])) as Array<Omit<AgentSession, 'yolo_mode'> & { yolo_mode: number }>;
   return rows.map((r) => ({ ...r, yolo_mode: !!r.yolo_mode }));
 }
 
-/** Update the session_id for an agent across both tables (e.g. after session recreation). */
-export function updateAgentSessionId(id: string, newSessionId: string): void {
+/** Point an agent at the runtime session that now carries its conversation, and at where that session runs. */
+export function updateAgentSessionId(id: string, newSessionId: string, runLocation: AgentSession['run_location']): void {
   requireUpdateTarget('agent_sessions', id);
   const now = new Date().toISOString();
-  appendEvent(logRoot, 'agent_session.updated', { id, session_id: newSessionId, updated_at: now });
-  db.prepare('UPDATE agent_sessions SET session_id = ?, updated_at = ? WHERE id = ?')
-    .run(newSessionId, now, id);
+  appendEvent(logRoot, 'agent_session.updated', { id, session_id: newSessionId, run_location: runLocation, updated_at: now });
+  db.prepare('UPDATE agent_sessions SET session_id = ?, run_location = ?, updated_at = ? WHERE id = ?')
+    .run(newSessionId, runLocation, now, id);
   db.prepare('UPDATE canvas_agents SET session_id = ?, updated_at = ? WHERE id = ?')
     .run(newSessionId, now, id);
   acknowledgeAppliedEvent();
@@ -901,13 +839,6 @@ export function listAgentChatEvents(agentId: string): AgentChatEvent[] {
     `SELECT seq, event_id, type, timestamp, payload
      FROM agent_chat_events WHERE agent_id = ? ORDER BY seq ASC`
   ).all(agentId) as AgentChatEvent[];
-}
-
-/** Remove all persisted chat events for an agent. */
-export function clearAgentChatEvents(agentId: string): void {
-  appendEvent(logRoot, 'agent_chat.cleared', { agent_id: agentId });
-  db.prepare('DELETE FROM agent_chat_events WHERE agent_id = ?').run(agentId);
-  acknowledgeAppliedEvent();
 }
 
 // ── Skills ────────────────────────────────────────────────
@@ -982,96 +913,6 @@ export function getSkill(id: string): Skill | null {
   };
 }
 
-/** Return skills whose next_run_at is at or before the given UTC timestamp. */
-export function getDueSkills(nowUtc: string): Skill[] {
-  return (db.prepare(
-    `SELECT id, name, description, emoji, folder_path, file_path, schedule, schedule_time, schedule_day, next_run_at, last_run_at, created_at, updated_at
-     FROM skills
-     WHERE schedule IS NOT NULL AND next_run_at IS NOT NULL AND next_run_at <= ?
-     ORDER BY next_run_at ASC`
-  ).all(nowUtc) as Array<{ id: string; name: string; description: string; emoji: string; folder_path: string; file_path: string; schedule: string | null; schedule_time: string | null; schedule_day: number | null; next_run_at: string | null; last_run_at: string | null; created_at: string; updated_at: string }>)
-    .map(row => ({
-      id: row.id,
-      name: row.name,
-      description: row.description,
-      emoji: row.emoji,
-      folder: row.folder_path,
-      filePath: row.file_path,
-      schedule: row.schedule as Skill['schedule'],
-      schedule_time: row.schedule_time,
-      schedule_day: row.schedule_day,
-      next_run_at: row.next_run_at,
-      last_run_at: row.last_run_at,
-      created_at: row.created_at,
-      updated_at: row.updated_at,
-    }));
-}
-
-/** Update schedule fields for a skill. */
-export function updateSkillSchedule(
-  id: string,
-  schedule: string | null,
-  scheduleTime: string | null,
-  scheduleDay: number | null,
-  nextRunAt: string | null
-): void {
-  db.prepare(
-    `UPDATE skills SET schedule = ?, schedule_time = ?, schedule_day = ?, next_run_at = ? WHERE id = ?`
-  ).run(schedule, scheduleTime, scheduleDay, nextRunAt, id);
-}
-
-/** Mark a skill as having just run. */
-export function markSkillRun(id: string, lastRunAt: string, nextRunAt: string | null): void {
-  db.prepare(
-    `UPDATE skills SET last_run_at = ?, next_run_at = ? WHERE id = ?`
-  ).run(lastRunAt, nextRunAt, id);
-}
-
-/**
- * Atomically claim a scheduled run via CAS on next_run_at.
- * Returns true if this caller won the claim (was able to advance the row),
- * false if another caller/tick already advanced it. This prevents duplicate
- * launches from overlapping scheduler ticks.
- */
-export function claimSkillRun(
-  id: string,
-  expectedNextRunAt: string,
-  newLastRunAt: string,
-  newNextRunAt: string | null
-): boolean {
-  const result = db.prepare(
-    `UPDATE skills SET last_run_at = ?, next_run_at = ? WHERE id = ? AND next_run_at = ?`
-  ).run(newLastRunAt, newNextRunAt, id, expectedNextRunAt);
-  return result.changes > 0;
-}
-
-/**
- * Return scheduled skills missing a next_run_at — e.g. just rebuilt from disk
- * after restart. Used by the scheduler to recover schedules on startup.
- */
-export function getScheduledSkillsNeedingNextRun(): Skill[] {
-  return (db.prepare(
-    `SELECT id, name, description, emoji, folder_path, file_path, schedule, schedule_time, schedule_day, next_run_at, last_run_at, created_at, updated_at
-     FROM skills
-     WHERE schedule IS NOT NULL AND next_run_at IS NULL`
-  ).all() as Array<{ id: string; name: string; description: string; emoji: string; folder_path: string; file_path: string; schedule: string | null; schedule_time: string | null; schedule_day: number | null; next_run_at: string | null; last_run_at: string | null; created_at: string; updated_at: string }>)
-    .map(row => ({
-      id: row.id,
-      name: row.name,
-      description: row.description,
-      emoji: row.emoji,
-      folder: row.folder_path,
-      filePath: row.file_path,
-      schedule: row.schedule as Skill['schedule'],
-      schedule_time: row.schedule_time,
-      schedule_day: row.schedule_day,
-      next_run_at: row.next_run_at,
-      last_run_at: row.last_run_at,
-      created_at: row.created_at,
-      updated_at: row.updated_at,
-    }));
-}
-
 // ── Subagent Records ────────────────────────────────────────
 
 export interface SubagentRecordRow {
@@ -1127,7 +968,7 @@ export interface SubagentToolCallRow {
  * file and the payload carries only the relative path + digest snippet.
  *
  * The shape returned by `dbFields` matches the schema; the shape returned
- * by `eventPayload` is what gets appended to events.jsonl.
+ * by `eventPayload` is what gets appended to the event log.
  */
 function offloadSubagentContent(
   subagentId: string,
@@ -1176,6 +1017,11 @@ function refDigest(ref: ContentRef): ContentRef['digest'] | null {
   return ref.path ? ref.digest : null;
 }
 
+/** JSON leaves out `undefined`, so a field cleared that way would come back after a rebuild. */
+function clearUndefined<T extends object>(updates: T): T {
+  return Object.fromEntries(Object.entries(updates).map(([key, value]) => [key, value ?? null])) as T;
+}
+
 export function createSubagentRecord(record: Omit<SubagentRecordRow, 'created_at' | 'updated_at' | 'streaming_content_path' | 'turns_path'>): void {
   const now = new Date().toISOString();
   const off = offloadSubagentContent(record.id, record.streaming_content, record.turns_json);
@@ -1211,6 +1057,7 @@ export function updateSubagentRecord(
   updates: Partial<Pick<SubagentRecordRow, 'status' | 'completed_at' | 'duration_ms' | 'model' | 'total_tokens' | 'total_tool_calls' | 'error' | 'streaming_content' | 'turns_json' | 'progress_json'>>,
 ): void {
   requireUpdateTarget('subagent_records', id);
+  updates = clearUndefined(updates);
   const now = new Date().toISOString();
 
   // Off-load heavy fields when they're being updated.
@@ -1298,6 +1145,7 @@ export function updateSubagentToolCall(
   if (!db.prepare('SELECT 1 FROM subagent_tool_calls WHERE subagent_id = ? AND tool_call_id = ?').get(subagentId, toolCallId)) {
     throw new Error('Cannot durably update missing subagent tool call');
   }
+  updates = clearUndefined(updates);
   const sets: string[] = [];
   const values: any[] = [];
 

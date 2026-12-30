@@ -14,9 +14,6 @@ import {
   setArtifactStatus,
   getArtifact,
   listArtifacts,
-  getPrimaryArtifact,
-  findArtifactByInstance,
-  deleteArtifact,
   resolveArtifactDir,
   resolveInsideSpace,
   isValidArtifactId,
@@ -294,7 +291,7 @@ describe('publishArtifact', () => {
     writeSourceFile('b.html', '<p>b</p>');
 
     const results = await Promise.all([
-      (await publishArtifact({
+      publishArtifact({
         workspaceRoot: workspace,
         folder: FOLDER,
         spaceId: SPACE_ID,
@@ -302,8 +299,8 @@ describe('publishArtifact', () => {
         title: 'A',
         runId: 'run-a',
         sourceRelativePath: 'a.html',
-      })),
-      (await publishArtifact({
+      }),
+      publishArtifact({
         workspaceRoot: workspace,
         folder: FOLDER,
         spaceId: SPACE_ID,
@@ -311,7 +308,7 @@ describe('publishArtifact', () => {
         title: 'B',
         runId: 'run-b',
         sourceRelativePath: 'b.html',
-      })),
+      }),
     ]);
 
     const manifest = readManifest(results[0].artifact.dir)!;
@@ -378,7 +375,7 @@ describe('write confinement', () => {
   });
 });
 
-describe('status, lookup and deletion', () => {
+describe('status and lookup', () => {
   it('updates status without touching content', async () => {
     const { artifact } = await publishHtml('<h1>Report</h1>');
     const updated = await setArtifactStatus({
@@ -423,44 +420,9 @@ describe('status, lookup and deletion', () => {
     expect(artifacts.map(a => a.artifactId)).toEqual(['second', 'open-questions']);
   });
 
-  it('returns only published artifacts as the primary target', async () => {
-    await bindArtifact({
-      workspaceRoot: workspace,
-      folder: FOLDER,
-      spaceId: SPACE_ID,
-      artifactId: 'bound-only',
-      title: 'Bound only',
-    });
-    expect(getPrimaryArtifact(workspace, FOLDER)).toBeNull();
-
-    await publishHtml('<h1>Report</h1>');
-    expect(getPrimaryArtifact(workspace, FOLDER)?.artifactId).toBe('open-questions');
-  });
-
-  it('finds an artifact by its bound canvas instance', async () => {
-    await bindArtifact({
-      workspaceRoot: workspace,
-      folder: FOLDER,
-      spaceId: SPACE_ID,
-      artifactId: 'open-questions',
-      title: 'Open questions',
-      instanceId: 'inst-42',
-    });
-
-    expect(findArtifactByInstance(workspace, FOLDER, 'inst-42')?.artifactId).toBe('open-questions');
-    expect(findArtifactByInstance(workspace, FOLDER, 'nope')).toBeNull();
-  });
-
   it('returns null for unknown or invalid artifact ids', () => {
     expect(getArtifact(workspace, FOLDER, 'missing')).toBeNull();
     expect(getArtifact(workspace, FOLDER, '../escape')).toBeNull();
-  });
-
-  it('deletes an artifact directory', async () => {
-    const { artifact } = await publishHtml('<h1>Report</h1>');
-    expect(await deleteArtifact(workspace, FOLDER, 'open-questions')).toBe(true);
-    expect(fs.existsSync(artifact.dir)).toBe(false);
-    expect(await deleteArtifact(workspace, FOLDER, 'open-questions')).toBe(false);
   });
 });
 

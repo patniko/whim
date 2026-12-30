@@ -1,5 +1,21 @@
 import type { ScheduledInvocation } from '../../shared/skill-schedule';
 
+/** Tells the agent of an old schedule how to work alone, and where it may look. */
+export function buildUnattendedNote(readOnlyServers: string[]): string {
+  return [
+    '',
+    '## Working unattended',
+    '',
+    'This is a scheduled run. Nobody is waiting to answer questions or approve tools.',
+    readOnlyServers.length
+      ? `You may use read-only tools from: ${readOnlyServers.join(', ')}.`
+      : 'No external sources have been chosen for this schedule.',
+    'You may read this workspace and write files inside this space folder. Commands, web pages and changes',
+    'anywhere else are refused. If something you need is refused, say so in the report and continue with',
+    'what you can access. Never report a source you could not read as having no results.',
+  ].join('\n');
+}
+
 export function buildScheduledInstructions(
   skillName: string,
   intent: string,
@@ -28,7 +44,7 @@ export function buildScheduledInstructions(
         + ' overlap the search window to catch late-arriving messages, and explicitly state the actual window searched.'
       : 'For the first run, choose and state a reasonable lookback window for this skill.',
     previousCanvas
-      ? `Read the previous result at ${JSON.stringify(previousCanvas)} before assembling this one.`
+      ? `Read the previous result at "${previousCanvas}" before assembling this one.`
         + ' Preserve stable source/thread IDs, checked-off or dismissed items, and user-authored drafts.'
         + ' If it is an older report-based space, also read its reports/ files for the previous findings.'
         + ' Do not modify the previous space. Recheck unresolved items and distinguish new findings.'

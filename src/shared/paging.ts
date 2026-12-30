@@ -5,6 +5,8 @@ import type { AgentListAllItem } from "./ipc-contract";
 /** List rows deliberately cannot be used as document contents. */
 export type SpaceSummary = Omit<Space, "body" | "raw_text" | "attachments"> & {
   agentCounts?: { running: number; waiting: number; failed: number; total: number };
+  /** Copilot couldn't be reached yet to look for a due date. */
+  waitingForCopilot?: boolean;
 };
 
 export function toSpaceSummary(space: SpaceSummary): SpaceSummary {
@@ -17,12 +19,12 @@ export function toSpaceSummary(space: SpaceSummary): SpaceSummary {
     recurrence: space.recurrence,
     completed_at: space.completed_at,
     folder: space.folder,
-    session_id: space.session_id,
     source_skill_id: space.source_skill_id,
     status: space.status,
     created_at: space.created_at,
     updated_at: space.updated_at,
     ...(space.agentCounts ? { agentCounts: space.agentCounts } : {}),
+    ...(space.waitingForCopilot ? { waitingForCopilot: true } : {}),
   };
 }
 
@@ -51,8 +53,6 @@ export interface SpacePage extends Page<SpaceSummary> {
 export interface ChatHistoryPage extends Page<ChatMessage> {
   /** Highest durable event sequence included in this snapshot. */
   watermark: number;
-  /** Only old, unmirrored SDK/CLI sessions and explicitly ephemeral agents. */
-  legacySession?: boolean;
 }
 
 export interface AgentPageRequest extends PageRequest {

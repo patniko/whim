@@ -43,7 +43,10 @@ export interface SkillSchedule extends ScheduleOptions {
   updatedAt: string;
   nextRunAt: string | null;
   lastRun?: ScheduledRun;
+  /** The last run that searched everything it was meant to. */
   lastSuccessfulRun?: ScheduledRun;
+  /** The last run that saved a result, complete or partial. */
+  lastResultRun?: ScheduledRun;
 }
 
 export interface ScheduledInvocation {
@@ -52,7 +55,11 @@ export interface ScheduledInvocation {
   scheduledAt: string;
   timeZone: string;
   readOnlyServers: string[];
+  /** The space an earlier attempt at this same occurrence made. */
+  spaceId?: string;
+  /** The space with the latest saved result. */
   previousSpaceId?: string;
+  /** When everything was last searched. */
   lastSuccessfulAt?: string;
   output?: 'canvas' | 'legacy';
   /** A manual preview never consumes or completes a scheduled occurrence. */
@@ -64,6 +71,6 @@ export const scheduledRunLabels: Record<ScheduledRunStatus, string> = {
   ready: 'Ready',
   empty: 'Nothing to follow up on',
   partial: 'Partial result',
-  'needs-connection': 'Needs connection',
+  'needs-connection': 'Needs access',
   failed: 'Failed',
 };

@@ -14,6 +14,7 @@
  */
 import * as net from 'net';
 import * as os from 'os';
+import { domainToASCII } from 'url';
 
 export interface HostPolicyInput {
   /** Addresses the server is currently listening on. */
@@ -24,8 +25,8 @@ export interface HostPolicyInput {
 
 export interface HostPolicy {
   allows: (hostHeader: string | undefined) => boolean;
-  /** The set of accepted host values, for display in settings. */
-  entries: string[];
+  /** Whether a page at `origin` may act with this browser's session. */
+  allowsOrigin: (origin: string | undefined, hostHeader: string | undefined) => boolean;
 }
 
 /** Strip the port and IPv6 brackets from a Host header value. */
@@ -42,6 +43,18 @@ export function parseHostHeader(hostHeader: string): string {
   return trimmed.split(':')[0];
 }
 
+/**
+ * A hostname as typed in Settings, in the form a Host header carries it, or
+ * null when it isn't one. A port is dropped: the header check ignores ports,
+ * and a certificate can't be issued for a name that has one.
+ */
+export function normalizeHostname(value: string): string | null {
+  const name = value.trim().toLowerCase().replace(/^\[([^\]]*)\](?::\d+)?$|^([^:]*):\d*$/, '$1$2');
+  if (net.isIP(name)) return name;
+  const host = domainToASCII(name);
+  return /^[a-z0-9_-]+(\.[a-z0-9_-]+)*$/.test(host) ? host : null;
+}
+
 function machineHostnames(): string[] {
   const hostname = os.hostname().toLowerCase();
   const short = hostname.split('.')[0];
@@ -49,25 +62,17 @@ function machineHostnames(): string[] {
 }
 
 export function createHostPolicy(input: HostPolicyInput): HostPolicy {
-  const entries = new Set<string>(['localhost', '127.0.0.1', '::1']);
-
-  for (const hostname of machineHostnames()) entries.add(hostname);
-
-  for (const address of input.boundAddresses) {
-    const lower = address.toLowerCase();
-    // A wildcard bind means "every address on this machine", so we can't
-    // enumerate them; accept any IP literal plus the configured hostnames.
-    if (lower === '0.0.0.0' || lower === '::') continue;
-    entries.add(lower);
-  }
-
-  for (const host of input.allowedHosts) entries.add(host.trim().toLowerCase());
-
+  const extraHosts = new Set(input.allowedHosts.map(parseHostHeader));
+  const entries = new Set<string>([
+    'localhost', '127.0.0.1', '::1',
+    ...machineHostnames(),
+    ...input.boundAddresses.map((address) => address.toLowerCase()),
+    ...extraHosts,
+  ]);
   const wildcardBind = input.boundAddresses.some((address) => address === '0.0.0.0' || address === '::');
 
   return {
-    entries: [...entries],
-    allows(hostHeader: string | undefined): boolean {
+    allows(hostHeader) {
       // A missing Host header used to be accepted. HTTP/1.1 requires one, and
       // accepting the absence gives an attacker a trivial way to skip this
       // check entirely — so treat it as a failure.
@@ -77,8 +82,24 @@ export function createHostPolicy(input: HostPolicyInput): HostPolicy {
       if (entries.has(host)) return true;
       // With a wildcard bind we cannot know every local address up front;
       // accept bare IP literals, which cannot be attacker-controlled DNS.
-      if (wildcardBind && net.isIP(host) !== 0) return true;
-      return false;
+      return wildcardBind && net.isIP(host) !== 0;
+    },
+
+    allowsOrigin(origin, hostHeader) {
+      // Only browsers send an Origin, and only browsers attach a session on their own.
+      if (!origin) return true;
+      try {
+        const page = new URL(origin);
+        const target = new URL(`${page.protocol}//${hostHeader}`);
+        // Another port on this computer is another app, yet browsers send it our
+        // cookie and treat it as the same site. So the port has to match too.
+        if (page.host === target.host) return true;
+        // A reverse proxy may replace the Host header with our own address. Then
+        // the page has to be on a hostname the user added.
+        return page.hostname !== target.hostname && extraHosts.has(parseHostHeader(page.host));
+      } catch {
+        return false;
+      }
     },
   };
 }

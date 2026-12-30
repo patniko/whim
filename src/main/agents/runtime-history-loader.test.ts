@@ -44,6 +44,7 @@ describe("cursor-based SDK history loading", () => {
     expect(read).toHaveBeenLastCalledWith({
       cursor: "first",
       max: 32,
+      types: expect.arrayContaining(["user.message", "assistant.message"]),
       includeEphemeral: false,
       waitMs: 0,
     });
@@ -76,6 +77,7 @@ describe("cursor-based SDK history loading", () => {
     expect(read).toHaveBeenLastCalledWith({
       cursor: "saved",
       max: 32,
+      types: expect.any(Array),
       includeEphemeral: false,
       waitMs: 0,
     });

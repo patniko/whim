@@ -1,50 +1,66 @@
-import { describe, expect, it } from 'vitest';
-import { describeNotifiableEvent } from './notifications';
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { alertForEvent, alertState, turnOnAlerts } from './notifications';
 
-describe('describeNotifiableEvent', () => {
-  it('describes an approval with its intention when present', () => {
-    const alert = describeNotifiableEvent('agent:approval-needed', {
-      agentId: 'a1', requestId: 'r1', permissionKind: 'shell', intention: 'Delete build output',
-    });
-    expect(alert).toEqual({ title: 'Approval needed', body: 'Delete build output', tag: 'approval:a1:r1' });
+const shown = vi.fn();
+class FakeNotification {
+  static permission: NotificationPermission = 'granted';
+  static requestPermission = vi.fn(async () => FakeNotification.permission);
+  onclick: (() => void) | null = null;
+  constructor(title: string, options: NotificationOptions) { shown('page', title, options.body); }
+}
+
+/** Browsers don't run a service worker on a page with an untrusted certificate, whim's default. */
+function withServiceWorker(active: boolean) {
+  const registration = {
+    active, showNotification: async (title: string, options: NotificationOptions) => { shown('worker', title, options.body); },
+  };
+  vi.stubGlobal('navigator', { serviceWorker: { getRegistration: async () => (active ? registration : undefined) } });
+}
+
+const question = { agentId: 'a1', requestId: 'r1', question: 'Which branch?' };
+
+describe('alerts', () => {
+  beforeEach(() => {
+    shown.mockClear();
+    FakeNotification.permission = 'granted';
+    vi.stubGlobal('Notification', FakeNotification);
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  it.each([[true, 'worker'], [false, 'page']])('reaches the user with an active service worker: %s', async (active, from) => {
+    withServiceWorker(active);
+    alertForEvent('agent:user-input-requested', question);
+    await vi.waitFor(() => expect(shown).toHaveBeenCalledWith(from, 'A worker has a question', 'Which branch?'));
   });
 
-  it('falls back to the permission kind when there is no intention', () => {
-    const alert = describeNotifiableEvent('agent:approval-needed', {
-      agentId: 'a1', requestId: 'r1', permissionKind: 'write a file',
-    });
-    expect(alert?.body).toBe('An agent wants to write a file.');
+  it('stays quiet for routine events and while whim is on screen', async () => {
+    withServiceWorker(false);
+    alertForEvent('agent:status-changed', { agentId: 'a1' });
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    alertForEvent('agent:user-input-requested', question);
+    await Promise.resolve();
+    expect(shown).not.toHaveBeenCalled();
   });
 
-  it('describes a user-input question', () => {
-    const alert = describeNotifiableEvent('agent:user-input-requested', {
-      agentId: 'a1', requestId: 'r1', question: 'Which branch?',
-    });
-    expect(alert).toMatchObject({ title: 'Agent has a question', body: 'Which branch?' });
-  });
+  it('says why alerts cannot work', async () => {
+    withServiceWorker(false);
+    expect(await turnOnAlerts()).toBeNull();
+    expect(shown).toHaveBeenCalledWith('page', 'Alerts are on', expect.any(String));
 
-  it('describes a sandbox block', () => {
-    const alert = describeNotifiableEvent('agent:sandbox-blocked', {
-      agentId: 'a1', requestId: 'r1', target: '/etc/hosts',
-    });
-    expect(alert).toMatchObject({ title: 'Sandbox blocked an action', body: '/etc/hosts' });
-  });
+    // Android refuses alerts that don't come from a service worker.
+    vi.stubGlobal('Notification', Object.assign(function () { throw new TypeError('Illegal constructor'); }, {
+      permission: 'granted', requestPermission: async () => 'granted',
+    }));
+    expect(await turnOnAlerts()).toContain('trusted certificate');
 
-  it('uses a stable per-request tag so a redelivered event does not stack', () => {
-    const payload = { agentId: 'a1', requestId: 'r1', question: 'q' };
-    expect(describeNotifiableEvent('agent:user-input-requested', payload)?.tag)
-      .toBe(describeNotifiableEvent('agent:user-input-requested', payload)?.tag);
-  });
+    vi.stubGlobal('Notification', { permission: 'denied', requestPermission: async () => 'denied' });
+    expect(await turnOnAlerts()).toContain('blocked');
 
-  it('does not interrupt for routine events', () => {
-    expect(describeNotifiableEvent('agent:status-changed', { agentId: 'a1' })).toBeNull();
-    expect(describeNotifiableEvent('agent:approval-resolved', { agentId: 'a1' })).toBeNull();
-    expect(describeNotifiableEvent('space:updated', {})).toBeNull();
-  });
-
-  it('tolerates a malformed payload', () => {
-    expect(describeNotifiableEvent('agent:approval-needed', null)).toMatchObject({
-      body: 'An agent wants to run a tool.',
-    });
+    vi.stubGlobal('Notification', undefined);
+    expect(alertState()).toBe('unavailable');
+    expect(await turnOnAlerts()).toContain('Home Screen');
   });
 });

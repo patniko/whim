@@ -17,7 +17,15 @@ export interface CanvasRunResult {
   runId?: string;
   scheduled: boolean;
   /** Artifacts published during this run, in publication order. */
-  published: Array<{ artifactId: string; title: string; status?: string }>;
+  published: PublishedArtifact[];
+}
+
+interface PublishedArtifact {
+  artifactId: string;
+  title: string;
+  status?: string;
+  /** False when the run filed exactly what was already there, which is no news. */
+  changed: boolean;
 }
 
 interface RunState {
@@ -25,7 +33,7 @@ interface RunState {
   skillId?: string;
   runId?: string;
   scheduled: boolean;
-  published: Map<string, { artifactId: string; title: string; status?: string }>;
+  published: Map<string, PublishedArtifact>;
   /** Set once the outcome has been reported, so a re-idle cannot notify twice. */
   reported: boolean;
 }
@@ -59,14 +67,20 @@ export function beginCanvasRun(registration: CanvasRunRegistration): void {
  * A republish of the same artifact is recorded once: the user cares that the
  * report is there, not how many times the agent rewrote it.
  */
-export function recordCanvasPublication(agentId: string, artifact: CanvasArtifact): void {
+export function recordCanvasPublication(agentId: string, artifact: CanvasArtifact, changed: boolean): void {
   const run = runs.get(agentId);
   if (!run) return;
   run.published.set(artifact.artifactId, {
     artifactId: artifact.artifactId,
     title: artifact.title,
     ...(artifact.status ? { status: artifact.status } : {}),
+    changed: changed || run.published.get(artifact.artifactId)?.changed === true,
   });
+}
+
+/** Whether a run has filed a report so far. */
+export function hasPublishedReport(agentId: string): boolean {
+  return !!runs.get(agentId)?.published.size;
 }
 
 /**

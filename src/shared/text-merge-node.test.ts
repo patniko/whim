@@ -36,6 +36,8 @@ afterAll(() => {
 const base = Array.from({ length: 4000 }, (_, i) => `line ${i}`).join('\n');
 const ours = base.replace('line 10\n', 'local\n');
 const theirs = base.replace('line 3900\n', 'remote\n');
+/** Lines without anything in common are too much work to merge. */
+const text = (prefix: string) => Array.from({ length: 6000 }, (_, i) => `${prefix}${i}`).join('\n');
 
 describe('real Node merge workers', () => {
   it('returns the exact merge while the main event loop keeps ticking', async () => {
@@ -50,23 +52,13 @@ describe('real Node merge workers', () => {
     }
   });
 
-  it('cancels active workers and releases their scheduling slots', async () => {
-    const controller = new AbortController();
-    const pending = merge3Async(base, ours, theirs, controller.signal);
-    controller.abort();
-    await expect(pending).rejects.toThrow('merge_cancelled');
-    expect((await merge3Async(base, ours, theirs)).merged).toContain('remote');
+  it('finishes every merge when more are asked for than there are workers, also after one fails', async () => {
+    const merges = Array.from({ length: 5 }, (_, i) => merge3Async(base, ours, theirs.replace('remote', `remote ${i}`)));
+    const failing = merge3Async(text('a'), text('b'), text('c'));
+    const last = merge3Async(base, ours, theirs);
+    await expect(failing).rejects.toThrow('merge_resource_limit');
+    expect((await Promise.all(merges)).map(({ merged }) => /remote \d/.exec(merged)?.[0])).toEqual([0, 1, 2, 3, 4].map(i => `remote ${i}`));
+    expect((await last).merged).toContain('remote\n');
   });
 
-  it('rejects excess requests rather than retaining an unbounded queue', async () => {
-    const first = merge3Async(base, ours, theirs);
-    const second = merge3Async(base, ours, theirs);
-    await expect(merge3Async(base, ours, theirs)).rejects.toThrow('merge_busy');
-    await Promise.all([first, second]);
-  });
-
-  it('surfaces resource-limit errors from the worker without a replacement result', async () => {
-    const text = (prefix: string) => Array.from({ length: 6000 }, (_, i) => `${prefix}${i}`).join('\n');
-    await expect(merge3Async(text('a'), text('b'), text('c'))).rejects.toThrow('merge_resource_limit');
-  });
 });

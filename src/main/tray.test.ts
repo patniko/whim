@@ -15,11 +15,13 @@ type Worker = {
 const h = vi.hoisted(() => {
   const lastTemplateRef = { current: null as MenuItemConstructorOptions[] | null };
   const trayClickRef = { current: null as null | (() => void) };
+  const trayHoverRef = { current: null as null | (() => void) };
   const trayInstance = {
     setToolTip: vi.fn(),
     setContextMenu: vi.fn(),
     on: vi.fn((event: string, handler: () => void) => {
       if (event === 'click') trayClickRef.current = handler;
+      if (event === 'mouse-enter') trayHoverRef.current = handler;
     }),
     destroy: vi.fn(),
   };
@@ -28,7 +30,8 @@ const h = vi.hoisted(() => {
     getOpenCanvases: vi.fn((): { winId: number; label: string }[] => []),
     focusCanvasWindow: vi.fn(),
     onCanvasWindowsChanged: vi.fn((_cb: () => void) => () => {}),
-    openAgentChatInMainWindow: vi.fn(),
+    getMainWindow: () => null,
+    showMainWindow: vi.fn(),
   };
   const artifacts = {
     listActiveArtifacts: vi.fn((): any[] => []),
@@ -42,9 +45,11 @@ const h = vi.hoisted(() => {
   const svc = {
     listTrayWorkers: vi.fn((): Worker[] => []),
     onAgentListChanged: vi.fn((_cb: () => void) => () => {}),
-    setAppRemote: vi.fn().mockResolvedValue({ enabled: true, agents: [] }),
+    getAppRemoteStatus: vi.fn(() => ({ enabled: false, agents: [] })),
+    setAppRemote: vi.fn(async (_on: boolean): Promise<object> => ({ enabled: true, agents: [] })),
   };
-  return { lastTemplateRef, trayClickRef, trayInstance, wm, svc, artifacts, artifactWindow, canvasEvents };
+  const askUser = vi.fn(async (_win: unknown, _question: { message: string }) => 0);
+  return { lastTemplateRef, trayClickRef, trayHoverRef, trayInstance, wm, svc, artifacts, artifactWindow, canvasEvents, askUser };
 });
 
 vi.mock('electron', () => {
@@ -72,12 +77,10 @@ vi.mock('./agent-service', () => h.svc);
 vi.mock('./ipc/canvas-artifact-handlers', () => h.artifacts);
 vi.mock('./canvas/artifact-window', () => h.artifactWindow);
 vi.mock('./canvas/canvas-events', () => h.canvasEvents);
-vi.mock('./config', () => {
-  const store: Record<string, any> = { remoteEnabled: false };
-  return { getConfigValue: vi.fn((key: string) => store[key]) };
-});
+vi.mock('./ipc/dialog-utils', () => ({ askUser: h.askUser }));
 
 import { createTray, rebuildTrayMenu, destroyTray } from './tray';
+import { mirrorRendererEvent } from './web/event-hub';
 import { Menu } from 'electron';
 
 const buildFromTemplateMock = Menu.buildFromTemplate as unknown as ReturnType<typeof vi.fn>;
@@ -108,7 +111,7 @@ describe('tray menu', () => {
 
   it('renders only base items when there are no workers or canvases', async () => {
     (await createTray());
-    expect(labels()).toEqual(['📱 Remote Control', '---', 'Quit']);
+    expect(labels()).toEqual(['📱 Remote control', '---', 'Quit']);
     expect(itemByLabelIncludes('Show/Hide')).toBeUndefined();
     expect(itemByLabelIncludes('Workers')).toBeUndefined();
     expect(itemByLabelIncludes('Canvases')).toBeUndefined();
@@ -154,9 +157,37 @@ describe('tray menu', () => {
     expect(itemByLabelIncludes('Reports')).toBeUndefined();
   });
 
-  it('refreshes when a run publishes a report', async () => {
-    (await createTray());
-    expect(h.canvasEvents.onArtifactPublished).toHaveBeenCalledTimes(1);
+  it('refreshes when a report is published, a space goes away, or the pointer reaches the icon', async () => {
+    vi.useFakeTimers();
+    try {
+      await createTray();
+      const refreshes = [
+        () => h.canvasEvents.onArtifactPublished.mock.calls[0][0](),
+        () => mirrorRendererEvent('space:deleted', { spaceId: 's1' }),
+        () => h.trayHoverRef.current!(),
+      ];
+      for (const [index, refresh] of refreshes.entries()) {
+        h.artifacts.listActiveArtifacts.mockReturnValue([{ spaceId: 's1', artifactId: 'a', title: `Report ${index}` }]);
+        refresh();
+        await vi.advanceTimersByTimeAsync(100);
+        expect(itemByLabelIncludes(`Report ${index}`)).toBeDefined();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ticks remote control only while it is on, and says why it could not be switched', async () => {
+    h.svc.getAppRemoteStatus.mockReturnValue({ enabled: true, agents: [] });
+    await createTray();
+    expect(itemByLabelIncludes('Remote control ✓')).toBeDefined();
+
+    h.svc.getAppRemoteStatus.mockReturnValue({ enabled: false, agents: [] });
+    await rebuildTrayMenu();
+    h.svc.setAppRemote.mockResolvedValueOnce({ error: 'Sign in to GitHub first.' });
+    await (itemByLabelIncludes('Remote control')!.click as any)();
+    expect(h.svc.setAppRemote).toHaveBeenCalledWith(true);
+    expect(h.askUser.mock.calls[0][1]).toMatchObject({ message: 'Remote control could not be turned on', detail: 'Sign in to GitHub first.' });
   });
 
   it('shows a Workers section with status icon + summary and wires the click', async () => {
@@ -174,13 +205,7 @@ describe('tray menu', () => {
     expect(waiting?.label).toContain('⏸');
 
     (running!.click as any)();
-    expect(h.wm.openAgentChatInMainWindow).toHaveBeenCalledWith({
-      agentId: 'a1',
-      agentPrompt: 'sel-1',
-      agentStatus: 'running',
-      agentSource: 'sdk',
-      spaceId: 's1',
-    });
+    expect(h.wm.showMainWindow).toHaveBeenCalledWith({ agentId: 'a1' });
   });
 
   it('falls back to selectedText and truncates long worker labels', async () => {
@@ -242,7 +267,7 @@ describe('tray menu', () => {
       // Nothing yet (debounced).
       expect(buildFromTemplateMock.mock.calls.length).toBe(before);
 
-      await vi.advanceTimersByTimeAsync(250);
+      await vi.advanceTimersByTimeAsync(100);
       // Exactly one extra rebuild after the debounce window.
       expect(buildFromTemplateMock.mock.calls.length).toBe(before + 1);
     } finally {

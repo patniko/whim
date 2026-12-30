@@ -8,21 +8,16 @@ vi.mock('electron', () => ({
   app: { getPath: () => '/mock/electron-path' },
 }));
 
-// Spy on real durable append receipts, but isolate these unit tests from replay.
+vi.mock('fs', async original => ({ ...await original<typeof import('fs')>() }));
+// The real modules, with calls recorded.
 vi.mock('./eventlog', async original => {
   const actual = await original<typeof import('./eventlog')>();
-  return { ...actual, appendEvent: vi.fn(actual.appendEvent), replayLog: vi.fn() };
+  return { ...actual, appendEvent: vi.fn(actual.appendEvent) };
 });
-
-// Mock workspace — readCanvas returns configurable content
-vi.mock('./workspace', () => ({
-  readCanvas: vi.fn(() => ''),
-  resolveSpaceFolder: (root: string, folder: string) => path.join(root, folder),
-  slugify: vi.fn((text: string, spaceId: string) => {
-    const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'space';
-    return `${slug}-${spaceId.replace(/-/g, '').slice(0, 4)}`;
-  }),
-}));
+vi.mock('./workspace', async original => {
+  const actual = await original<typeof import('./workspace')>();
+  return { ...actual, readCanvas: vi.fn(actual.readCanvas) };
+});
 
 import {
   initDatabase,
@@ -36,18 +31,10 @@ import {
   updateSpaceCAS,
   deleteSpace,
   assignSpaceFolder,
-  searchSpaces,
   syncCanvasContent,
   invalidateCanvasMetadata,
   updateCanvasContent,
-  mergeSessionIds,
   logSpaceEvent,
-  listSpaceEvents,
-  setSpaceSessionId,
-  createCanvasAgent,
-  updateCanvasAgentStatus,
-  listCanvasAgents,
-  listAllRunningAgents,
   createAgentSession,
   updateAgentSessionStatus,
   updateAgentSessionCcaResult,
@@ -56,52 +43,51 @@ import {
   deleteAgentSession,
   appendAgentChatEvent,
   listAgentChatEvents,
-  clearAgentChatEvents,
+  listAgentSummaries,
+  applyIncomingChanges,
+  createSubagentRecord,
+  updateSubagentRecord,
+  listSubagentRecords,
+  createSubagentToolCall,
+  updateSubagentToolCall,
+  listSubagentToolCalls,
 } from './database';
 import { appendEvent } from './eventlog';
 import { readCanvas } from './workspace';
-import type { CanvasAgent, AgentSession, Attachment } from '../shared/types';
+import { removeFolder } from './fixtures/real-workers.mjs';
+import type { AgentSession, Attachment } from '../shared/types';
 
 let testDir: string;
 
-function freshDb() {
-  testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'space-db-test-'));
-  const dbPath = path.join(testDir, 'test.db');
-  // Rotated event-log root, not a single file.
-  const logRoot = path.join(testDir, 'events');
-  initDatabase(dbPath, logRoot);
-}
-
 beforeEach(() => {
   vi.clearAllMocks();
-  freshDb();
+  testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'space-db-test-'));
+  fs.mkdirSync(path.join(testDir, '.whim'));
+  openDatabase();
 });
 
 afterEach(() => {
-  try {
-    fs.rmSync(testDir, { recursive: true, force: true });
-  } catch { /* ignore */ }
+  closeDatabase();
+  removeFolder(testDir);
 });
+
+function openDatabase() {
+  initDatabase(path.join(testDir, '.whim', 'spaces.db'), path.join(testDir, '.whim', 'events'));
+}
+
+/** As on another computer, where only the log arrives. */
+function rebuildFromLog() {
+  closeDatabase();
+  for (const file of ['spaces.db', 'db.fingerprint.json']) fs.rmSync(path.join(testDir, '.whim', file));
+  openDatabase();
+}
+
+const rowsOf = (table: string) => getDatabase().prepare(`SELECT * FROM ${table} ORDER BY rowid`).all() as any[];
 
 // ── Helpers ───────────────────────────────────────────────
 
 function makeIntent(body = 'Test space body') {
   return createSpace({ body });
-}
-
-function makeCanvasAgent(spaceId: string, overrides: Partial<CanvasAgent> = {}): CanvasAgent {
-  const now = new Date().toISOString();
-  return {
-    id: `agent-${Date.now()}`,
-    space_id: spaceId,
-    selected_text: 'some text',
-    session_id: 'sess-1',
-    pid: null,
-    status: 'running',
-    created_at: now,
-    updated_at: now,
-    ...overrides,
-  };
 }
 
 function makeAgentSession(overrides: Partial<AgentSession> = {}): AgentSession {
@@ -305,38 +291,6 @@ describe('database', () => {
     });
   });
 
-  // ── searchSpaces ──────────────────────────────────────
-
-  describe('searchSpaces', () => {
-    it('matches in description', () => {
-      const space = makeIntent('search-term-unique');
-      const results = searchSpaces('search-term-unique');
-      expect(results).toHaveLength(1);
-      expect(results[0].id).toBe(space.id);
-    });
-
-    it('matches in body', () => {
-      const space = createSpace({ body: 'Title\nBody has findme123 keyword' });
-      const results = searchSpaces('findme123');
-      expect(results).toHaveLength(1);
-      expect(results[0].id).toBe(space.id);
-    });
-
-    it('matches in canvas_content', () => {
-      const space = makeIntent();
-      updateCanvasContent(space.id, 'canvas-unique-content-xyz');
-      const results = searchSpaces('canvas-unique-content-xyz');
-      expect(results).toHaveLength(1);
-      expect(results[0].id).toBe(space.id);
-    });
-
-    it('returns no results for non-matching query', () => {
-      makeIntent('Totally unrelated');
-      const results = searchSpaces('zzz-nonexistent-zzz');
-      expect(results).toHaveLength(0);
-    });
-  });
-
   // ── assignSpaceFolder ─────────────────────────────────
 
   describe('assignSpaceFolder', () => {
@@ -361,7 +315,6 @@ describe('database', () => {
       const space = makeIntent();
       assignSpaceFolder(space.id, 'test-folder');
 
-      vi.mocked(readCanvas).mockReturnValue('# Canvas Content\nHello world');
       fs.mkdirSync(path.join(testDir, 'test-folder'));
       fs.writeFileSync(path.join(testDir, 'test-folder', 'canvas.md'), '# Canvas Content\nHello world');
       syncCanvasContent(testDir);
@@ -377,23 +330,13 @@ describe('database', () => {
       const space = makeIntent();
       // Simulate a legacy space that never had a folder assigned.
       getDatabase().prepare('UPDATE spaces SET folder = NULL WHERE id = ?').run(space.id);
-      syncCanvasContent('/fake/workspace');
+      syncCanvasContent(testDir);
       expect(readCanvas).not.toHaveBeenCalled();
-    });
-
-    it('handles readCanvas errors gracefully', () => {
-      const space = makeIntent();
-      assignSpaceFolder(space.id, 'bad-folder');
-      vi.mocked(readCanvas).mockImplementation(() => { throw new Error('ENOENT'); });
-
-      // Should not throw
-      expect(() => syncCanvasContent('/fake/workspace')).not.toThrow();
     });
 
     it('writes nothing when a full rescan finds the stored content', () => {
       assignSpaceFolder(makeIntent().id, 'test-folder');
       assignSpaceFolder(makeIntent().id, 'missing-folder');
-      vi.mocked(readCanvas).mockReturnValue('# Same\nBody');
       fs.mkdirSync(path.join(testDir, 'test-folder'));
       fs.writeFileSync(path.join(testDir, 'test-folder', 'canvas.md'), '# Same\nBody');
       syncCanvasContent(testDir);
@@ -422,66 +365,6 @@ describe('database', () => {
       expect(row.canvas_content).toBe('# New canvas content\nBody');
       expect(row.description).toBe('New canvas content');
       expect(result).toEqual({ title: 'New canvas content', titleChanged: true });
-    });
-  });
-
-  // ── Canvas Agents ──────────────────────────────────────
-
-  describe('Canvas Agents', () => {
-    it('creates and lists canvas agents for an space', () => {
-      const space = makeIntent();
-      const agent = makeCanvasAgent(space.id, { id: 'ca-1', session_id: 'sess-100' });
-      createCanvasAgent(agent);
-
-      expect(appendEvent).toHaveBeenCalledWith(
-        expect.any(String),
-        'canvas_agent.created',
-        expect.objectContaining({ id: 'ca-1' }),
-      );
-
-      const agents = listCanvasAgents(space.id);
-      expect(agents).toHaveLength(1);
-      expect(agents[0].id).toBe('ca-1');
-      expect(agents[0].session_id).toBe('sess-100');
-    });
-
-    it('updateCanvasAgentStatus updates status', () => {
-      const space = makeIntent();
-      const agent = makeCanvasAgent(space.id, { id: 'ca-2' });
-      createCanvasAgent(agent);
-
-      updateCanvasAgentStatus('ca-2', 'completed');
-
-      const agents = listCanvasAgents(space.id);
-      expect(agents[0].status).toBe('completed');
-      expect(appendEvent).toHaveBeenCalledWith(
-        expect.any(String),
-        'canvas_agent.updated',
-        expect.objectContaining({ id: 'ca-2', status: 'completed' }),
-      );
-    });
-
-    it('updateCanvasAgentStatus updates pid when provided', () => {
-      const space = makeIntent();
-      const agent = makeCanvasAgent(space.id, { id: 'ca-3' });
-      createCanvasAgent(agent);
-
-      updateCanvasAgentStatus('ca-3', 'running', 12345);
-
-      const agents = listCanvasAgents(space.id);
-      expect(agents[0].pid).toBe(12345);
-    });
-
-    it('listAllRunningAgents returns only running agents', () => {
-      const space = makeIntent();
-      const running = makeCanvasAgent(space.id, { id: 'ca-running', status: 'running' });
-      const completed = makeCanvasAgent(space.id, { id: 'ca-done', status: 'completed' });
-      createCanvasAgent(running);
-      createCanvasAgent(completed);
-
-      const result = listAllRunningAgents();
-      expect(result).toHaveLength(1);
-      expect(result[0].id).toBe('ca-running');
     });
   });
 
@@ -702,15 +585,6 @@ describe('database', () => {
       expect(events[1].type).toBe('assistant.message');
     });
 
-    it('clearAgentChatEvents removes only the specified agents events', () => {
-      appendAgentChatEvent('agent-a', { event_id: null, type: 'user.message', timestamp: 't', payload: '{}' });
-      appendAgentChatEvent('agent-b', { event_id: null, type: 'user.message', timestamp: 't', payload: '{}' });
-
-      clearAgentChatEvents('agent-a');
-      expect(listAgentChatEvents('agent-a')).toHaveLength(0);
-      expect(listAgentChatEvents('agent-b')).toHaveLength(1);
-    });
-
     it('deleteAgentSession cascades chat events for that agent', () => {
       const sess = makeAgentSession({ id: 'cascade-agent', session_id: 'sid-cascade' });
       createAgentSession(sess);
@@ -745,31 +619,10 @@ describe('database', () => {
     });
   });
 
-  // ── mergeSessionIds ────────────────────────────────────
+  // ── logSpaceEvent ─────────────────────────────────────
 
-  describe('mergeSessionIds', () => {
-    it('injects session IDs into existing spaces', () => {
-      const intent1 = makeIntent('Space 1');
-      const intent2 = makeIntent('Space 2');
-
-      mergeSessionIds({
-        [intent1.id]: 'local-session-1',
-        [intent2.id]: 'local-session-2',
-      });
-
-      expect(getSpace(intent1.id)!.session_id).toBe('local-session-1');
-      expect(getSpace(intent2.id)!.session_id).toBe('local-session-2');
-    });
-
-    it('ignores non-existent space IDs without error', () => {
-      expect(() => mergeSessionIds({ 'nonexistent': 'some-session' })).not.toThrow();
-    });
-  });
-
-  // ── logSpaceEvent / listSpaceEvents ──────────────────
-
-  describe('logSpaceEvent / listSpaceEvents', () => {
-    it('logs events and retrieves them with joins', () => {
+  describe('logSpaceEvent', () => {
+    it('records what happened to a space', () => {
       const space = makeIntent('Event test');
 
       logSpaceEvent(space.id, 'due_at.set', {
@@ -787,22 +640,10 @@ describe('database', () => {
         expect.objectContaining({ space_id: space.id, event_type: 'due_at.set' }),
       );
 
-      const events = listSpaceEvents();
-      expect(events).toHaveLength(2);
-      const types = events.map(e => e.event_type).sort();
-      expect(types).toEqual(['completed', 'due_at.set']);
-      // Join brings in space data
-      expect(events[0].space_description).toBe(space.description);
-    });
-
-    it('respects the limit parameter', () => {
-      const space = makeIntent();
-      logSpaceEvent(space.id, 'event-1');
-      logSpaceEvent(space.id, 'event-2');
-      logSpaceEvent(space.id, 'event-3');
-
-      const events = listSpaceEvents(2);
-      expect(events).toHaveLength(2);
+      expect(rowsOf('space_events')).toMatchObject([
+        { space_id: space.id, event_type: 'due_at.set', due_at: '2024-12-25' },
+        { space_id: space.id, event_type: 'completed', completed_at: '2024-12-20T10:00:00Z' },
+      ]);
     });
 
     it('cascades delete — events removed when space is deleted', () => {
@@ -811,30 +652,7 @@ describe('database', () => {
       deleteSpace(space.id);
 
       // ON DELETE CASCADE removes associated intent_events
-      const events = listSpaceEvents();
-      expect(events).toHaveLength(0);
-    });
-  });
-
-  // ── setSpaceSessionId ─────────────────────────────────
-
-  describe('setSpaceSessionId', () => {
-    it('updates session_id directly on an space', () => {
-      const space = makeIntent();
-      expect(space.session_id).toBeNull();
-
-      setSpaceSessionId(space.id, 'direct-session-id');
-
-      const fetched = getSpace(space.id);
-      expect(fetched!.session_id).toBe('direct-session-id');
-    });
-
-    it('does not log to event log (per-machine only)', () => {
-      const space = makeIntent();
-      vi.clearAllMocks();
-
-      setSpaceSessionId(space.id, 'sess-xyz');
-      expect(appendEvent).not.toHaveBeenCalled();
+      expect(rowsOf('space_events')).toHaveLength(0);
     });
   });
 
@@ -890,17 +708,51 @@ describe('database', () => {
       expect(isInitialized()).toBe(false);
     });
 
-    it('allows reinitializing after close', () => {
+    it('opens again with everything in it', () => {
+      const before = createSpace({ body: 'before closing' });
       closeDatabase();
-      expect(isInitialized()).toBe(false);
+      openDatabase();
+      const after = createSpace({ body: 'after reopening' });
+      expect(listSpaces().map(space => space.id).sort()).toEqual([before.id, after.id].sort());
+    });
+  });
 
-      freshDb();
-      expect(isInitialized()).toBe(true);
+  // ── Rebuilding from the log ────────────────────────────
 
-      // DB is functional after reinit
-      const space = createSpace({ body: 'after reopen' });
-      expect(space.id).toBeDefined();
-      expect(getSpace(space.id)).not.toBeNull();
+  describe('rebuilding from the log', () => {
+    const tool = { subagent_id: 'sub', parent_agent_id: 'parent', tool_call_id: 'call', tool_name: 'shell', arguments_json: '{}' };
+
+    beforeEach(() => {
+      createSubagentRecord({
+        id: 'sub', parent_agent_id: 'parent', tool_call_id: null, agent_name: 'explore', display_name: null, description: null,
+        agent_type: null, status: 'failed', started_at: 1, completed_at: 2, duration_ms: 1, model: null, total_tokens: null,
+        total_tool_calls: null, error: 'Timed out', streaming_content: '', turns_json: '[]', progress_json: '{}',
+      });
+      createSubagentToolCall({ ...tool, result: null, success: 0, error: 'Refused', started_at: 1, completed_at: 2 });
+    });
+
+    it('keeps an error of a sub-agent or its tool cleared', () => {
+      updateSubagentRecord('sub', { status: 'completed', error: undefined });
+      updateSubagentToolCall('sub', 'call', { success: 1, result: 'Done', error: undefined });
+      rebuildFromLog();
+      expect(listSubagentRecords('parent')).toMatchObject([{ status: 'completed', error: null }]);
+      expect(listSubagentToolCalls('sub')).toMatchObject([{ success: 1, result: 'Done', error: null }]);
+    });
+
+    it('leaves everything working when it fails, and can be tried again', () => {
+      const space = makeIntent('Written here');
+      const segment = vi.mocked(appendEvent).mock.results.at(-1)!.value.path as string;
+      // Not an addition at the end, so the cache has to be built anew.
+      fs.writeFileSync(segment, fs.readFileSync(segment, 'utf8').replaceAll('Written here', 'Changed by Git'));
+      const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw new Error('File is in use'); });
+      try { expect(() => applyIncomingChanges()).toThrow('File is in use'); } finally { rename.mockRestore(); }
+
+      expect(getSpace(space.id)).toMatchObject({ description: 'Written here' });
+      createAgentSession(makeAgentSession({ id: 'after' }));
+      expect(listAgentSummaries({ query: 'do something' }).items).toMatchObject([{ id: 'after' }]);
+      applyIncomingChanges();
+      expect(getSpace(space.id)).toMatchObject({ description: 'Changed by Git' });
+      expect(getAgentSession('after')).not.toBeNull();
     });
   });
 });

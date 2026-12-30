@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { WhimAPI } from '../ipc-client';
 import type { Space, Skill, SpaceCanvasArtifact } from '../../shared/types';
-import type { AgentListAllItem, AgentPersona, SpaceEvent } from '../../shared/ipc-contract';
+import type { ActivityRow } from '../../shared/activity-types';
+import type { AgentListAllItem, AgentPendingInteractions, AgentPersona } from '../../shared/ipc-contract';
 import { toSpaceSummary } from '../../shared/paging';
 import { spaceStore } from './space-store';
 import { agentStore } from './agent-store';
@@ -16,9 +17,11 @@ import {
   loadSkillsSnapshot,
   loadHistorySnapshot,
   loadPersonasSnapshot,
+  loadPromptsSnapshot,
   loadCanvasArtifactsSnapshot,
   loadSpaceArtifacts,
   refreshVisibleCollections,
+  returnToFirstPages,
   getRefreshTimings,
   _resetIpcBridgeForTests,
 } from './ipc-bridge';
@@ -36,8 +39,10 @@ interface BridgeMock {
     agentCompleted: (data: unknown) => void;
     agentYolo: (data: unknown) => void;
     agentRemote: (data: unknown) => void;
-    agentPresenceStarted: (data: unknown) => void;
-    agentPresenceEnded: (data: unknown) => void;
+    agentQuestion: (data: unknown) => void;
+    agentQuestionResolved: (data: unknown) => void;
+    agentBlocked: (data: unknown) => void;
+    agentBlockedResolved: (data: unknown) => void;
     spaceProcessed: (id: string) => void;
     spaceTitleUpdated: (data: { spaceId: string; title: string }) => void;
     recurrenceApplied: (id: string) => void;
@@ -47,7 +52,7 @@ interface BridgeMock {
   };
   calls: {
     list: ReturnType<typeof vi.fn>;
-    getActiveSessions: ReturnType<typeof vi.fn>;
+    getPendingInteractions: ReturnType<typeof vi.fn>;
     listAllAgents: ReturnType<typeof vi.fn>;
     listSkills: ReturnType<typeof vi.fn>;
     listEvents: ReturnType<typeof vi.fn>;
@@ -59,7 +64,7 @@ interface BridgeMock {
 
 function makeMock(overrides: Partial<{
   list: unknown[];
-  getActiveSessions: string[];
+  pending: Partial<AgentPendingInteractions>;
   listAllAgents: unknown[];
   listSkills: unknown[];
   listEvents: unknown[];
@@ -71,7 +76,9 @@ function makeMock(overrides: Partial<{
 
   const calls = {
     list: vi.fn().mockResolvedValue(overrides.list ?? []),
-    getActiveSessions: vi.fn().mockResolvedValue(overrides.getActiveSessions ?? []),
+    getPendingInteractions: vi.fn().mockResolvedValue({
+      approvals: [], userInputs: [], elicitations: [], sandboxBlocks: [], ...overrides.pending,
+    }),
     listAllAgents: vi.fn().mockResolvedValue(overrides.listAllAgents ?? []),
     listSkills: vi.fn().mockResolvedValue(overrides.listSkills ?? []),
     listEvents: vi.fn().mockResolvedValue(overrides.listEvents ?? []),
@@ -93,16 +100,11 @@ function makeMock(overrides: Partial<{
       const items = await calls.listAllAgents();
       return { items, total: items.length, nextCursor: null, counts: { running: 0, waiting: 0, completed: 0, failed: 0 } };
     },
-    listActivityPage: async (request: { limit: number }) => {
-      const events: SpaceEvent[] = await calls.listEvents(request.limit);
-      const items = events.map(event => ({
-        key: event.id, kind: 'event', spaceId: null, at: Date.parse(event.created_at),
-        title: event.space_description ?? '', client: event.space_client, icon: '', variant: 'completed',
-        agentCount: 0, hasSession: !!event.session_id, duration: '', rescheduled: 0,
-      }));
+    listActivityPage: async () => {
+      const items = await calls.listEvents();
       return { items, total: items.length, nextCursor: null };
     },
-    getActiveSessions: calls.getActiveSessions,
+    getPendingInteractions: calls.getPendingInteractions,
     listAllAgents: calls.listAllAgents,
     listSkills: calls.listSkills,
     listEvents: calls.listEvents,
@@ -115,8 +117,12 @@ function makeMock(overrides: Partial<{
     onAgentCompleted: (cb: (d: unknown) => void) => { fire.agentCompleted = cb; },
     onAgentYoloChanged: (cb: (d: unknown) => void) => { fire.agentYolo = cb; },
     onAgentRemoteChanged: (cb: (d: unknown) => void) => { fire.agentRemote = cb; },
-    onAgentPresenceStarted: (cb: (d: unknown) => void) => { fire.agentPresenceStarted = cb; },
-    onAgentPresenceEnded: (cb: (d: unknown) => void) => { fire.agentPresenceEnded = cb; },
+    onAgentUserInputRequested: (cb: (d: unknown) => void) => { fire.agentQuestion = cb; },
+    onAgentUserInputResolved: (cb: (d: unknown) => void) => { fire.agentQuestionResolved = cb; },
+    onAgentElicitationRequested: () => {},
+    onAgentElicitationResolved: () => {},
+    onAgentSandboxBlocked: (cb: (d: unknown) => void) => { fire.agentBlocked = cb; },
+    onAgentSandboxResolved: (cb: (d: unknown) => void) => { fire.agentBlockedResolved = cb; },
     onSpaceProcessed: (cb: (id: string) => void) => { fire.spaceProcessed = cb; },
     onSpaceTitleUpdated: (cb: (data: { spaceId: string; title: string }) => void) => { fire.spaceTitleUpdated = cb; },
     onRecurrenceApplied: (cb: (id: string) => void) => { fire.recurrenceApplied = cb; },
@@ -132,22 +138,18 @@ function makeMock(overrides: Partial<{
 }
 
 function resetStores(): void {
-  spaceStore.setSpaces([]);
+  spaceStore.reset();
   spaceStore.setFilter('open');
-  spaceStore.setSearchResults(null);
-  spaceStore.setSearchMode(false);
-  spaceStore.setActiveSearchQuery('');
-  spaceStore.setFocusedSpace(null);
-  spaceStore.setCanvasSpace(null);
-  spaceStore.setSelectedIndex(-1);
-
   agentStore.reset();
-
-  skillStore.setSkills([]);
+  skillStore.reset();
   historyStore.reset();
-  personaStore.setPersonas([]);
+  personaStore.reset();
   canvasArtifactStore.clear();
 }
+
+/** What each worker is waiting for, by request id. */
+const waiting = () => Object.fromEntries([...agentStore.getState().prompts]
+  .map(([id, prompts]) => [id, prompts.map(({ request }) => request.requestId)]));
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -159,7 +161,7 @@ function space(id: string): Space {
   return {
     id, description: id, body: null, raw_text: null, client: null,
     due_at: null, due_at_utc: null, recurrence: null, completed_at: null,
-    folder: null, session_id: null, source_skill_id: null, attachments: [],
+    folder: null, source_skill_id: null, attachments: [],
     status: 'captured', created_at: '', updated_at: '',
   };
 }
@@ -186,11 +188,10 @@ function persona(id: string): AgentPersona {
   return { id, handle: id, instructions: '', model: '', runLocation: 'local' };
 }
 
-function event(id: string): SpaceEvent {
+function event(id: string): ActivityRow {
   return {
-    id, space_id: id, event_type: 'completed', due_at: null, due_at_utc: null,
-    completed_at: null, recurrence_json: null, created_at: '',
-    space_description: id, space_client: null, session_id: null,
+    key: id, kind: 'event', spaceId: null, at: 0, title: id, client: null, icon: '', variant: 'completed',
+    agentCount: 0, duration: '', rescheduled: 0,
   };
 }
 
@@ -225,98 +226,63 @@ describe('ipc-bridge', () => {
     expect(m1.fire.agentApproval).toBeTypeOf('function');
   });
 
-  // -- pure store mutations ---------------------------------------------------
+  // -- prompts ----------------------------------------------------------------
 
-  it('routes onAgentApprovalNeeded to agentStore.setApproval', () => {
-    const m = makeMock();
+  it('knows what every worker waits for, whether it asked before or after whim opened', async () => {
+    const blocked = { agentId: 'a1', requestId: 'block', kind: 'write' as const, target: '/etc' };
+    const m = makeMock({ pending: { sandboxBlocks: [blocked] } });
     installIpcBridge(m.api);
+    await refreshVisibleCollections();
+    expect(waiting()).toEqual({ a1: ['block'] });
 
-    m.fire.agentApproval({
-      agentId: 'a1',
-      requestId: 'req-1',
-      permissionKind: 'file_write',
-      intention: 'Edit a config',
-      path: '/etc/c',
-    });
+    const question = { agentId: 'a1', requestId: 'ask', question: 'Which branch?' };
+    m.fire.agentQuestion(question);
+    m.fire.agentApproval({ agentId: 'a2', requestId: 'approve', permissionKind: 'shell', detail: 'rm -r build' });
+    expect(waiting()).toEqual({ a1: ['block', 'ask'], a2: ['approve'] });
+    expect(agentStore.getState().prompts.get('a2')).toEqual([
+      { kind: 'approval', request: { agentId: 'a2', requestId: 'approve', permissionKind: 'shell', detail: 'rm -r build' } },
+    ]);
 
-    expect(agentStore.getState().approvals.get('a1')).toEqual({
-      agentId: 'a1',
-      requestId: 'req-1',
-      permissionKind: 'file_write',
-      intention: 'Edit a config',
-      path: '/etc/c',
-    });
+    m.fire.agentBlockedResolved({ agentId: 'a1', requestId: 'block', decision: 'deny' });
+    expect(waiting()).toEqual({ a1: ['ask'], a2: ['approve'] });
   });
 
-  it('routes onAgentYoloChanged to agentStore.setYoloMode', () => {
+  it.each(['completed', 'failed'])('stops asking for a worker that has %s, but not for the others', status => {
     const m = makeMock();
     installIpcBridge(m.api);
+    m.fire.agentQuestion({ agentId: 'a1', requestId: 'one', question: '?' });
+    m.fire.agentQuestion({ agentId: 'a2', requestId: 'two', question: '?' });
+    m.fire.agentStatus({ agentId: 'a1', status: 'running' });
+    expect(waiting()).toEqual({ a1: ['one'], a2: ['two'] });
+    m.fire.agentStatus({ agentId: 'a1', status });
+    expect(waiting()).toEqual({ a2: ['two'] });
+  });
+
+  it('does not bring back an answered prompt from a read that started before the answer', async () => {
+    const m = makeMock();
+    installIpcBridge(m.api);
+    const slow = deferred<AgentPendingInteractions>();
+    m.calls.getPendingInteractions.mockReturnValueOnce(slow.promise);
+    const reading = loadPromptsSnapshot(m.api);
+    m.fire.agentQuestion({ agentId: 'a1', requestId: 'ask', question: '?' });
+    m.fire.agentQuestionResolved({ agentId: 'a1', requestId: 'ask', answer: 'main', wasFreeform: true });
+    slow.resolve({ approvals: [], userInputs: [{ agentId: 'a1', requestId: 'ask', question: '?' }], elicitations: [], sandboxBlocks: [] });
+    await reading;
+    await vi.runAllTimersAsync();
+    expect(waiting()).toEqual({});
+  });
+
+  it('follows whether a worker approves everything or is controlled remotely', () => {
+    const m = makeMock();
+    installIpcBridge(m.api);
+    agentStore.setPage({ items: [agent('a1')], total: 1, nextCursor: null, counts: { running: 1, waiting: 0, completed: 0, failed: 0 } });
 
     m.fire.agentYolo({ agentId: 'a1', enabled: true });
-    expect(agentStore.getState().yoloMode.get('a1')).toBe(true);
-
-    m.fire.agentYolo({ agentId: 'a1', enabled: false });
-    expect(agentStore.getState().yoloMode.has('a1')).toBe(false);
-  });
-
-  it('routes onAgentRemoteChanged to agentStore.setRemoteState', () => {
-    const m = makeMock();
-    installIpcBridge(m.api);
-
+    expect(agentStore.getAgent('a1')?.yoloMode).toBe(true);
     m.fire.agentRemote({ agentId: 'a1', enabled: true, url: 'https://x' });
     expect(agentStore.getState().remoteState.get('a1')).toEqual({ enabled: true, url: 'https://x' });
-
     m.fire.agentRemote({ agentId: 'a1', enabled: false });
     expect(agentStore.getState().remoteState.has('a1')).toBe(false);
-  });
-
-  it('routes onAgentPresenceStarted/Ended to agentStore.setPresence/clearPresence', () => {
-    const m = makeMock();
-    installIpcBridge(m.api);
-
-    m.fire.agentPresenceStarted({
-      agentId: 'a1',
-      spaceId: 's1',
-      persona: { name: 'Alice', handle: 'alice' },
-    });
-    expect(agentStore.getState().presence.get('a1')).toEqual({
-      agentId: 'a1',
-      spaceId: 's1',
-      persona: { name: 'Alice', handle: 'alice' },
-    });
-
-    m.fire.agentPresenceEnded({ agentId: 'a1', spaceId: 's1' });
-    expect(agentStore.getState().presence.has('a1')).toBe(false);
-  });
-
-  // -- status changes ---------------------------------------------------------
-
-  it('onAgentStatusChanged clears the approval when status leaves waiting-approval', () => {
-    const m = makeMock();
-    installIpcBridge(m.api);
-
-    agentStore.setApproval('a1', {
-      agentId: 'a1',
-      requestId: 'r1',
-      permissionKind: 'p',
-    });
-    expect(agentStore.getState().approvals.has('a1')).toBe(true);
-
-    m.fire.agentStatus({ agentId: 'a1', status: 'running' });
-    expect(agentStore.getState().approvals.has('a1')).toBe(false);
-  });
-
-  it('onAgentStatusChanged keeps the approval when status is still waiting-approval', () => {
-    const m = makeMock();
-    installIpcBridge(m.api);
-
-    agentStore.setApproval('a1', {
-      agentId: 'a1',
-      requestId: 'r1',
-      permissionKind: 'p',
-    });
-    m.fire.agentStatus({ agentId: 'a1', status: 'waiting-approval' });
-    expect(agentStore.getState().approvals.has('a1')).toBe(true);
   });
 
   // -- debounced refetches ----------------------------------------------------
@@ -335,7 +301,6 @@ describe('ipc-bridge', () => {
 
     // Coalesced into a single fetch round
     expect(m.calls.list).toHaveBeenCalledTimes(1);
-    expect(m.calls.getActiveSessions).toHaveBeenCalledTimes(1);
     expect(m.calls.listAllAgents).toHaveBeenCalledTimes(1);
   });
 
@@ -363,9 +328,9 @@ describe('ipc-bridge', () => {
   });
 
   it('onSpaceTitleUpdated updates the store and debounces a spaces snapshot', async () => {
-    const space = { id: 's1', description: 'Old title', body: null, raw_text: null, client: null, due_at: null, due_at_utc: null, recurrence: null, completed_at: null, folder: null, session_id: null, source_skill_id: null, attachments: [], status: 'captured' as const, created_at: '', updated_at: '' };
+    const space = { id: 's1', description: 'Old title', body: null, raw_text: null, client: null, due_at: null, due_at_utc: null, recurrence: null, completed_at: null, folder: null, source_skill_id: null, attachments: [], status: 'captured' as const, created_at: '', updated_at: '' };
     const m = makeMock({ list: [{ ...space, description: 'New title' }] });
-    spaceStore.setSpaces([space]);
+    spaceStore.upsertSpace(space);
     installIpcBridge(m.api);
 
     m.fire.spaceTitleUpdated({ spaceId: 's1', title: 'New title' });
@@ -433,38 +398,43 @@ describe('ipc-bridge', () => {
     expect(m.calls.listAllCanvasArtifacts).toHaveBeenCalledTimes(1);
   });
 
-  it('onWorkspaceChanged with null clears stores', () => {
-    const m = makeMock();
+  it('onWorkspaceChanged with null forgets everything about the old workspace', async () => {
+    const m = makeMock({
+      list: [space('s')], listAllAgents: [agent('a')], listSkills: [skill('k')], listPersonas: [persona('p')],
+      listEvents: [event('e')], listAllCanvasArtifacts: [artifact('report')],
+    });
     installIpcBridge(m.api);
-
-    // Seed
-    spaceStore.setSpaces([{ id: 's', description: '', client: null, due_at: null, due_at_utc: null, recurrence: null, completed_at: null, folder: null, session_id: null, source_skill_id: null, status: 'captured', created_at: '', updated_at: '' }]);
-    agentStore.setAgents([{ agentId: 'a', sessionId: 'sess', status: 'running', summary: '', selectedText: '', quotedText: '', anchor: { quote: '', prefix: '', suffix: '' }, spaceId: 's', createdAt: '', pendingApprovalId: null, pendingPermissionKind: null, pendingIntention: null, pendingPath: null, source: 'sdk', personaHandle: null, yoloMode: false, sandboxed: false, runLocation: 'local' }]);
-    agentStore.setActiveSessionIntents(new Set(['s']));
-    agentStore.setApproval('a', { agentId: 'a', requestId: 'r', permissionKind: 'file_write' });
-    agentStore.setSandboxBlock({ agentId: 'a', requestId: 'sb', source: 'permission', kind: 'write', target: '/tmp/file' });
-    agentStore.addStep('a', { toolCallId: 't', label: 'Editing file', status: 'running' });
-    agentStore.setPresence('a', { agentId: 'a', spaceId: 's', persona: { name: 'Agent', handle: 'agent' } });
-    agentStore.setYoloMode('a', true);
+    await Promise.all([
+      loadSpacesSnapshot(m.api), loadSkillsSnapshot(m.api), loadPersonasSnapshot(m.api), loadHistorySnapshot(m.api),
+    ]);
+    agentStore.putStep('a', { toolCallId: 't', label: 'Editing file', status: 'running' });
     agentStore.setRemoteState('a', { enabled: true, url: 'http://remote' });
-    skillStore.setSkills([{ id: 'k', name: '', description: '', emoji: '', folder: '', filePath: '', schedule: null, schedule_time: null, schedule_day: null, next_run_at: null, last_run_at: null, created_at: '', updated_at: '' }]);
-    historyStore.setEvents([{ id: 'e', space_id: 's', event_type: 'completed', due_at: null, due_at_utc: null, completed_at: null, recurrence_json: null, created_at: '', space_description: '', space_client: null, session_id: null }]);
-    personaStore.setPersonas([{ id: 'p', handle: 'h', instructions: '', model: '', runLocation: 'local' }]);
+    m.fire.agentQuestion({ agentId: 'a', requestId: 'r', question: '?' });
 
     m.fire.workspaceChanged(null);
 
-    expect(spaceStore.getState().spaces).toEqual([]);
-    expect(agentStore.getState().agents).toEqual([]);
-    expect(agentStore.getState().activeSessionSpaces).toEqual(new Set());
-    expect(agentStore.getState().approvals).toEqual(new Map());
-    expect(agentStore.getState().sandboxBlocks).toEqual(new Map());
-    expect(agentStore.getState().steps).toEqual(new Map());
-    expect(agentStore.getState().presence).toEqual(new Map());
-    expect(agentStore.getState().yoloMode).toEqual(new Map());
-    expect(agentStore.getState().remoteState).toEqual(new Map());
-    expect(skillStore.getState().skills).toEqual([]);
-    expect(historyStore.getState().events).toEqual([]);
-    expect(personaStore.getState().personas).toEqual([]);
+    expect(spaceStore.getState()).toMatchObject({ spaces: [], page: null });
+    expect(agentStore.getState()).toEqual({
+      agents: [], page: null, failed: false, prompts: new Map(), steps: new Map(), remoteState: new Map(),
+    });
+    expect(skillStore.getState()).toEqual({ skills: [], hydrated: false });
+    expect(historyStore.getState()).toEqual({ page: null, failed: false });
+    expect(personaStore.getState()).toEqual({ personas: [], hydrated: false });
+    expect(canvasArtifactStore.getState().bySpace.size).toBe(0);
+  });
+
+  it('shows what the focused space says now, even when it is not on the page', async () => {
+    const m = makeMock({ list: [space('other')] });
+    const getSpace = vi.fn(async (): Promise<Space | null> => ({ ...space('focus'), description: 'Renamed' }));
+    m.api.getSpace = getSpace;
+    installIpcBridge(m.api);
+    spaceStore.setFocusedSpace('focus');
+    await loadSpacesSnapshot(m.api);
+    expect(spaceStore.getState().focusedSummary?.description).toBe('Renamed');
+
+    getSpace.mockResolvedValue(null);
+    await loadSpacesSnapshot(m.api, { invalidate: true });
+    expect(spaceStore.getState().focusedSummary).toBeNull();
   });
 });
 
@@ -507,8 +477,7 @@ describe('snapshot loaders', () => {
       }
       await vi.advanceTimersByTimeAsync(310);
       expect(m.calls.list).toHaveBeenCalledTimes(1);
-      expect(m.calls.getActiveSessions).toHaveBeenCalledTimes(1);
-      expect(m.calls.listAllAgents).toHaveBeenCalledTimes(1);
+        expect(m.calls.listAllAgents).toHaveBeenCalledTimes(1);
     });
 
     it.each([true, false])('shares an in-flight agent request with a spaces reader (agents first: %s)', async agentsFirst => {
@@ -525,26 +494,22 @@ describe('snapshot loaders', () => {
       expect(agentStore.getState().agents.map(a => a.agentId)).toEqual(['a1']);
     });
 
-    it('applies spaces without waiting for slower agent/session reads', async () => {
+    it('applies spaces without waiting for slower worker reads', async () => {
       const m = makeMock({ list: [space('s1')] });
       const agents = deferred<AgentListAllItem[]>();
-      const active = deferred<string[]>();
       m.calls.listAllAgents.mockReturnValueOnce(agents.promise);
-      m.calls.getActiveSessions.mockReturnValueOnce(active.promise);
       const pending = loadSpacesSnapshot(m.api);
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(0);
       expect(spaceStore.getState().spaces).toEqual([space('s1')]);
       agents.resolve([]);
-      active.resolve([]);
       await pending;
     });
 
     it('keeps keyed payloads ahead of older snapshots and issues only one trailing round', async () => {
       const oldSpace = space('s1');
       const oldAgent = agent('a1');
-      spaceStore.setSpaces([oldSpace]);
-      agentStore.setAgents([oldAgent]);
+      spaceStore.upsertSpace(oldSpace);
+      agentStore.setPage({ items: [oldAgent], total: 1, nextCursor: null, counts: { running: 1, waiting: 0, completed: 0, failed: 0 } });
       const m = makeMock({
         list: [{ ...oldSpace, description: 'fresh' }],
         listAllAgents: [{ ...oldAgent, status: 'completed', summary: 'done' }],
@@ -568,7 +533,6 @@ describe('snapshot loaders', () => {
       await vi.advanceTimersByTimeAsync(1000);
       expect(m.calls.list).toHaveBeenCalledTimes(2);
       expect(m.calls.listAllAgents).toHaveBeenCalledTimes(2);
-      expect(m.calls.getActiveSessions).toHaveBeenCalledTimes(2);
     });
 
     it('serializes a trailing refresh when the debounce expires during a flight', async () => {
@@ -597,7 +561,7 @@ describe('snapshot loaders', () => {
       expect(spaceStore.getState().spaces).toEqual([toSpaceSummary(space('captured'))]);
     });
 
-    it.each(['hidden desktop', 'settings', 'prewarmed canvas'])('defers collections in %s while delivering approvals and presence immediately', async () => {
+    it.each(['hidden desktop', 'settings', 'prewarmed canvas'])('defers collections in %s while delivering prompts immediately', async () => {
       let visible = false;
       const m = makeMock({ list: [space('s1')], listAllAgents: [agent('a1')] });
       installIpcBridge(m.api, { isListVisible: () => visible });
@@ -605,20 +569,17 @@ describe('snapshot loaders', () => {
       await loadSkillsSnapshot(m.api);
       await loadCanvasArtifactsSnapshot(m.api);
       m.fire.agentApproval({ agentId: 'a1', requestId: 'r1', permissionKind: 'write' });
-      m.fire.agentPresenceStarted({ agentId: 'a1', spaceId: 's1', persona: { name: 'Agent', handle: 'agent' } });
       m.fire.spaceProcessed('s1');
       m.fire.skillsChanged();
       m.fire.canvasArtifactPublished({ spaceId: 's1', artifactId: 'report', title: 'Report' });
       await vi.advanceTimersByTimeAsync(1000);
-      expect(agentStore.getState().approvals.has('a1')).toBe(true);
-      expect(agentStore.getState().presence.has('a1')).toBe(true);
+      expect(waiting()).toEqual({ a1: ['r1'] });
       for (const call of Object.values(m.calls)) expect(call).not.toHaveBeenCalled();
       visible = true;
       await Promise.all([refreshVisibleCollections(), refreshVisibleCollections()]);
       expect(m.calls.list).toHaveBeenCalledTimes(1);
       expect(m.calls.listAllAgents).toHaveBeenCalledTimes(1);
-      expect(m.calls.getActiveSessions).toHaveBeenCalledTimes(1);
-      expect(m.calls.listSkills).toHaveBeenCalledTimes(1);
+        expect(m.calls.listSkills).toHaveBeenCalledTimes(1);
       expect(m.calls.listCanvasArtifacts).toHaveBeenCalledTimes(1);
       expect(spaceStore.getSpace('s1')).toBeDefined();
     });
@@ -636,22 +597,22 @@ describe('snapshot loaders', () => {
       expect(m.calls.listAllAgents).not.toHaveBeenCalled();
     });
 
-    it('does not mark hidden or failed startup reads as hydrated', async () => {
-      spaceStore.reset();
-      personaStore.reset();
+    it('tells a list that has not loaded from one that failed to', async () => {
       let visible = false;
       const m = makeMock();
       installIpcBridge(m.api, { isListVisible: () => visible });
       await Promise.all([loadSpacesSnapshot(m.api), loadPersonasSnapshot(m.api)]);
-      expect(spaceStore.getState().hydrated).toBe(false);
+      expect(spaceStore.getState()).toMatchObject({ page: null, failed: false });
       expect(personaStore.getState().hydrated).toBe(false);
       vi.spyOn(console, 'error').mockImplementation(() => {});
       m.calls.list.mockRejectedValueOnce(new Error('failed'));
       m.calls.listPersonas.mockRejectedValueOnce(new Error('failed'));
       visible = true;
       await refreshVisibleCollections();
-      expect(spaceStore.getState().hydrated).toBe(false);
+      expect(spaceStore.getState()).toMatchObject({ page: null, failed: true });
       expect(personaStore.getState().hydrated).toBe(false);
+      await loadSpacesSnapshot(m.api);
+      expect(spaceStore.getState()).toMatchObject({ failed: false, page: expect.objectContaining({ items: [] }) });
     });
 
     it('does not retain a force override after concurrent explicit readers finish', async () => {
@@ -689,22 +650,20 @@ describe('snapshot loaders', () => {
 
     it.each(['/workspace-b', null])('drops all old-workspace results after switching to %s', async path => {
       const m = makeMock({
-        list: [space('new')], getActiveSessions: ['new'], listAllAgents: [agent('new')],
+        list: [space('new')], listAllAgents: [agent('new')],
         listSkills: [skill('new')], listPersonas: [persona('new')], listEvents: [event('new')],
         listAllCanvasArtifacts: [artifact('new')],
       });
       installIpcBridge(m.api);
       const oldSpaces = deferred<Space[]>();
       const oldAgents = deferred<AgentListAllItem[]>();
-      const oldActive = deferred<string[]>();
       const oldSkills = deferred<Skill[]>();
       const oldPersonas = deferred<AgentPersona[]>();
-      const oldHistory = deferred<SpaceEvent[]>();
+      const oldHistory = deferred<ActivityRow[]>();
       const oldArtifacts = deferred<{ artifacts: SpaceCanvasArtifact[] }>();
       const oldKeyedArtifacts = deferred<{ artifacts: SpaceCanvasArtifact[] }>();
       m.calls.list.mockReturnValueOnce(oldSpaces.promise);
       m.calls.listAllAgents.mockReturnValueOnce(oldAgents.promise);
-      m.calls.getActiveSessions.mockReturnValueOnce(oldActive.promise);
       m.calls.listSkills.mockReturnValueOnce(oldSkills.promise);
       m.calls.listPersonas.mockReturnValueOnce(oldPersonas.promise);
       m.calls.listEvents.mockReturnValueOnce(oldHistory.promise);
@@ -714,17 +673,14 @@ describe('snapshot loaders', () => {
         loadSpacesSnapshot(m.api), loadSkillsSnapshot(m.api), loadPersonasSnapshot(m.api),
         loadHistorySnapshot(m.api), loadCanvasArtifactsSnapshot(m.api), loadSpaceArtifacts(m.api, 's1'),
       ]);
-      spaceStore.setSearchResults([space('old')]);
       spaceStore.setFocusedSpace('old');
       spaceStore.setRecallHint('old', { space_id: 'old', description: 'old', completed_at: null, confidence: 1 });
       m.fire.workspaceChanged(path);
       await vi.runAllTimersAsync();
-      expect(spaceStore.getState().searchResults).toBeNull();
       expect(spaceStore.getState().focusedSpaceId).toBeNull();
       expect(spaceStore.getState().recallHints.size).toBe(0);
       oldSpaces.resolve([space('old')]);
       oldAgents.resolve([agent('old')]);
-      oldActive.resolve(['old']);
       oldSkills.resolve([skill('old')]);
       oldPersonas.resolve([persona('old')]);
       oldHistory.resolve([event('old')]);
@@ -734,25 +690,10 @@ describe('snapshot loaders', () => {
       const expected = path ? ['new'] : [];
       expect(spaceStore.getState().spaces.map(s => s.id)).toEqual(expected);
       expect(agentStore.getState().agents.map(a => a.agentId)).toEqual(expected);
-      expect([...agentStore.getState().activeSessionSpaces]).toEqual(expected);
       expect(skillStore.getState().skills.map(s => s.id)).toEqual(expected);
       expect(personaStore.getState().personas.map(p => p.id)).toEqual(expected);
       expect(historyStore.getState().page?.items.map(e => e.key) ?? []).toEqual(expected);
       expect(canvasArtifactStore.getSpaceArtifacts('s1').map(a => a.artifactId)).toEqual(expected);
-    });
-
-    it('does not reintroduce a resolved approval from an older snapshot', async () => {
-      const pendingAgent = { ...agent('a1'), status: 'waiting-approval' as const, pendingApprovalId: 'r1' };
-      const m = makeMock();
-      installIpcBridge(m.api);
-      const slow = deferred<AgentListAllItem[]>();
-      m.calls.listAllAgents.mockReturnValueOnce(slow.promise);
-      const pending = loadAgentsSnapshot(m.api);
-      m.fire.agentApproval({ agentId: 'a1', requestId: 'r1', permissionKind: 'write' });
-      m.fire.agentApprovalResolved({ agentId: 'a1', requestId: 'r1', approved: true });
-      slow.resolve([pendingAgent]);
-      await pending;
-      expect(agentStore.getState().approvals.size).toBe(0);
     });
 
     it('consumes an event invalidation when an explicit mutation refresh already handled it', async () => {
@@ -790,7 +731,7 @@ describe('snapshot loaders', () => {
     });
 
     it('retains the last good snapshot on failure, reports only resource identity, and retries on demand', async () => {
-      spaceStore.setSpaces([space('kept')]);
+      spaceStore.upsertSpace(space('kept'));
       const log = vi.spyOn(console, 'error').mockImplementation(() => {});
       const m = makeMock({ list: [space('fresh')] });
       m.calls.list.mockRejectedValueOnce(new Error('private document or credential'));
@@ -825,17 +766,41 @@ describe('snapshot loaders', () => {
       expect(JSON.stringify(timings)).not.toMatch(/private-space|credential-like-id|another-space/);
     });
 
-    it('serializes different history limits without returning a smaller snapshot as a larger request', async () => {
-      const m = makeMock({ listEvents: [event('large')] });
-      const slow = deferred<SpaceEvent[]>();
-      m.calls.listEvents.mockReturnValueOnce(slow.promise);
-      const first = loadHistorySnapshot(m.api, 50);
-      const second = loadHistorySnapshot(m.api, 200);
-      expect(m.calls.listEvents).toHaveBeenCalledTimes(1);
-      slow.resolve([event('small')]);
-      await Promise.all([first, second]);
-      expect(m.calls.listEvents.mock.calls).toEqual([[50], [100]]);
-      expect(historyStore.getState().page?.items[0].key).toBe('large');
+    it('turns to the next page even if a refresh starts before it arrives', async () => {
+      const m = makeMock();
+      const read = vi.fn(async ({ cursor }: { cursor?: string } = {}) => ({
+        items: [toSpaceSummary(space(cursor ?? 'first'))], total: 2, nextCursor: cursor ? null : 'second',
+        counts: { open: 2, closed: 0 },
+      }));
+      m.api.listSpacePage = read;
+      installIpcBridge(m.api);
+      await loadSpacesSnapshot(m.api);
+
+      const turning = loadSpacesSnapshot(m.api, { cursor: 'second' });
+      m.fire.spaceProcessed('first');
+      const refreshing = loadSpacesSnapshot(m.api);
+      await Promise.all([turning, refreshing]);
+      expect(spaceStore.getState().spaces.map(({ id }) => id)).toEqual(['second']);
+      expect(spaceStore.getState().page?.trail).toEqual(['second']);
+
+      returnToFirstPages();
+      await loadSpacesSnapshot(m.api);
+      expect(spaceStore.getState().page).toMatchObject({ trail: [], items: [{ id: 'first' }] });
+    });
+
+    it('goes back to a page with rows once a later page is empty', async () => {
+      let later = [space('second')];
+      const m = makeMock();
+      m.api.listSpacePage = async ({ cursor } = {}) => ({
+        items: (cursor ? later : [space('first')]).map(toSpaceSummary), total: 2, nextCursor: cursor ? null : 'second',
+        counts: { open: 2, closed: 0 },
+      });
+      installIpcBridge(m.api);
+      await loadSpacesSnapshot(m.api);
+      await loadSpacesSnapshot(m.api, { cursor: 'second' });
+      later = [];
+      await loadSpacesSnapshot(m.api, { invalidate: true });
+      expect(spaceStore.getState().page).toMatchObject({ trail: [], items: [{ id: 'first' }] });
     });
 
     it('hydrates once per visible transition even when native and browser signals arrive after completion', async () => {
@@ -852,7 +817,6 @@ describe('snapshot loaders', () => {
       await refreshVisibleCollections();
       expect(m.calls.list).toHaveBeenCalledTimes(2);
       expect(m.calls.listAllAgents).toHaveBeenCalledTimes(2);
-      expect(m.calls.getActiveSessions).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -862,15 +826,14 @@ describe('snapshot loaders', () => {
 
   // -- loadSpacesSnapshot ----------------------------------------------------
 
-  it('loadSpacesSnapshot applies fresh results from all three calls', async () => {
-    const space = { id: 's1', description: 'hi', body: null, raw_text: null, client: null, due_at: null, due_at_utc: null, recurrence: null, completed_at: null, folder: null, session_id: null, source_skill_id: null, attachments: [], status: 'captured' as const, created_at: '', updated_at: '' };
+  it('loadSpacesSnapshot loads spaces and workers', async () => {
+    const space = { id: 's1', description: 'hi', body: null, raw_text: null, client: null, due_at: null, due_at_utc: null, recurrence: null, completed_at: null, folder: null, source_skill_id: null, attachments: [], status: 'captured' as const, created_at: '', updated_at: '' };
     const agent = { agentId: 'a1', sessionId: 'sess', status: 'running' as const, summary: '', selectedText: '', quotedText: '', anchor: { quote: '', prefix: '', suffix: '' }, spaceId: 's1', createdAt: '', pendingApprovalId: null, pendingPermissionKind: null, pendingIntention: null, pendingPath: null, source: 'sdk' as const, personaHandle: null, yoloMode: false };
-    const m = makeMock({ list: [space], getActiveSessions: ['s1'], listAllAgents: [agent] });
+    const m = makeMock({ list: [space], listAllAgents: [agent] });
 
     await loadSpacesSnapshot(m.api);
 
     expect(spaceStore.getState().spaces).toEqual([space]);
-    expect(agentStore.getState().activeSessionSpaces.has('s1')).toBe(true);
     expect(agentStore.getState().agents).toEqual([agent]);
   });
 
@@ -894,12 +857,12 @@ describe('snapshot loaders', () => {
   });
 
   it('loadSpacesSnapshot still applies space results when only agentStore is bumped (cross-invalidation guard)', async () => {
-    const space = { id: 's1', description: '', body: null, raw_text: null, client: null, due_at: null, due_at_utc: null, recurrence: null, completed_at: null, folder: null, session_id: null, source_skill_id: null, attachments: [], status: 'captured' as const, created_at: '', updated_at: '' };
+    const space = { id: 's1', description: '', body: null, raw_text: null, client: null, due_at: null, due_at_utc: null, recurrence: null, completed_at: null, folder: null, source_skill_id: null, attachments: [], status: 'captured' as const, created_at: '', updated_at: '' };
 
     let resolveAgents!: (v: unknown[]) => void;
     const slowAgents = new Promise<unknown[]>(r => { resolveAgents = r; });
 
-    const m = makeMock({ list: [space], getActiveSessions: ['s1'] });
+    const m = makeMock({ list: [space] });
     m.calls.listAllAgents.mockReturnValueOnce(slowAgents);
 
     const inflight = loadSpacesSnapshot(m.api);
@@ -916,14 +879,13 @@ describe('snapshot loaders', () => {
   });
 
   it('loadSpacesSnapshot tolerates partial failures (Promise.allSettled)', async () => {
-    const space = { id: 's1', description: '', body: null, raw_text: null, client: null, due_at: null, due_at_utc: null, recurrence: null, completed_at: null, folder: null, session_id: null, source_skill_id: null, attachments: [], status: 'captured' as const, created_at: '', updated_at: '' };
-    const m = makeMock({ list: [space], getActiveSessions: ['s1'] });
+    const space = { id: 's1', description: '', body: null, raw_text: null, client: null, due_at: null, due_at_utc: null, recurrence: null, completed_at: null, folder: null, source_skill_id: null, attachments: [], status: 'captured' as const, created_at: '', updated_at: '' };
+    const m = makeMock({ list: [space] });
     m.calls.listAllAgents.mockRejectedValueOnce(new Error('boom'));
 
     await loadSpacesSnapshot(m.api);
 
     expect(spaceStore.getState().spaces).toEqual([space]);
-    expect(agentStore.getState().activeSessionSpaces.has('s1')).toBe(true);
     // listAllAgents failed — agents stay empty (didn't crash)
     expect(agentStore.getState().agents).toEqual([]);
   });
@@ -942,21 +904,12 @@ describe('snapshot loaders', () => {
 
   // -- loadHistorySnapshot ---------------------------------------------------
 
-  it('loadHistorySnapshot stores events from listEvents()', async () => {
-    const event = { id: 'e1', space_id: 's1', event_type: 'completed', due_at: null, due_at_utc: null, completed_at: '2024-01-01T00:00:00Z', recurrence_json: null, created_at: '2024-01-01T00:00:00Z', space_description: 'Test', space_client: null, session_id: null };
-    const m = makeMock({ listEvents: [event] });
-
+  it('loadHistorySnapshot stores what the Activity page lists', async () => {
+    const m = makeMock({ listEvents: [event('e1')] });
     await loadHistorySnapshot(m.api);
-
-    expect(historyStore.getState().page?.items.map(row => row.key)).toEqual([event.id]);
-    expect(m.calls.listEvents).toHaveBeenCalledWith(60);
+    expect(historyStore.getState().page?.items).toEqual([event('e1')]);
   });
 
-  it('loadHistorySnapshot accepts a custom limit', async () => {
-    const m = makeMock();
-    await loadHistorySnapshot(m.api, 50);
-    expect(m.calls.listEvents).toHaveBeenCalledWith(50);
-  });
 
   // -- loadSkillsSnapshot ----------------------------------------------------
 

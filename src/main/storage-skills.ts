@@ -1,11 +1,11 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { loadSkillCanvasDefinition } from './canvas/skill-canvas-template';
-import { parseFrontmatter } from './frontmatter';
+import { randomUUID } from 'crypto';
+import { parseSkillFile } from './skill-file';
 import { readDocument, writeDocument } from './storage-documents';
 import { syncDirectory } from './persistence-snapshot';
 import { isPathContainedBy } from './workspace';
-import type { Skill, SkillFrontmatter } from '../shared/types';
+import type { Skill } from '../shared/types';
 
 function skillDirectory(workspace: string, folder: string): string {
   const root = path.join(workspace, '.agents', 'skills');
@@ -32,16 +32,55 @@ export function createSkillDocument(workspace: string, slug: string, content: st
 
 export function deleteSkillDirectory(workspace: string, folder: string): void {
   const directory = skillDirectory(workspace, folder);
-  fs.rmSync(directory, { recursive: true, force: true });
+  // Windows refuses to move a folder that is in use, so a skill is never left half deleted.
+  const removed = path.join(path.dirname(directory), `.deleted-${randomUUID()}`);
+  try {
+    fs.renameSync(directory, removed);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  fs.rmSync(removed, { recursive: true, force: true, maxRetries: 3 });
   syncDirectory(path.dirname(directory));
 }
 
-export function getSkillCanvasSettings(workspace: string, skill: Skill, defaultCanvasId: string): Pick<Skill, 'canvas' | 'space_mode' | 'canvas_template'> {
-  const { frontmatter } = parseFrontmatter<SkillFrontmatter>(readDocument(skill.filePath, workspace));
-  const raw = frontmatter.canvas;
-  const canvas = raw === true || raw === 'true' ? defaultCanvasId
-    : typeof raw === 'string' && raw.trim() && raw.trim() !== 'false' ? raw.trim() : null;
-  const space_mode = frontmatter.space_mode === 'new' || frontmatter.space_mode === 'reuse' ? frontmatter.space_mode : null;
-  const definition = loadSkillCanvasDefinition(workspace, skill.id);
-  return { canvas, space_mode, canvas_template: definition ? { id: definition.templateId, displayName: definition.displayName } : null };
+/** Read a SKILL.md, or fail with a reason the user can act on. */
+export function readSkillDocument(workspace: string, filePath: string): string {
+  try {
+    return readDocument(filePath, workspace);
+  } catch (error) {
+    throw new Error(unreadableReason(workspace, filePath, (error as NodeJS.ErrnoException).code));
+  }
+}
+
+function unreadableReason(workspace: string, filePath: string, code: string | undefined): string {
+  if (!fs.existsSync(filePath)) {
+    return fs.lstatSync(path.dirname(filePath), { throwIfNoEntry: false })?.isSymbolicLink()
+      ? 'This skill is a link to a folder that isn\'t on this computer.'
+      : 'This skill\'s SKILL.md is missing. Restore the file, or delete the skill.';
+  }
+  if (!isPathContainedBy(workspace, filePath)) {
+    return 'This skill is a link to a folder outside the workspace, so whim can\'t use it. Copy the folder into .agents/skills instead.';
+  }
+  return code === 'EACCES' || code === 'EPERM'
+    ? 'whim isn\'t allowed to read this skill\'s SKILL.md. Check the file\'s permissions.'
+    : 'This skill\'s SKILL.md can\'t be read.';
+}
+
+/** What the skills list shows from each file. Read every time, so it matches what a run would do. */
+export function describeSkills(
+  workspace: string, skills: Pick<Skill, 'id' | 'filePath'>[],
+): Pick<Skill, 'canvas' | 'suggested_schedule' | 'problem'>[] {
+  return skills.map(({ id, filePath }) => {
+    try {
+      const { canvas, suggestedSchedule, problem } = parseSkillFile(readSkillDocument(workspace, filePath), id);
+      return {
+        canvas: !!canvas,
+        ...(suggestedSchedule ? { suggested_schedule: suggestedSchedule } : {}),
+        ...(problem ? { problem } : {}),
+      };
+    } catch (error) {
+      return { canvas: false, problem: (error as Error).message };
+    }
+  });
 }

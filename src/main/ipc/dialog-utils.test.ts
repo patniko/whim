@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-const { mockShowOpenDialog, mockGetDisplayMatching, createdWindows } = vi.hoisted(() => ({
+const { mockShowOpenDialog, mockShowMessageBox, mockGetDisplayMatching, createdWindows } = vi.hoisted(() => ({
   mockShowOpenDialog: vi.fn(),
+  mockShowMessageBox: vi.fn(),
   mockGetDisplayMatching: vi.fn(),
   createdWindows: [] as any[],
 }));
@@ -23,17 +24,27 @@ vi.mock('electron', () => {
     destroy(): void { this.destroyed = true; }
   }
   return {
+    app: { getPath: (name: string) => `/user/${name}`, focus: vi.fn() },
     BrowserWindow: FakeBrowserWindow,
-    dialog: { showOpenDialog: mockShowOpenDialog },
-    screen: { getDisplayMatching: mockGetDisplayMatching },
+    dialog: { showOpenDialog: mockShowOpenDialog, showMessageBox: mockShowMessageBox },
+    screen: {
+      getDisplayMatching: mockGetDisplayMatching,
+      getDisplayNearestPoint: mockGetDisplayMatching,
+      getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+    },
   };
 });
 
-import { showOpenDialog } from './dialog-utils';
+import { askUser, showOpenDialog } from './dialog-utils';
+import { autoHideHold } from '../auto-hide';
+
+const OPTIONS: Electron.OpenDialogOptions = { properties: ['openDirectory'], defaultPath: '/start' };
 
 /** Stand-in for the real main window. */
-function fakeParent(bounds: { x: number; y: number; width: number; height: number }): any {
-  return { getBounds: () => bounds, isAlwaysOnTop: () => true };
+function fakeParent(bounds: { x: number; y: number; width: number; height: number }, visible = true): any {
+  return {
+    getBounds: () => bounds, isAlwaysOnTop: () => true, isDestroyed: () => false, isVisible: () => visible, focus: vi.fn(),
+  };
 }
 
 const originalPlatform = process.platform;
@@ -54,27 +65,27 @@ describe('showOpenDialog', () => {
     setPlatform(originalPlatform);
   });
 
-  it('uses the parentless dialog when there is no window', async () => {
+  it('anchors to the screen when there is no window, since macOS stops the app for a parentless dialog', async () => {
     setPlatform('darwin');
-    await showOpenDialog(null, { properties: ['openDirectory'] });
-    expect(mockShowOpenDialog).toHaveBeenCalledWith({ properties: ['openDirectory'] });
-    expect(createdWindows).toHaveLength(0);
+    await showOpenDialog(null, OPTIONS);
+    const [anchor] = createdWindows;
+    expect(mockShowOpenDialog).toHaveBeenCalledWith(anchor, OPTIONS);
+    expect(anchor.opts).toMatchObject({ x: 580, y: 290 });
+    expect(anchor.destroyed).toBe(true);
   });
 
   it('parents directly to the window off macOS', async () => {
     setPlatform('win32');
     const parent = fakeParent({ x: 100, y: 100, width: 420, height: 900 });
-    await showOpenDialog(parent, { properties: ['openDirectory'] });
-    expect(mockShowOpenDialog).toHaveBeenCalledWith(parent, { properties: ['openDirectory'] });
+    await showOpenDialog(parent, OPTIONS);
+    expect(mockShowOpenDialog).toHaveBeenCalledWith(parent, OPTIONS);
     expect(createdWindows).toHaveLength(0);
   });
 
   it('centers an invisible anchor over the window on macOS', async () => {
     setPlatform('darwin');
     // Narrow strip snapped to the right edge, like the real main window.
-    await showOpenDialog(fakeParent({ x: 1480, y: 20, width: 420, height: 1040 }), {
-      properties: ['openDirectory'],
-    });
+    await showOpenDialog(fakeParent({ x: 1480, y: 20, width: 420, height: 1040 }), OPTIONS);
 
     expect(createdWindows).toHaveLength(1);
     const anchor = createdWindows[0];
@@ -92,14 +103,14 @@ describe('showOpenDialog', () => {
     expect(anchor.opts.hasShadow).toBe(false);
     expect(anchor.loadedUrl).toContain('background%3Atransparent');
     expect(anchor.shownInactive).toBe(true);
-    expect(mockShowOpenDialog).toHaveBeenCalledWith(anchor, { properties: ['openDirectory'] });
+    expect(mockShowOpenDialog).toHaveBeenCalledWith(anchor, OPTIONS);
   });
 
   it('destroys the anchor even when the dialog rejects', async () => {
     setPlatform('darwin');
     mockShowOpenDialog.mockRejectedValueOnce(new Error('boom'));
     await expect(
-      showOpenDialog(fakeParent({ x: 0, y: 0, width: 420, height: 900 }), { properties: ['openDirectory'] })
+      showOpenDialog(fakeParent({ x: 0, y: 0, width: 420, height: 900 }), OPTIONS)
     ).rejects.toThrow('boom');
     expect(createdWindows[0].destroyed).toBe(true);
   });
@@ -107,9 +118,7 @@ describe('showOpenDialog', () => {
   it('destroys the anchor after a successful pick', async () => {
     setPlatform('darwin');
     mockShowOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: ['/picked'] });
-    const result = await showOpenDialog(fakeParent({ x: 0, y: 0, width: 420, height: 900 }), {
-      properties: ['openDirectory'],
-    });
+    const result = await showOpenDialog(fakeParent({ x: 0, y: 0, width: 420, height: 900 }), OPTIONS);
     expect(result.filePaths).toEqual(['/picked']);
     expect(createdWindows[0].destroyed).toBe(true);
   });
@@ -117,7 +126,41 @@ describe('showOpenDialog', () => {
   it('falls back to a parentless dialog when the anchor cannot be created', async () => {
     setPlatform('darwin');
     mockGetDisplayMatching.mockImplementation(() => { throw new Error('no display'); });
-    await showOpenDialog(fakeParent({ x: 0, y: 0, width: 420, height: 900 }), { properties: ['openDirectory'] });
-    expect(mockShowOpenDialog).toHaveBeenCalledWith({ properties: ['openDirectory'] });
+    await showOpenDialog(fakeParent({ x: 0, y: 0, width: 420, height: 900 }), OPTIONS);
+    expect(mockShowOpenDialog).toHaveBeenCalledWith(OPTIONS);
+  });
+
+  it('keeps the panel from hiding while the dialog is open, and refocuses it after', async () => {
+    setPlatform('win32');
+    const parent = fakeParent({ x: 0, y: 0, width: 420, height: 900 });
+    mockShowOpenDialog.mockImplementationOnce(async () => {
+      expect(autoHideHold.active).toBe(true);
+      throw new Error('boom');
+    });
+    await expect(showOpenDialog(parent, OPTIONS)).rejects.toThrow('boom');
+    expect(autoHideHold.active).toBe(false);
+    expect(parent.focus).toHaveBeenCalled();
+  });
+
+  it('starts at home, then where the user last chose something', async () => {
+    vi.resetModules();
+    const { showOpenDialog } = await import('./dialog-utils');
+    mockShowOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: ['/projects/notes'] });
+    await showOpenDialog(null, { properties: ['openDirectory'] });
+    await showOpenDialog(null, { properties: ['openDirectory'] });
+    expect(mockShowOpenDialog.mock.calls.map(args => args.at(-1).defaultPath)).toEqual(['/user/home', '/projects']);
+  });
+});
+
+describe('askUser', () => {
+  afterEach(() => setPlatform(originalPlatform));
+
+  it('treats a dismissed question as the choice that was named for it', async () => {
+    setPlatform('win32');
+    mockShowMessageBox.mockImplementation(async (options: Electron.MessageBoxOptions) => ({ response: options.cancelId }));
+    const hidden = fakeParent({ x: 0, y: 0, width: 420, height: 900 }, false);
+    // A dialog owned by a hidden window may never be seen, so it gets no owner.
+    expect(await askUser(hidden, { message: 'Quit?', buttons: ['Keep open', 'Quit'] })).toBe(0);
+    expect(await askUser(null, { message: 'Missing', buttons: ['Try again', 'Cancel'], dismiss: 1 })).toBe(1);
   });
 });

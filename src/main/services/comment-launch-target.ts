@@ -1,8 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { assignSpaceFolder, getSpace } from '../storage';
-import { resolveSpaceFolder, sanitizePageName } from '../workspace';
-import { initSpaceCanvas } from '../storage';
+import { prepareSpaceFolder } from '../storage';
+import { resolvePagePath } from '../workspace';
 
 export interface CommentLaunchTarget {
   launchSpaceId: string;
@@ -11,10 +10,6 @@ export interface CommentLaunchTarget {
   documentPath?: string;
   documentDisplayName?: string;
   documentLabel?: string;
-}
-
-export function pageCanvasSpaceId(spaceId: string, pageName: string): string {
-  return `__page__${spaceId}/${encodeURIComponent(pageName)}`;
 }
 
 /** Split a synthetic page id back into the space it belongs to and its page. */
@@ -33,46 +28,22 @@ export function parseSyntheticPageId(spaceId: string): { realSpaceId: string; pa
   }
 }
 
-export async function resolveCommentLaunchTarget(spaceId: string, workspace: string): Promise<CommentLaunchTarget | { error: string }> {
-  let launchSpaceId = spaceId;
-  let realSpaceId = spaceId;
-  let pageName: string | null = null;
+/** The canvas or page an agent mentioned in a comment works on. */
+export async function resolveCommentLaunchTarget(documentId: string, workspace: string): Promise<CommentLaunchTarget | { error: string }> {
+  const page = parseSyntheticPageId(documentId);
+  const realSpaceId = page?.realSpaceId ?? documentId;
+  const folder = await prepareSpaceFolder(workspace, realSpaceId);
+  if (!folder) return { error: 'space_not_found' };
+  if (!page) return { launchSpaceId: documentId, realSpaceId, folder };
 
-  if (spaceId.startsWith('__page__')) {
-    const rest = spaceId.slice('__page__'.length);
-    const slashIdx = rest.indexOf('/');
-    if (slashIdx <= 0) return { error: 'invalid_page_id' };
-    realSpaceId = rest.slice(0, slashIdx);
-    try {
-      pageName = decodeURIComponent(rest.slice(slashIdx + 1));
-    } catch {
-      return { error: 'invalid_page_id' };
-    }
-    launchSpaceId = spaceId;
-  }
-
-  const space = (await getSpace(realSpaceId));
-  if (!space) return { error: 'space_not_found' };
-
-  let folder = space.folder;
-  if (!folder) {
-    folder = (await initSpaceCanvas(workspace, realSpaceId, space.description, space.body));
-    (await assignSpaceFolder(realSpaceId, folder));
-  }
-
-  if (!pageName) return { launchSpaceId, realSpaceId, folder };
-
-  const slug = sanitizePageName(pageName);
-  if (!slug) return { error: 'invalid_page_id' };
-  const documentPath = path.join(resolveSpaceFolder(workspace, folder), `${slug}.md`);
-  if (!fs.existsSync(documentPath)) return { error: 'page_not_found' };
-
+  const resolved = resolvePagePath(workspace, folder, page.pageName);
+  if ('error' in resolved || !fs.existsSync(resolved.path)) return { error: 'page_not_found' };
   return {
-    launchSpaceId,
+    launchSpaceId: documentId,
     realSpaceId,
     folder,
-    documentPath,
-    documentDisplayName: `${slug}.md`,
+    documentPath: resolved.path,
+    documentDisplayName: path.basename(resolved.path),
     documentLabel: 'child page document',
   };
 }

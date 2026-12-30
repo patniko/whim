@@ -11,7 +11,7 @@ import type { AgentRecord } from './agent-registry';
 import type { ChatEvent } from '../../shared/chat-types';
 import { createPersistenceSchema } from '../persistence-schema';
 import { createChatProjection, queryChatHistoryPage } from '../chat-history-page';
-import { parseHistoryEvents, replayBufferedEvents } from '../../renderer/chat/ChatView';
+import { replayBufferedEvents } from '../../renderer/chat/chat-events';
 import { ApprovalTile } from '../../renderer/chat/tiles/ApprovalTile';
 
 vi.mock('electron', () => ({
@@ -19,10 +19,7 @@ vi.mock('electron', () => ({
   BrowserWindow: { getAllWindows: () => [] },
   Notification: vi.fn(),
 }));
-vi.mock('../storage', () => ({
-  updateCanvasAgentStatus: vi.fn().mockResolvedValue(undefined),
-  updateAgentSessionStatus: vi.fn().mockResolvedValue(undefined),
-}));
+vi.mock('../storage', () => ({ updateAgentSessionStatus: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('../services/scheduled-result', () => ({ markScheduledInteractionBlocked: vi.fn() }));
 
 afterEach(() => {
@@ -30,7 +27,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('routes distinct SDK request/tool IDs through one projected tile and one permission response RPC', async () => {
+it('shows one request in the saved and the live conversation, and answers it once', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const db = new Database(':memory:');
   createPersistenceSchema(db);
@@ -41,8 +38,8 @@ it('routes distinct SDK request/tool IDs through one projected tile and one perm
   const events: SessionEvent[] = [];
   const live: ChatEvent[] = [];
   const notifier = new AgentNotifier();
-  vi.spyOn(notifier, 'notifyRenderer').mockImplementation((channel: string, event: ChatEvent) => {
-    if (channel === 'chat:event:agent') live.push(event);
+  vi.spyOn(notifier, 'notifyRenderer').mockImplementation((channel: string, event?: unknown) => {
+    if (channel === 'chat:event:agent') live.push(event as ChatEvent);
   });
   vi.spyOn(notifier, 'showApprovalNotification').mockImplementation(() => {});
   const broker = new InteractionBroker(notifier, new AgentPersistence());
@@ -53,11 +50,11 @@ it('routes distinct SDK request/tool IDs through one projected tile and one perm
   };
   const record: AgentRecord = {
     agentId: 'agent', sessionId: session.sessionId, session, spaceId: '__workspace__',
-    selectedText: '', anchor: { quote: '', prefix: '', suffix: '' }, status: 'running',
-    pendingApprovalId: null, pendingPermissionKind: null, pendingApprovals: new Map(), summary: '',
+    selectedText: '', anchor: { quote: '', prefix: '', suffix: '' }, status: 'running', summary: '',
   };
-  session.registerPermissionHandler(broker.createPermissionHandler(id => id === session.sessionId ? record : undefined));
+  session.registerPermissionHandler(request => broker.requestPermission(record, request));
   session.on(event => {
+    broker.observe(record, event);
     events.push(event);
     db.prepare('INSERT INTO agent_chat_events(agent_id,seq,event_id,type,timestamp,payload) VALUES (?,?,?,?,?,?)')
       .run(record.agentId, events.length, event.id, event.type, event.timestamp, JSON.stringify(event.data));
@@ -76,8 +73,7 @@ it('routes distinct SDK request/tool IDs through one projected tile and one perm
     const projected = queryChatHistoryPage(db, record.agentId).items;
     const merged = replayBufferedEvents(projected, live);
     expect(merged).toHaveLength(1);
-    expect(merged[0]).toMatchObject({ type: 'approval', requestId: 'broker-tool-call', responded: false });
-    expect(parseHistoryEvents(events)[0]).toMatchObject({ requestId: 'broker-tool-call' });
+    expect(merged[0]).toMatchObject({ type: 'approval', requestId: 'rpc-request', responded: false });
     const render = () => act(() => root.render(<>
       {replayBufferedEvents(queryChatHistoryPage(db, record.agentId).items, live).map(message =>
         message.type === 'approval' && <ApprovalTile key={message.id} {...message}
@@ -89,6 +85,7 @@ it('routes distinct SDK request/tool IDs through one projected tile and one perm
     await vi.waitFor(() => expect(rpc).toHaveBeenCalledTimes(1));
     expect(rpc).toHaveBeenCalledWith('session.permissions.handlePendingPermissionRequest', {
       sessionId: session.sessionId, requestId: 'rpc-request', result: { kind: 'approve-once' },
+      decisionContext: expect.objectContaining({ outcome: 'prompted_user' }),
     });
     session._dispatchEvent({
       id: 'completed-event', type: 'permission.completed', timestamp: '2026-09-10', parentId: 'requested-event',
@@ -98,7 +95,6 @@ it('routes distinct SDK request/tool IDs through one projected tile and one perm
     expect(host.querySelectorAll('.chat-approval-tile.responded')).toHaveLength(1);
     expect(host.querySelectorAll('.chat-approval-tile.pending')).toHaveLength(0);
     expect(host.textContent).toContain('Approved');
-    expect(parseHistoryEvents(events)).toMatchObject([{ requestId: 'broker-tool-call', responded: true, approved: true }]);
     expect(rpc).toHaveBeenCalledTimes(1);
   } finally {
     act(() => root.unmount());

@@ -15,9 +15,9 @@ export interface WebRemoteEvent {
    */
   source: { channel: string; args: unknown[] };
   /**
-   * Monotonic, process-lifetime sequence number. A reconnecting client sends
-   * the last one it saw and the server replays the gap, so events that occur
-   * while a phone is backgrounded aren't silently lost.
+   * Increasing sequence number. A reconnecting client sends the last one it saw
+   * and the server replays the gap, so events that occur while a phone is
+   * backgrounded aren't silently lost.
    */
   seq: number;
 }
@@ -30,7 +30,12 @@ export interface WebRemoteEvent {
 const REPLAY_BUFFER_SIZE = 500;
 
 const replayBuffer: WebRemoteEvent[] = [];
-let sequence = 0;
+/**
+ * Counts on from the clock, so numbers from before a restart are always lower
+ * than ours. A client that kept one is then told to load fresh, instead of
+ * being sent the wrong events as if it had missed nothing.
+ */
+let sequence = Date.now();
 
 /**
  * Renderer events the web remote is allowed to see.
@@ -48,7 +53,6 @@ const ALLOWED_EVENT_CHANNELS = new Set([
   'agent:remote-changed',
   'agent:yolo-changed',
   'app:remote-changed',
-  'hotkeys:changed',
   'profiles:changed',
   'skills:changed',
   'space:recall',
@@ -66,7 +70,6 @@ const ALLOWED_EVENT_CHANNELS = new Set([
   'agent:sandbox-resolved',
   'agent:presence-started',
   'agent:presence-ended',
-  'agent:reply-ready',
   'space:processed',
   'space:title-updated',
   'space:deleted',
@@ -95,9 +98,9 @@ export const DESKTOP_ONLY_EVENT_CHANNELS = new Set([
   'canvas-window:load-target',
   'canvas-window:request-hide',
   'canvas-window:theme-changed',
+  // Shortcuts are read from the desktop config, which a browser can't.
+  'hotkeys:changed',
   'main-window:open-agent-chat',
-  'main-window:open-persona-sandbox-editor',
-  'notification:approval-clicked',
   'settings-window:refresh',
   'window:pinned-changed',
   'window:request-hide',
@@ -137,19 +140,9 @@ function normalizeEvent(channel: string, args: unknown[]): WebRemoteEvent | null
 
   if (!ALLOWED_EVENT_CHANNELS.has(channel)) return null;
 
-  if (channel === 'space:processed' || channel === 'space:recurrence-applied') {
-    return {
-      channel,
-      payload: { spaceId: args[0] },
-      timestamp: new Date().toISOString(),
-      seq: 0,
-      source: { channel, args },
-    };
-  }
-
   return {
     channel,
-    payload: args.length <= 1 ? args[0] ?? null : args,
+    payload: args[0] ?? null,
     timestamp: new Date().toISOString(),
     seq: 0,
     source: { channel, args },
@@ -203,14 +196,6 @@ export function resetWebRemoteEventState(): void {
 export function subscribeWebRemoteEvents(callback: (event: WebRemoteEvent) => void): () => void {
   hub.on('event', callback);
   return () => hub.off('event', callback);
-}
-
-export function isWebRemoteEventAllowed(channel: string): boolean {
-  return (
-    channel.startsWith('chat:event:') ||
-    channel.startsWith('subagent:changed:') ||
-    ALLOWED_EVENT_CHANNELS.has(channel)
-  );
 }
 
 /** Exposed for the exhaustiveness test that guards against silent drift. */

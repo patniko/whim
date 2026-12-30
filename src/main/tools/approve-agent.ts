@@ -3,7 +3,7 @@ import type { WhimToolContext } from './whim-tool-types';
 
 interface ApproveAgentArgs {
   agent_id: string;
-  request_id?: string;
+  request_id: string;
 }
 
 const json = (value: unknown) => JSON.stringify(value, null, 2);
@@ -11,47 +11,28 @@ const json = (value: unknown) => JSON.stringify(value, null, 2);
 export function createApproveAgentTool(ctx: WhimToolContext) {
   return defineTool<ApproveAgentArgs>('approve_whim_agent', {
     description:
-      'Approve pending permission request(s) on a specific agent worker. If no request_id is provided, approves ALL pending requests on that agent.',
+      'Approve one permission request that another worker is waiting for. Use get_whim_worker_info to see what each request would do. You cannot approve your own requests.',
     parameters: {
       type: 'object',
       properties: {
         agent_id: {
           type: 'string',
-          description: 'The ID of the agent worker whose approvals should be resolved.',
+          description: 'The ID of the worker that is waiting.',
         },
         request_id: {
           type: 'string',
-          description: 'Optional specific pending request ID to approve.',
+          description: 'The ID of the pending request to approve.',
         },
       },
-      required: ['agent_id'],
+      required: ['agent_id', 'request_id'],
     },
-    skipPermission: true,
-    handler: async (args: ApproveAgentArgs): Promise<string> => {
-      try {
-        const agent = ctx.registry.get(args.agent_id);
-        if (!agent) {
-          return json({ error: `Agent not found: ${args.agent_id}` });
-        }
-
-        if (args.request_id) {
-          if (!agent.pendingApprovals.has(args.request_id)) {
-            return json({ error: `Pending request not found: ${args.request_id}` });
-          }
-
-          ctx.broker.resolvePermission(args.agent_id, args.request_id, true);
-          return json({ agentId: args.agent_id, approvedCount: 1, requestIds: [args.request_id] });
-        }
-
-        const requestIds = Array.from(agent.pendingApprovals.keys());
-        for (const requestId of requestIds) {
-          ctx.broker.resolvePermission(args.agent_id, requestId, true);
-        }
-
-        return json({ agentId: args.agent_id, approvedCount: requestIds.length, requestIds });
-      } catch (err: any) {
-        return json({ error: err?.message || 'Failed to approve agent requests' });
+    handler: async ({ agent_id, request_id }: ApproveAgentArgs): Promise<string> => {
+      if (agent_id === ctx.agentId) return json({ error: 'You cannot approve your own requests. Only the user can.' });
+      if (!ctx.broker.pendingApprovals(agent_id).some(approval => approval.requestId === request_id)) {
+        return json({ error: `Worker ${agent_id} is not waiting for request ${request_id}` });
       }
+      ctx.broker.approveForAgent(agent_id, request_id);
+      return json({ agentId: agent_id, approved: request_id });
     },
   });
 }

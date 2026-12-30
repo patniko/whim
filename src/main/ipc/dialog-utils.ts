@@ -1,4 +1,6 @@
-import { BrowserWindow, dialog, screen } from 'electron';
+import * as path from 'path';
+import { app, BrowserWindow, dialog, screen } from 'electron';
+import { autoHideHold } from '../auto-hide';
 
 /** Approximate size of the macOS open panel, used to center the anchor. */
 const SHEET_WIDTH = 760;
@@ -7,7 +9,7 @@ const SHEET_HEIGHT = 500;
 /**
  * Build a throwaway, invisible parent window positioned so a macOS sheet
  * attached to it lands centered over `win`, clamped to that display's work
- * area.
+ * area. Without a `win` it's centered on the display in use.
  *
  * Why this exists: on macOS a dialog with a parent renders as a document-modal
  * sheet centered on the parent's top edge. whim's main window is a narrow
@@ -15,9 +17,9 @@ const SHEET_HEIGHT = 500;
  * off-screen. Anchoring to a correctly-placed invisible window instead gives
  * the sheet a sane position without moving the real window.
  */
-function createSheetAnchor(win: BrowserWindow): BrowserWindow | null {
+function createSheetAnchor(win: BrowserWindow | null): BrowserWindow | null {
   try {
-    const winBounds = win.getBounds();
+    const winBounds = win?.getBounds() ?? screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
     const area = screen.getDisplayMatching(winBounds).workArea;
 
     const centerX = winBounds.x + winBounds.width / 2;
@@ -56,7 +58,7 @@ function createSheetAnchor(win: BrowserWindow): BrowserWindow | null {
       minimizable: false,
       maximizable: false,
       acceptFirstMouse: false,
-      alwaysOnTop: win.isAlwaysOnTop(),
+      alwaysOnTop: win?.isAlwaysOnTop() ?? true,
       webPreferences: { nodeIntegration: false, contextIsolation: true },
     });
     anchor.setIgnoreMouseEvents(true);
@@ -70,29 +72,70 @@ function createSheetAnchor(win: BrowserWindow): BrowserWindow | null {
 }
 
 /**
- * Show a native open dialog positioned over `win`.
+ * Show a native dialog over `win` and hand the focus back afterwards.
  *
  * macOS gets an invisible anchor window (see {@link createSheetAnchor}) so the
  * sheet appears centered on the whim window instead of hanging off the edge of
- * the screen. Other platforms center the dialog over the parent natively, so
- * they just use the real window.
+ * the screen. It also keeps whim running, since macOS stops the whole app for a
+ * dialog that has no parent. Other platforms center the dialog over the parent
+ * natively, so they just use the real window.
  */
+async function present<T>(
+  win: BrowserWindow | null,
+  show: (parent: BrowserWindow | null) => Promise<T>,
+): Promise<T> {
+  const owner = win && !win.isDestroyed() ? win : null;
+  const isMac = process.platform === 'darwin';
+  const anchor = isMac ? createSheetAnchor(owner) : null;
+  const releaseAutoHide = autoHideHold.take();
+  try {
+    return await show(isMac ? anchor : owner?.isVisible() ? owner : null);
+  } finally {
+    try {
+      anchor?.destroy();
+    } catch {
+      // best-effort teardown
+    }
+    // Without this the panel stays open but unfocused, and clicking away from
+    // it no longer hides it.
+    if (owner && !owner.isDestroyed() && owner.isVisible()) owner.focus();
+    releaseAutoHide();
+  }
+}
+
+/** Electron opens every dialog in Downloads unless it is given a folder. */
+let lastDirectory: string | undefined;
+
+/** Show a native open dialog over `win`, starting where the user last chose something. */
 export async function showOpenDialog(
   win: BrowserWindow | null,
   options: Electron.OpenDialogOptions
 ): Promise<Electron.OpenDialogReturnValue> {
-  if (!win) return dialog.showOpenDialog(options);
-  if (process.platform !== 'darwin') return dialog.showOpenDialog(win, options);
+  const withFolder = { defaultPath: lastDirectory ?? app.getPath('home'), ...options };
+  const result = await present(win, parent => parent
+    ? dialog.showOpenDialog(parent, withFolder)
+    : dialog.showOpenDialog(withFolder));
+  if (!result.canceled && result.filePaths[0]) lastDirectory = path.dirname(result.filePaths[0]);
+  return result;
+}
 
-  const anchor = createSheetAnchor(win);
-  if (!anchor) return dialog.showOpenDialog(options);
-  try {
-    return await dialog.showOpenDialog(anchor, options);
-  } finally {
-    try {
-      anchor.destroy();
-    } catch {
-      // best-effort teardown
-    }
-  }
+/**
+ * Ask a question over `win` and resolve with the index of the chosen button.
+ * The first button is the default. `dismiss` is the one that counts when the
+ * user closes the message without choosing.
+ */
+export async function askUser(
+  win: BrowserWindow | null,
+  { dismiss = 0, ...question }: { message: string; detail?: string; buttons: string[]; dismiss?: number },
+): Promise<number> {
+  // whim has no Dock icon, so a message shown from the tray would open behind
+  // whatever the user is working in.
+  if (process.platform === 'darwin') app.focus({ steal: true });
+  const options: Electron.MessageBoxOptions = {
+    type: 'warning', ...question, defaultId: 0, cancelId: dismiss, noLink: true,
+  };
+  const { response } = await present(win, parent => parent
+    ? dialog.showMessageBox(parent, options)
+    : dialog.showMessageBox(options));
+  return response;
 }
