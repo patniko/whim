@@ -86,3 +86,23 @@ jobs:
 
       - name: Verify packaged application
         run: npm run smoke:package -- --platform mac
+
+  package-win:
+    name: Windows package smoke
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build unsigned installer
+        run: npm run build:installer:win:unsigned -- --publish never
+
+      - name: Verify packaged application
+        run: npm run smoke:package -- --platform win
