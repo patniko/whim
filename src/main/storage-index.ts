@@ -9,6 +9,10 @@ import type { Skill } from '../shared/types';
 const SKILLS_DIR = path.join('.agents', 'skills');
 const SKILL_FILE = 'SKILL.md';
 const metadata = new Map<string, { size: number; mtimeMs: number; skill: Skill }>();
+/** Longer than the steps in which any file system keeps times. */
+const SETTLED_MS = 2_000;
+/** What comes from the file. Its time alone can stay the same when it is written twice in a moment. */
+const FROM_FILE = ['name', 'description', 'emoji', 'filePath', 'updated_at'] as const;
 
 /** The skill in a folder, or null when the folder doesn't hold one. */
 function readSkillFolder(wsRoot: string, folderName: string): Skill | null {
@@ -47,7 +51,7 @@ function readSkillFolder(wsRoot: string, folderName: string): Skill | null {
     created_at: stat.birthtime.toISOString(),
     updated_at: stat.mtime.toISOString(),
   };
-  metadata.set(filePath, { size: stat.size, mtimeMs: stat.mtimeMs, skill });
+  if (Date.now() - stat.mtimeMs > SETTLED_MS) metadata.set(filePath, { size: stat.size, mtimeMs: stat.mtimeMs, skill });
   return skill;
 }
 
@@ -77,7 +81,7 @@ export function indexSkillsBatch(wsRoot: string, cursor?: string): { cursor?: st
         continue;
       }
       const existing = getSkill(skill.id);
-      if (!existing || existing.updated_at !== skill.updated_at || existing.filePath !== skill.filePath) upsertSkill(skill);
+      if (!existing || FROM_FILE.some(key => existing[key] !== skill[key])) upsertSkill(skill);
     } catch (error) {
       console.error(`[skills] Could not index ${entry}:`, error);
     }

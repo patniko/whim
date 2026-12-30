@@ -189,16 +189,19 @@ describe('skill-watcher', () => {
       expect(listSkills()).toHaveLength(0);
     });
 
-    it('updates DB when skill content changes', async () => {
+    it.each([['Updated Name'], ['Name Original']])('updates DB when a skill is written twice in a moment (%s)', async (name) => {
+      const filePath = path.join(wsRoot, '.agents', 'skills', 'my-skill', 'SKILL.md');
+      // Windows keeps times in steps of about 16 ms, so both can get the same one.
+      const now = new Date();
       createSkillOnDisk('my-skill', 'name: Original Name');
+      fs.utimesSync(filePath, now, now);
       (await syncAllSkills(wsRoot));
       expect(listSkills()[0].name).toBe('Original Name');
 
-      // Update the file
-      const filePath = path.join(wsRoot, '.agents', 'skills', 'my-skill', 'SKILL.md');
-      fs.writeFileSync(filePath, '---\nname: Updated Name\n---\nBody', 'utf-8');
+      createSkillOnDisk('my-skill', `name: ${name}`);
+      fs.utimesSync(filePath, now, now);
       (await syncAllSkills(wsRoot));
-      expect(listSkills()[0].name).toBe('Updated Name');
+      expect(listSkills()[0].name).toBe(name);
     });
 
     it('uses emoji from frontmatter when provided', async () => {
